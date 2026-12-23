@@ -213,7 +213,7 @@ def _previous_files(graph: Any, covers: Iterable[str]) -> Optional[dict]:
     from openprogram.state.store.session.reading.summaries import summary_covers_ids
     covered = set(covers)
     best = None
-    for node in graph.nodes.values():
+    for node in graph.summaries():
         ids = summary_covers_ids(node)
         if ids and set(ids) <= covered and isinstance((node.metadata or {}).get(RESTORED_FILES), dict):
             if best is None or node.seq > best.seq:

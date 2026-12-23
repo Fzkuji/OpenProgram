@@ -11,7 +11,6 @@ import {
 import { buttonVariants } from "@/components/ui/button";
 import { MachineIcon, useMachineName } from "@/components/machines/machine-icon";
 import { useSessionStore } from "@/lib/session-store";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useTranslation } from "@/lib/i18n";
 import {
   LOCAL_ID,
@@ -38,17 +37,14 @@ import { MenuCheck } from "@/components/ui/menu/menu-check";
  *  checked and says which project set it. Sits in the env-chip row's
  *  leading slot (Claude's "Local" position).
  *
- *  The icon carries the machine's connection state as a dot. Its colour
- *  carries the worker connection tone (yellow connecting / paused), and
- *  red when the project's machine was removed. */
+ *  The icon carries the machine's connection state as a dot, and is red
+ *  when the project's machine was removed. */
 export function EnvironmentChip() {
   const { text } = useTranslation();
   const project = useChatProject();
   const envId = projectMachineId(project);
   const env = useMachines((s) => findMachine(s.items, envId));
   const missingEnv = useMachines((s) => !findMachine(s.items, envId) && s.loaded);
-  const statusWarn = useSessionStore((s) => s.statusBadge.tone === "warn");
-  const statusPaused = useSessionStore((s) => Boolean(s.statusBadge.paused));
   const machineName = useMachineName();
   const [open, setOpen] = useState(false);
 
@@ -68,14 +64,8 @@ export function EnvironmentChip() {
 
   // The link to the worker reconnects by itself; the chip does not narrate
   // it. Only what the user can act on colours the icon.
-  const iconColor =
-    missingEnv
-      ? "var(--accent-red)"
-      : statusPaused || statusWarn
-        ? "var(--accent-yellow)"
-        : undefined;
+  const iconColor = missingEnv ? "var(--accent-red)" : undefined;
 
-  const connection = statusPaused ? text("Paused.", "已暂停。") : "";
   const where = env && env.id !== LOCAL_ID ? env.connection?.where ?? "" : "";
   const detail = [
     where,
@@ -84,7 +74,6 @@ export function EnvironmentChip() {
       : text("This project's device was removed; its tools cannot run.",
              "这个项目的设备已被删除，工具无法运行。"),
     projectName ? setBy : "",
-    connection,
   ].filter(Boolean).join("\n");
 
   const tip = (
@@ -97,7 +86,6 @@ export function EnvironmentChip() {
   function onOpenChange(next: boolean) {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
     }
     setOpen(next);
   }

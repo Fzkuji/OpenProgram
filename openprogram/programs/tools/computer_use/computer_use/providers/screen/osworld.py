@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from openprogram.host.machines import Connection, Machine, here, kinds
 from openprogram.host.machines.kinds import Kind, KindError
+from openprogram.models.providers.shared.image_scaling import scaled_png
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
 from ... import errors
@@ -38,6 +39,10 @@ _PIXELS_PER_CLICK = 120
 MAX_WAIT_SECONDS = 10.0
 # How long a cancelled call still waits for the machine's answer before it lets the machine go.
 CANCEL_SECONDS = 10.0
+
+# Pixels of an agent's last screenshot per pixel of the screen, by the machine's address and the agent: a large
+# screen is scaled to what the model sees whole, and a step's x,y are pixels of that screenshot.
+_scales: dict[tuple[str, str, str], float] = {}
 
 # The call a request belongs to, so a cancel can end the wait for a machine that hangs.
 _current: ContextVar[Call | None] = ContextVar("osworld_call", default=None)
@@ -92,9 +97,27 @@ class OSWorldScreen(Provider):
         raw_platform = str(machine.connection.get("platform") or "").strip()
         self._platform: str | None = raw_platform or None
 
+    def _scale_key(self) -> tuple[str, str, str]:
+        call = _current.get()
+        return self.url, call.conversation if call else "", call.agent if call else ""
+
+    def _on_screen(self, step: dict) -> dict:
+        """``step`` with its points, pixels of the last screenshot, as pixels of the machine's screen."""
+        points = {key: float(step[key]) for key in ("x", "y", "to_x", "to_y")
+                  if isinstance(step.get(key), (int, float))}
+        if not points:
+            return step
+        try:
+            scale = _scales[self._scale_key()]
+        except KeyError:
+            # A conversation continued by another Worker process: its last screenshot had the scale this one has.
+            self._screenshot()
+            scale = _scales[self._scale_key()]
+        return step if scale == 1.0 else {**step, **{key: value / scale for key, value in points.items()}}
+
     def _script(self, action: str, step: dict) -> str:
         eff_platform = self._platform if self._platform else ("auto" if action == "type_text" and step.get("clear") else "")
-        return _script(action, step, platform=eff_platform)
+        return _script(action, self._on_screen(step), platform=eff_platform)
 
     def _probe_platform(self) -> str:
         if self._platform is not None:
@@ -266,7 +289,8 @@ class OSWorldScreen(Provider):
             raise errors.MachineUnreachable(
                 f"machine {self.machine} at {self.url} returned something other than a PNG screenshot: it is not "
                 "an OSWorld server.")
-        return data
+        image, _scales[self._scale_key()] = scaled_png(data)
+        return image
 
     def _execute(self, script: str, *, sent: bool) -> None:
         body = json.dumps({"command": ["python3", "-c", script], "shell": False, "timeout": _TIMEOUT}).encode()

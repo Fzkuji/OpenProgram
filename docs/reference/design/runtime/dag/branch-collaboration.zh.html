@@ -29,7 +29,7 @@
 <tr><th scope="row">合并节点</th><td><code translate="no">role=assistant</code>，以 <code translate="no">source="merge_turn"</code> 综合各分支输出（暴露实时 <code translate="no">run_active=True</code> 占用与停止控制）</td></tr>
 <tr><th scope="row">临时 attach 指针</th><td><code translate="no">function=attach</code>、<code translate="no">predecessor=target_head</code>（即使空目标会话 <code translate="no">target_head</code> 为 <code translate="no">None</code> 且含两个及以上 peer 也能稳固挂载）、<code translate="no">attach.session_id</code>、<code translate="no">attach.head_id</code>、<code translate="no">attach.is_base</code>、<code translate="no">attach.merge_temp</code></td></tr>
 <tr><th scope="row">精确清理与加锁</th><td><code translate="no">try ... finally</code> 块只删除本次 <code translate="no">process_merge_turn</code> 创建的精确 <code translate="no">attach_node_ids</code>（<code translate="no">drop_message</code> 跨平台持有 <code translate="no">_session_lock</code> 与 <code translate="no">_head_file_lock</code>），并仅退役 <code translate="no">target_head</code> 上匹配 <code translate="no">(session_id, head_id)</code> 的既有 <code translate="no">manual: True</code> 指针，保留历史派生 attach 卡片</td></tr>
-<tr><th scope="row">提交</th><td><code translate="no">commit_parents = [target prior commit, *peer commit ids]</code>；显式指定的 <code translate="no">head_id</code> 与该会话活动 <code translate="no">head_id</code> 不同时，<code translate="no">_peer_latest_commit_id</code> 绝不回退到无关活动分支的提交</td></tr>
+<tr><th scope="row">记录</th><td>在同一次写入里，回复得到 <code translate="no">merged_from</code>（每个对等分支的 <code translate="no">{session_id, head_id}</code>），目标对话中被合并的分支得到 <code translate="no">merged_into</code>。两者要么都有，要么都没有</td></tr>
 <tr><th scope="row"><code translate="no">merged_heads</code> 范围</th><td><code translate="no">mark_merged</code> 只标记并入 <code translate="no">target_session_id</code> 的同会话非 base 侧分支，绝不标记外部 peer 会话（<code translate="no">sid != target_session_id</code>）或 <code translate="no">target_session_id</code> 自己的活动 <code translate="no">target_head</code>；<code translate="no">branches_changed</code> 与 <code translate="no">merge_branches_result</code> 同时刷新目标会话和各 peer 会话的分支列表</td></tr>
 </tbody>
 </table>
@@ -58,20 +58,20 @@
 <tbody>
 <tr><th scope="row">切换到已有分支</th><td>什么都不建；视图和 head 移到那条分支的末端</td><td>总是允许</td></tr>
 <tr><th scope="row">从旧位置重新开始：编辑后重发、重试、在图里选中一条消息后发送</th><td>在原分支旁新建一条分支，有自己的记录（新消息的 <code translate="no">branch_identity</code>）。两条都保留，都能运行。重试一条从没得到回复的提问时，改为重跑那条提问。重试一轮回复只有报错（没写出内容、没运行工具）的提问时，新的一轮取代它：新一轮写入后删除失败的那一轮：每次失败留一条分支，里面没有可回去的内容</td><td>其他分支运行时可从任意位置开始；选中分支自己的轮次在跑时等待</td></tr>
-<tr><th scope="row">接着自己分支继续的轮次：一条消息、Goal 续跑、后台命令结束通知、子代理返回</th><td>什么都不建，不管选中的是哪条分支。它的消息接在自己分支的末端，那条分支的记录跟着走（选中时用 <code translate="no">follow_line</code>；没选中时提问用 <code translate="no">point_branch</code>、回复用 <code translate="no">carry_branch</code>，head 和选中的分支不动）。一个轮次结束时，如果后面的轮次已经接在它的回复下面，head 留在后面那一轮（<code translate="no">behind_selected_tip</code>）</td><td>总是允许；同一分支上的两个运行时轮次在这条线上前后相接</td></tr>
+<tr><th scope="row">接着自己分支继续的轮次：一条消息、Goal 续跑、后台命令结束通知、子代理返回</th><td>什么都不建，不管选中的是哪条分支。它的消息接在自己分支的末端，那条分支的记录跟着走（选中时用 <code translate="no">follow_line</code>；没选中时提问用 <code translate="no">point_branch</code>、回复用 <code translate="no">carry_branch</code>，head 和选中的分支不动）。一个轮次结束时，如果后面的轮次已经接在它的回复下面，head 留在后面那一轮（<code translate="no">head_forward_only</code>）</td><td>总是允许；同一分支上的两个运行时轮次在这条线上前后相接</td></tr>
 <tr><th scope="row">回退</th><td>什么都不建。就地撤回当前分支的尾部：分支 id、名字、设置和用量不变；末端退到所选提问之前，那条提问回到输入框</td><td>那条分支在运行时拒绝；改动文件的回退在任一分支运行时拒绝</td></tr>
 </tbody>
 </table>
 
-<p>DAG 只追加，所以回退不删任何东西。它把撤回的节点列进会话元数据（<code translate="no">rewind_hidden_nodes</code>；旧末端在 <code translate="no">rewind_hidden_heads</code>），由 <code translate="no">rewind_view.view_update</code> 和 head 在同一次 compare-and-set 里写入。每个读取方都跳过它们：</p>
+<p>DAG 只追加，所以回退不删任何东西。它在移动 head 的同一次写入里把撤回的节点标为隐藏（<a href="../session/conversation-record.zh.html#withdrawing">对话记录</a>）。每个读取方都跳过它们：</p>
 <ul>
 <li>对话记录、消息读取和搜索；</li>
 <li>分支列表和版本计数，所以回退后发的消息延续这条分支，不多出一个版本；</li>
 <li>请求的上下文，它从末端往回走；</li>
 <li>压缩：总结了撤回轮次的摘要一起撤回，它之前的摘要重新生效（<code translate="no">active_summary_for_chain</code> 跳过图的 <code translate="no">retracted</code> 集合）；</li>
-<li>上下文提交时间线。</li>
+<li>上下文面板的请求时间线。</li>
 </ul>
-<p>回退的撤销和重做把这些节点移出、移回列表。切换到被撤回的末端会被拒绝，并提示用撤销。以前的回退留下了额外分支的会话保持原样，不做迁移。文件恢复见 <a href="../operations/file-management.zh.html#shared-workspace-contract">文件管理</a>。</p>
+<p>撤销回退会重新显示这些节点，重做则再次隐藏。切换到被撤回的末端会被拒绝，并提示用撤销。以前的回退留下了额外分支的会话保持原样，不做迁移。文件恢复见 <a href="../operations/file-management.zh.html#shared-workspace-contract">文件管理</a>。</p>
 
 <p>只有指明了更早位置（<code translate="no">branch_from</code>）的消息才会建分支。有些会话保存于“未选中分支上的每个运行时轮次都被记成一条分支”的时候，这些记录保留，不做迁移。</p>
 <ul>
@@ -82,7 +82,7 @@
 </ul>
 
 <p class="note">同类产品都把回退当成从当前这条线上去掉最近的轮次，而不是开一条新线。Claude Code 的 <code translate="no">/rewind</code> 就地截断对话，会话不变，提问还给输入框；分叉是另一个复制会话的命令。Codex 记一条带轮数的 <code translate="no">ThreadRolledBack</code>；这些轮次留在 rollout 文件里，离开历史，也不能作为分叉锚点。</p>
-<p class="note">撤回列表相当于 Codex 的回滚标记，另外保留了会话内的撤销，两家都没有。重新开始仍是单独的操作，所以回退不会让人丢掉原来的内容，撤回也不会多出一个版本。</p>
+<p class="note">隐藏的节点相当于 Codex 的回滚标记，另外保留了会话内的撤销，两家都没有。重新开始仍是单独的操作，所以回退不会让人丢掉原来的内容，撤回也不会多出一个版本。</p>
 
 <h2 id="branch-owned-work">属于某条分支的工作</h2>
 

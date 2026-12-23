@@ -11,7 +11,7 @@ import os
 import selectors
 import stat
 import time
-from typing import Any
+from typing import Any, Callable
 
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.programs._host.runtime import function
@@ -26,14 +26,14 @@ MAX_LINES_DEFAULT = 2000
 MAX_LINE_LENGTH = 2000
 PDF_PAGES_DEFAULT = 20
 PDF_MAX_CHARS = 100_000
-# Keep raw bytes <= 3.75 MiB so base64 encoding stays strictly <= 5 MiB provider cap.
-_MAX_IMAGE_BYTES = (5 * 1024 * 1024 * 3) // 4
 FIFO_READ_TIMEOUT_S = 20.0
 FIFO_MAX_BYTES = 5 * 1024 * 1024
 _MAX_BASELINE_BYTES = 64 * 1024 * 1024
 _MAX_TAIL_COUNT_CHARS = 64 * 1024 * 1024
 _STREAM_READ_CHUNK_CHARS = 65536
 _BINARY_EXTENSIONS = {".docx", ".docm", ".pptx", ".pptm", ".xlsx", ".xlsm", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
+
+_NO_REGION = "Error: region is a part of an image, and {} is not one that can be read"
 
 _DESCRIPTION = (
     "Read a file from disk and return its contents as text, with line numbers "
@@ -48,54 +48,57 @@ _DESCRIPTION = (
     "- PDF files are read as extracted text, one `[page N]` block per page. "
     "For PDFs `offset` and `limit` are PAGES (1-based; default: first "
     f"{PDF_PAGES_DEFAULT} pages).\n"
-    "- PNG/JPEG/GIF/WebP images up to 3.75 MiB (5 MiB base64) are returned directly as multimodal image blocks for visual inspection.\n"
+    "- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the "
+    "result says its original size; `region` then shows one part in full size.\n"
     "- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents."
 )
 
 
 def _detect_image_mime(file_path: str) -> str | None:
-    """Return canonical image MIME type verified via magic bytes on a regular file, or None."""
+    """The media type of an image as its first bytes say, for a regular file, or None."""
+    from openprogram.models.providers.shared.image_scaling import mime_of
     try:
         st = os.stat(filesystem_path(file_path))
         if not stat.S_ISREG(st.st_mode):
             return None
         with open(filesystem_path(file_path), "rb") as stream:
-            header = stream.read(16)
+            return mime_of(stream.read(32))
     except OSError:
         return None
-    if header.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if header.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if header[:6] in (b"GIF87a", b"GIF89a"):
-        return "image/gif"
-    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
-        return "image/webp"
-    return None
 
 
-def _is_valid_image_bytes(raw: bytes, mime: str) -> bool:
-    """Verify full image structural integrity (trailer/chunk or PIL decode) before ImageContent emission."""
+def _read_image(path: str, size: int, data: Callable[[], bytes], region: list[int] | None = None,
+                *, shown: str | None = None, warning: str | None = None) -> Any:
+    """An image as the model sees it (``image_scaling``), with a line that names the file
+    (``shown``, or ``path``, which is what a further read takes). ``size`` is the file's and
+    ``data`` reads it. Without an image that can be sent, the line says why."""
+    from openprogram.models.providers.shared import image_scaling
+    from openprogram.models.providers.types import AgentToolResult, ImageContent, TextContent
+
+    shown = shown or path
+    lead = f"{warning}\n" if warning else ""
     try:
-        from PIL import Image
-        import io
-
-        with Image.open(io.BytesIO(raw)) as img:
-            img.verify()
-        return True
-    except ImportError:
-        pass
-    except Exception:
-        return False
-    if mime == "image/png":
-        return raw.startswith(b"\x89PNG\r\n\x1a\n") and b"IEND" in raw[-32:]
-    if mime == "image/jpeg":
-        return raw.startswith(b"\xff\xd8\xff") and raw.rstrip(b"\x00").endswith(b"\xff\xd9")
-    if mime == "image/gif":
-        return raw[:6] in (b"GIF87a", b"GIF89a") and b";" in raw[-16:]
-    if mime == "image/webp":
-        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
-    return False
+        if size > image_scaling.MAX_SOURCE_BYTES:
+            raise image_scaling.Unreadable(f"larger than the {image_scaling.MAX_SOURCE_BYTES} bytes that are read")
+        raw = data()
+        media = image_scaling.mime_of(raw[:32]) or "application/octet-stream"
+        image = image_scaling.fit(raw, tuple(region) if region else None)
+    except image_scaling.Unreadable as exc:
+        if region:
+            return f"{lead}Error: {shown}: {exc}"
+        media = mimetypes.guess_type(shown)[0] or "application/octet-stream"
+        return f"{lead}# {shown} (binary, {size} bytes, {media})\nThe image cannot be shown: {exc}."
+    text = f"{lead}# {shown} (binary, {size} bytes, {media})"
+    if region:
+        part = ", ".join(str(edge) for edge in image.region)
+        text = f"{lead}# {shown} (region [{part}] of {image.original[0]}x{image.original[1]} px, {media})"
+    note = image_scaling.note(image, path)
+    if note:
+        text += f"\n{note}"
+    return AgentToolResult(content=[
+        TextContent(text=text),
+        ImageContent(data=base64.b64encode(image.data).decode("ascii"), mime_type=image.mime),
+    ])
 
 
 def _is_pdf(file_path: str) -> bool:
@@ -295,7 +298,8 @@ def _mark_read_baseline(file_path: str) -> None:
 
 def execute(file_path: str,
             offset: int | None = 1,
-            limit: int | None = MAX_LINES_DEFAULT) -> Any:
+            limit: int | None = MAX_LINES_DEFAULT,
+            region: list[int] | None = None) -> Any:
     """Read a file and return its contents with line numbers.
 
     Args:
@@ -304,7 +308,11 @@ def execute(file_path: str,
             For PDF files this is the first PAGE to read.
         limit: Maximum number of lines to return. Null uses default 2000.
             For PDF files this is the number of PAGES (default 20).
+        region: For an image: [left, top, right, bottom] in pixels of the
+            original, to see that part in full size. Null shows it all.
     """
+    if region is not None and len(region) != 4:
+        return "Error: region is [left, top, right, bottom], in pixels of the image"
     # Strict tool schemas represent omitted optional arguments as null.
     # Normalize these pagination defaults before either text or PDF handling.
     offset = 1 if offset is None else offset
@@ -315,8 +323,10 @@ def execute(file_path: str,
     _remote_fs = remote_target()
     if _remote_fs is not None:
         from . import _remote
-        return _remote.read(_remote_fs, file_path, offset, limit)
+        return _remote.read(_remote_fs, file_path, offset, limit, region)
     if is_mesh_uri(file_path):
+        if region is not None:
+            return _NO_REGION.format(file_path)
         return mesh_read(file_path, offset, limit)
 
     # Worktree-aware resolution: relative paths bind to the active
@@ -353,6 +363,9 @@ def execute(file_path: str,
     if os.path.isdir(native):
         return f"Error: {file_path} is a directory, not a file"
 
+    if region is not None and _detect_image_mime(file_path) is None:
+        return _NO_REGION.format(file_path)
+
     try:
         st = os.stat(native)
     except OSError as exc:
@@ -382,29 +395,20 @@ def execute(file_path: str,
             info = os.stat(native)
             if not stat.S_ISREG(info.st_mode):
                 return f"Error reading {file_path}: not a regular file"
-            img_mime = _detect_image_mime(file_path)
-            media_type = img_mime or mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+            media_type = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
         except OSError as exc:
             return f"Error reading {file_path}: {type(exc).__name__}: {exc}"
+        if _detect_image_mime(file_path) is not None:
+            def data() -> bytes:
+                with open(native, "rb") as stream:
+                    return stream.read()
+            try:
+                return _read_image(file_path, info.st_size, data, region, warning=outside_warning)
+            except OSError as exc:
+                return f"Error reading {file_path}: {type(exc).__name__}: {exc}"
         out = f"# {file_path} (binary, {info.st_size} bytes, {media_type})"
         if outside_warning:
             out = f"{outside_warning}\n{out}"
-        if img_mime is not None and info.st_size <= _MAX_IMAGE_BYTES:
-            try:
-                with open(native, "rb") as stream:
-                    raw_img = stream.read(_MAX_IMAGE_BYTES + 1)
-                if len(raw_img) <= _MAX_IMAGE_BYTES and _is_valid_image_bytes(raw_img, img_mime):
-                    from openprogram.models.providers.types import AgentToolResult, ImageContent, TextContent
-
-                    b64 = base64.b64encode(raw_img).decode("ascii")
-                    return AgentToolResult(
-                        content=[
-                            TextContent(text=out),
-                            ImageContent(data=b64, mime_type=img_mime),
-                        ]
-                    )
-            except OSError as exc:
-                _log.debug("image multimodal read failed for %s: %s", file_path, exc)
         return out
 
     return _read_text_streamed(

@@ -7,7 +7,6 @@ import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 from .model import (
@@ -96,25 +95,19 @@ class AttemptStore:
 
     @contextmanager
     def _admission_transaction(self, session_id: str) -> Iterator[TableHandle]:
-        from openprogram.state.paths import get_state_dir
-        from openprogram.state.store.session.files.migration import session_hold_active
-        from openprogram.state.store.session.files.session_lock import session_interprocess_lock
-
-        with session_interprocess_lock(session_id, timeout=5.0):
-            if session_hold_active(Path(get_state_dir()) / "projects", session_id):
-                raise AttemptConflict(
-                    "session_migration",
-                    "attempt admission is paused while session migration runs",
-                )
+        with self.executions.tables.records.conversation_lock(session_id, timeout=5.0):
             with self.executions._transaction() as connection:
                 yield connection
 
-    def _attempt_session_id(self, attempt_id: str) -> str:
+    def _execution_id_of(self, attempt_id: str) -> str:
         with closing(self.executions._connect()) as connection:
             row = connection.get("attempts", attempt_id)
         if row is None:
             raise AttemptConflict("attempt_not_found", f"attempt does not exist: {attempt_id}")
-        execution = self.executions.get_execution(str(row["execution_id"]))
+        return str(row["execution_id"])
+
+    def _attempt_session_id(self, attempt_id: str) -> str:
+        execution = self.executions.get_execution(self._execution_id_of(attempt_id))
         if execution is None:
             raise AttemptConflict("execution_not_found", "attempt execution does not exist")
         return execution.session_id
@@ -291,7 +284,7 @@ class AttemptStore:
         reason_code: str | None = None,
         failure_text: str | None = None,
     ) -> tuple[AttemptRecord, ExecutionRecord]:
-        with self.executions._transaction() as connection:
+        with self.executions._ending_transaction(self._execution_id_of(attempt_id)) as connection:
             attempt = self._require(connection, attempt_id)
             self._validate_generation(attempt, generation)
             if attempt.status is AttemptStatus.ENDED:

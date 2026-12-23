@@ -482,8 +482,7 @@ def source_writable(session_id, node_id):
         return False
     from openprogram.state.store.current import current_store
     try:
-        rows = current_store().get_messages(session_id)
-        return any(row.get('id') == node_id and eligible(row) for row in rows)
+        return any(eligible(row) for row in current_store().get_messages_by_id(session_id, [node_id]))
     except (AttributeError, KeyError, OSError, ValueError):
         return False
 
@@ -498,7 +497,7 @@ def prompt_for_agent(agent):
 
 def consume_node(session_id, node_id):
     from openprogram.state.store.current import current_store
-    rows = [row for row in current_store().get_messages(session_id) if row.get('id') == node_id]
+    rows = current_store().get_messages_by_id(session_id, [node_id])
     consume_sources(rows or [{'memory_policy': {}}])
 
 

@@ -12,6 +12,7 @@ or network.
 """
 from __future__ import annotations
 
+import base64
 from typing import Any, Callable
 
 from openprogram.host import machines
@@ -161,7 +162,8 @@ def every_kind() -> tuple[Provider, ...]:
 
 # -- machines and the fake method ---------------------------------------------------
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC")  # 1 x 1
 
 TREE = frozenset({"pixels", "tree", "pointer", "hover", "keyboard"})
 PIXELS = frozenset({"pixels", "pointer", "hover", "keyboard"})

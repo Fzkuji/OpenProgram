@@ -29,9 +29,11 @@ export function TasksPage() {
   const [scheduledCount, setScheduledCount] = useState<number | undefined>(() => lastKept<unknown[]>(TASKS_KEY)?.length);
 
   // Sync only when the URL's `?tab=` query itself changes (links, redirects, browser history).
-  useEffect(() => {
+  const [followed, setFollowed] = useState(asked);
+  if (followed !== asked) {
+    setFollowed(asked);
     if (asked) setTab(asked);
-  }, [asked]);
+  }
 
   // Pick the opening tab once the inbox is known; never overrides a tab already chosen.
   useEffect(() => {

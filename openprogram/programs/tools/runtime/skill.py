@@ -23,6 +23,21 @@ _DESC = (
 _MAX_LISTED_FILES = 50
 
 
+def _running_agent() -> dict | None:
+    """The profile of the Agent whose turn calls this tool; None outside one."""
+    from openprogram.runtime.agent.turns.request import get_turn_request
+
+    request = get_turn_request()
+    if request is None:
+        return None
+    snapshot = getattr(request, "profile_snapshot", None)
+    if snapshot is not None:
+        return snapshot
+    from openprogram.runtime.conversation.model_tools import load_agent_profile
+
+    return load_agent_profile(request.agent_id) if getattr(request, "agent_id", None) else None
+
+
 @function(
     name="skill",
     description=_DESC,
@@ -37,16 +52,19 @@ def skill(name: str = "") -> str:
             path segment, path suffix, or substring).
     """
     from openprogram.extensions.skills.loader import (
-        AmbiguousSkillError, get_skill, resolve, skill_resource_tree,
+        AmbiguousSkillError, resolve, skill_resource_tree,
     )
-    from openprogram.extensions.skills.tool import invoke
+    from openprogram.extensions.skills.tool import open_skill
+    from openprogram.runtime import extension_link
 
     query = (name or "").strip()
     if not query:
         return "[skill error] pass a skill name, see <available_skills>."
 
     try:
-        found = get_skill(query) or resolve(query)
+        # The list the prompt was built from: this project's skills, less what
+        # the person switched off and what the Agent's profile leaves out.
+        found = resolve(query, skills=extension_link.offered_skills(_running_agent()))
     except AmbiguousSkillError as e:
         return (
             f"[skill error] {query!r} matches several skills: "
@@ -59,7 +77,7 @@ def skill(name: str = "") -> str:
         )
 
     try:
-        body = invoke(found.name)
+        body = open_skill(found, query=query)
     except Exception as e:  # noqa: BLE001 — tool results report, never raise
         return f"[skill error] {type(e).__name__}: {e}"
 

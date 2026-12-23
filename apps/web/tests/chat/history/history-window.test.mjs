@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {HistoryWindow,HISTORY_WINDOW_PAGES,HISTORY_WINDOW_BYTES,HISTORY_PAGE_TURNS,HISTORY_PAGE_BYTES} from '../../../lib/chat/history/history-window.ts';
+import {HistoryWindow,HISTORY_WINDOW_PAGES,HISTORY_WINDOW_BYTES,HISTORY_PAGE_TURNS,HISTORY_PAGE_BYTES} from '../../../lib/chat/transcript/model/history-window.ts';
 const total=300000;
 const turnsFrom=(start,size=25,text='content')=>{
  const end=Math.min(total,start+size);

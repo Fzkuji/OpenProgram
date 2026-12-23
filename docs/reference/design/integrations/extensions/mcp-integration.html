@@ -59,7 +59,8 @@
 <tr><th scope="row"><code translate="no">env</code></th><td>Overrides and additions to the inherited environment</td></tr>
 <tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code> disables without deleting</td></tr>
 <tr><th scope="row"><code translate="no">timeout_seconds</code></th><td>Longest start, listing, resource or prompt read; 30 by default</td></tr>
-<tr><th scope="row"><code translate="no">tool_timeout_seconds</code></th><td>Longest silence of a running tool call; a progress notification counts as a sign. By default 300, or <code translate="no">timeout_seconds</code> when that is longer</td></tr>
+<tr><th scope="row"><code translate="no">tool_timeout_seconds</code></th><td>Longest silence of a running tool call; a progress notification counts as a sign. Absent: 300, or <code translate="no">timeout_seconds</code> when that is longer. The status has what is configured (<code translate="no">null</code> for the default) and the limit in force (<code translate="no">call_limit_seconds</code>); a value that is no number above 0 is refused by the API and ignored in the file</td></tr>
+<tr><th scope="row"><code translate="no">always_load</code></th><td><code translate="no">true</code> sends the server's tools with every request instead of on <code translate="no">tool_search</code>, and puts its <a href="#instructions">instructions</a> in the system prompt</td></tr>
 </tbody>
 </table>
 
@@ -73,6 +74,13 @@
 <tr><th scope="row">Name with an empty string</th><td>Delete</td></tr>
 </tbody>
 </table>
+<p>An address can hold a credential too, so a status shows addresses without what can be one (<code translate="no">disclosure.shown_address</code>):</p>
+<ul>
+<li>The user part, query values, the fragment and key-like path segments are <code translate="no">***</code>.</li>
+<li>This holds for <code translate="no">url</code>, for the catalog a server came from, and for addresses in the arguments of <code translate="no">command</code>. Other arguments are shown as they are: a credential belongs in <code translate="no">env</code>.</li>
+<li>Sent back as shown it is the stored address; a changed address must be whole.</li>
+<li><code translate="no">POST /api/mcp/test</code> with <code translate="no">"stored": name</code> tests an edit with the credentials the server keeps.</li>
+</ul>
 <p class="note">Same rule for <code translate="no">auth.token</code> and <code translate="no">auth.client_secret</code>. Changing <code translate="no">auth.kind</code> drops the other kind's secret. The Web UI opens secret inputs empty and lists stored names only.</p>
 <details>
 <summary>Serialization and storage</summary>
@@ -95,6 +103,8 @@
 <tr><th scope="row"><code translate="no">config.py</code></th><td><code translate="no">MCPServerConfig</code>, <code translate="no">load_configs</code>, <code translate="no">save_configs</code></td></tr>
 <tr><th scope="row"><code translate="no">client.py</code></th><td><code translate="no">MCPClient</code>: one server's transport, <code translate="no">ClientSession</code>, supervisor task</td></tr>
 <tr><th scope="row"><code translate="no">adapter.py</code></th><td>Stateless translation between MCP types and <code translate="no">AgentTool</code></td></tr>
+<tr><th scope="row"><code translate="no">disclosure.py</code></th><td>What of a server's address and failure is shown</td></tr>
+<tr><th scope="row"><code translate="no">progress.py</code></th><td>Progress notifications of a call as bounded updates of its tool row</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>Global manager</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE consent and loopback callback</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>: tokens, client registration, server metadata</td></tr>
@@ -143,9 +153,34 @@
 <p>A remote call has the same limits. The HTTP client sets none on a response: a server that works on a call sends nothing meanwhile, and with SSE one response is the whole connection.</p>
 <p>The SDK does not report that the stream of a running call broke off, so a remote server is pinged every 30 s while calls run; when it answers that it does not know the session (it was started again), the calls count as lost. A ping it does not answer means nothing then: the server may be busy with the call.</p>
 
+<h2 id="progress">Progress of a running call</h2>
+<p>What the server reports with <code translate="no">notifications/progress</code> stands in the call's tool row while it runs: <code translate="no">45/100 · Indexing files</code>. It takes the way of every running tool's updates (<code translate="no">on_update</code>, <code translate="no">tool_execution_update</code>) and leaves as the stream event <code translate="no">tool_progress</code>; the terminal and <code translate="no">--print</code> show the same line.</p>
+<ul>
+<li>At most four updates a second, however many notifications come; the latest one is always told. None after the result. A slow socket keeps only the latest one of each call.</li>
+<li>One line of printable text, up to 200 characters. It is not stored and the model does not read it.</li>
+</ul>
+
+<h2 id="failures">Errors a person sees</h2>
+<p><code translate="no">error</code> is a stable code, <code translate="no">error_detail</code> the cause: <code translate="no">HTTP 503 Service Unavailable (https://mcp.example)</code>. The settings page, the terminal, <code translate="no">openprogram mcp</code> and the text of a failed call take it from one place, <code translate="no">disclosure.py</code>.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Failure</th><th scope="col">Shown</th></tr></thead>
+<tbody>
+<tr><th scope="row">HTTP status</th><td>The code and its registered reason, not the phrase the server sent</td></tr>
+<tr><th scope="row">Network, TLS, time limit</th><td>The operating system's or TLS's own words; which limit passed</td></tr>
+<tr><th scope="row">JSON-RPC error</th><td>Its code and message, up to 300 characters, without anything this server was configured with and without key-like text</td></tr>
+<tr><th scope="row">Local server</th><td>The missing file or the sandbox's reason; else the type of the error. Its stderr goes to the log only</td></tr>
+<tr><th scope="row">Anything else</th><td>The type of the error</td></tr>
+</tbody>
+</table>
+<p>Of an address only the origin is named. Headers, tokens, query strings and response bodies are never part of it.</p>
+
 <h2 id="decisions">Mechanisms</h2>
 <h3 id="tool-namespace">Tool names</h3>
-<p><code translate="no">adapter.namespace_tool_name(server, tool)</code> replaces characters outside <code translate="no">[A-Za-z0-9_-]</code> with <code translate="no">_</code> and truncates to 64, OpenAI's limit, keeping the tool suffix. Double underscore because OpenAI's name pattern rejects opencode's colon. On a collision the last registered wins.</p>
+<p><code translate="no">adapter.namespace_tool_name(server, tool)</code> replaces characters outside <code translate="no">[A-Za-z0-9_-]</code> with <code translate="no">_</code>. Double underscore because OpenAI's name pattern rejects opencode's colon.</p>
+<ul>
+<li>A name over 64 characters, the limit of OpenAI and Anthropic, or with letters outside ASCII ends in <code translate="no">_</code> and eight hexadecimal digits of the SHA-256 of the whole name, so two such tools of one server stay different and keep their names across restarts.</li>
+<li>Short names that differ only in a replaced ASCII character are the same name; the last registered wins.</li>
+</ul>
 
 <h3 id="content-conversion">Content conversion</h3>
 <table class="stack fixed">
@@ -160,6 +195,13 @@
 </table>
 <h3 id="instructions">Server instructions and tool order</h3>
 <p>The <code translate="no">instructions</code> a server returns from <code translate="no">initialize</code> reach the model with the first <code translate="no">tool_search</code> that loads one of its tools, up to 2,048 characters and named as the server's words. In the system prompt they would change the cached prefix each time a server connects.</p>
+<p>A server the person set to <code translate="no">always_load</code> is not searched for, so its instructions stand in the system prompt, in the section <code translate="no">mcp_instructions</code> (<code translate="no">prompt_assembly/server_instructions.py</code>):</p>
+<ul>
+<li>Only the person's setting counts. A tool its server marks with <code translate="no">_meta</code> <code translate="no">anthropic/alwaysLoad</code> is loaded, and brings no text into the prompt.</li>
+<li>The text is untrusted: each server's stands in a block with the server's name, introduced as written by the server and not by the user, its angle brackets escaped so it cannot close the block, with the injection notice a tool result gets.</li>
+<li>8,192 characters for all servers together as they stand in the prompt, in the order of their names; a text that no longer fits is left out whole and its server named.</li>
+<li>A movable section: a server that connects or goes changes the message, not the recorded prompt (<a href="../../context/composition.html#l2">composition</a>).</li>
+</ul>
 <p>Servers connect in no fixed order, so their tools come last in the tool list, by name: a restart sends the same list.</p>
 <p class="note"><code translate="no">isError=True</code> sets <code translate="no">details["is_error"]</code>; the model sees the result text, as with local tools.</p>
 
@@ -201,7 +243,7 @@
 <tr><th scope="row">Transports</th><td>stdio, Streamable HTTP, SSE. Remote auth: static bearer, OAuth 2.1 PKCE.</td></tr>
 <tr><th scope="row">Tools, resources, prompts, sampling</th><td>Implemented. Resource and prompt meta tools reuse the persistent client; MCP prompts synchronize with the slash-command registry. Sampling returns a structured error without a configured host model.</td></tr>
 <tr><th scope="row">MCP Apps</th><td>Tool views from <code translate="no">ui://</code> resources render in the Web tool card: <a href="mcp-apps.html">MCP Apps</a>.</td></tr>
-<tr><th scope="row">Management</th><td>Add, remove and restart act on the selected client with no worker restart. <code translate="no">server_status()</code> and server details give ready, error and auth status, tool count and masked credentials.</td></tr>
+<tr><th scope="row">Management</th><td>Add, remove and restart act on the selected client with no worker restart. <code translate="no">server_status()</code> and server details give ready, error with its cause, and auth status, tool count, call limit, masked address and masked credentials.</td></tr>
 <tr><th scope="row">Concurrency limit</th><td>At most 2 calls at once to a local server, 4 to a remote one (<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>); more wait.</td></tr>
 <tr><th scope="row">Tool list</th><td>All pages, at each connection and on <code translate="no">notifications/tools/list_changed</code>; the registry is brought in line.</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>Module global; tests reset it through <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code>.</td></tr>

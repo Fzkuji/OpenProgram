@@ -22,19 +22,21 @@ def test_quick_entry_targets_lists_projects_and_top_recent_sessions(monkeypatch)
 
     proj_default = SimpleNamespace(
         id="default", name="General", path="/Users/u/.openprogram/workspace",
-        is_default=True, session_ids=["s-old"],
+        is_default=True,
     )
     proj_app = SimpleNamespace(
         id="proj-op", name="OpenProgram", path="/Users/u/code/OpenProgram",
-        is_default=False, session_ids=["s-1", "s-2"],
+        is_default=False,
     )
     proj_z = SimpleNamespace(
         id="proj-alpha", name="Alpha", path="/Users/u/code/Alpha",
-        is_default=False, session_ids=[],
+        is_default=False,
     )
 
     monkeypatch.setattr(project_store, "get_default_project", lambda: proj_default)
     monkeypatch.setattr(project_store, "list_projects", lambda: [proj_app, proj_default, proj_z])
+    monkeypatch.setattr(project_store, "conversations_by_project",
+                        lambda: {"default": ["s-old"], "proj-op": ["s-1", "s-2"], "proj-alpha": []})
 
     fake_rows = [
         {"id": "s-1", "title": "Fix Quick Entry", "updated_at": 300},

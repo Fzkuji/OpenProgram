@@ -222,8 +222,8 @@
 <tr><th scope="row">由谁收尾</th><td>轮次自己的进程、重启后接着跑的 Worker、接手比旧 Worker 活得久的运行的下一个 Worker（<code translate="no">run-endings/</code>）、保存轮次的重放，都走同一个收尾</td></tr>
 <tr><th scope="row">重启无法继续</th><td>记为失败。调用方在等待的子 Job，上面已没有运行时同样结束，记为出错的 Job；父运行还活着时，子运行不会被父运行挡住。</td></tr>
 <tr><th scope="row">用户停止，或任务已删除</th><td>不记录</td></tr>
-<tr><th scope="row">Worker 找到运行的轮次</th><td>运行的进程把轮次加进对话的运行日志，这个对话常常是 Worker 早已载入的：任务创建时所在的对话，或上一次运行之后任务自己的对话。按 id 查找没找到时，以及进程退出时的转发线程，都会读入其他进程加进来的内容（<code translate="no">RunTables.take_up_other_process_turns</code>）</td></tr>
-<tr><th scope="row">停止在自己进程里的运行</th><td>Worker 够不到那个轮次的 driver，控制服务就把停止写进执行的函数日志（<code translate="no">execution/control/stop_requests.py</code>）。运行的进程在轮次进行时每半秒读一次，自己停下轮次，包括正在跑的工具，之后照常以 cancelled 结束</td></tr>
+<tr><th scope="row">Worker 找到运行的轮次</th><td>运行的进程把轮次写进对话的记录，Worker 常常已经持有这个对话的运行：任务创建时所在的对话，或上一次运行之后任务自己的对话。Worker 使用持有的行之前，先读入其他进程此后写入的行（<code translate="no">RunTables.ensure_session</code>）</td></tr>
+<tr><th scope="row">停止在自己进程里的运行</th><td>Worker 够不到那个轮次的 driver，控制服务就把停止写进对话的记录（<code translate="no">execution/control/stop_requests.py</code>）。运行的进程在轮次进行时每半秒读一次，自己停下轮次，包括正在跑的工具，之后照常以 cancelled 结束</td></tr>
 <tr><th scope="row">进程没收尾就退出</th><td>被杀或崩溃：启动它的进程的转发线程看到它没了时，以及其他情况下的每个 tick，Worker 把轮次结束为 <code translate="no">interrupted</code>（<code translate="no">time_limits.end_runs_of_exited_processes</code>，恢复时 <code translate="no">continuable=False</code>），并记一次失败</td></tr>
 <tr><th scope="row">它的页面和命令</th><td>页面关闭，轮次正在等的命令被停止；已转到后台的命令继续跑</td></tr>
 <tr><th scope="row">Worker 正在停止</th><td>正在停止的 Worker 不动这一轮，留给下一个 Worker 接着跑</td></tr>
@@ -459,7 +459,7 @@
 <tbody>
 <tr><th scope="row">会话目录 <code translate="no">always_on.json</code></th><td><code translate="no">joined_at</code>、<code translate="no">applied_goal</code>、<code translate="no">last_check_in_at</code>、<code translate="no">last_wake</code>（<code translate="no">at</code>、<code translate="no">reason</code>、<code translate="no">outcome</code>、<code translate="no">cost</code>、<code translate="no">error</code>）、<code translate="no">wake_step</code>、<code translate="no">next_wake_at</code>、<code translate="no">next_wake_kind</code>、<code translate="no">next_wake_reason</code>，运行时的 <code translate="no">check_in</code>（<code translate="no">msg_id</code>、<code translate="no">execution_id</code>、<code translate="no">at</code>、<code translate="no">reason</code>、<code translate="no">boot</code>、<code translate="no">head_id</code>、<code translate="no">updated_at</code>）</td></tr>
 <tr><th scope="row">会话目录 <code translate="no">always_on_reports.jsonl</code></th><td><code translate="no">id</code>、<code translate="no">at</code>、<code translate="no">kind</code>、<code translate="no">title</code>、<code translate="no">body</code>、<code translate="no">links</code>、<code translate="no">session_id</code>、<code translate="no">execution_id</code>、<code translate="no">deliveries</code>。保留最新 200 条。</td></tr>
-<tr><th scope="row">会话目录 <code translate="no">always_on_wake_log.jsonl</code></th><td>每次触发一行，记最终结果：<code translate="no">at</code>、<code translate="no">reason</code>、<code translate="no">outcome</code>、<code translate="no">cost</code>、<code translate="no">error</code>。检查在结束时写入这一行。唤醒抛出异常时写入 <code translate="no">failed</code>，定时唤醒 5 分钟后重试。它在每次触发时都要写，所以是会话日志旁的普通文件。保留最新 500 行。</td></tr>
+<tr><th scope="row">会话目录 <code translate="no">always_on_wake_log.jsonl</code></th><td>每次触发一行，记最终结果：<code translate="no">at</code>、<code translate="no">reason</code>、<code translate="no">outcome</code>、<code translate="no">cost</code>、<code translate="no">error</code>。检查在结束时写入这一行。唤醒抛出异常时写入 <code translate="no">failed</code>，定时唤醒 5 分钟后重试。它在每次触发时都要写，所以是记录旁的单独文件。保留最新 500 行。</td></tr>
 <tr><th scope="row"><code translate="no">&lt;agent dir&gt;/always_on/state.json</code></th><td><code translate="no">enabled_at</code>（关闭时清除）、<code translate="no">spend</code>（<code translate="no">{date, usd}</code>）</td></tr>
 <tr><th scope="row"><code translate="no">&lt;agent dir&gt;/always_on/preferences.json</code></th><td>汇报偏好</td></tr>
 </tbody>
@@ -681,7 +681,7 @@
 <tr><th scope="row">30 分钟审批过期卡片</th><td>增加审批机制，和减少询问的方向相反</td></tr>
 <tr><th scope="row">全局暂停、长期离开自动暂停</th><td>关闭和归档已经能停止</td></tr>
 <tr><th scope="row">为交接自动创建对话</th><td>对话由用户创建；新对话会带来付费唤醒</td></tr>
-<tr><th scope="row">运行保留和节点删除</th><td>日志只追加，在有日志重写之前收益极小</td></tr>
+<tr><th scope="row">运行保留和节点删除</th><td>后台维护已在运行结束 30 天后移除它的<a href="session/storage.zh.html#run-state">运行行</a></td></tr>
 <tr><th scope="row">Grok 的频率上限</th><td>我们的上限是金额，已经存在</td></tr>
 <tr><th scope="row">发送工具、拆分标记、假节奏</th><td>有六条投递路径；节奏是在模拟没有流逝的时间</td></tr>
 <tr><th scope="row">汇报折叠、按行安全拆分</th><td>已保存的汇报都很短，而且会动到共享传输</td></tr>

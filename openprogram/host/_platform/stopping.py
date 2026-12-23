@@ -7,10 +7,9 @@ many items (importing other apps' conversations) looks before each one, so
 the stop waits for one item, not for the pass.
 
 Each item a pass is on is named here (:func:`working_on`) until it moves on
-or ends (:func:`items`). An item is what must not be cut in half: importing
-a conversation creates it, writes its turns and records it in the import
-ledger, and a conversation created but not recorded would be created again
-by the next pass. The worker's last resort, ending a process whose threads
+or ends (:func:`items`). An item is what should not be cut in half: a
+conversation being imported is one transaction, and one that is cut off is
+read and written again by the next pass. The worker's last resort, ending a process whose threads
 did not stop (``runner._bound_exit``), waits for the items in progress and
 names them.
 """

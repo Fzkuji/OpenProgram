@@ -471,7 +471,7 @@ if (typeof window !== "undefined") {
       holdDrainForRestart(sid);
       void restorePendingAttachments(sid);
     }
-    void import("@/lib/runtime-bridge/state").then(({ getSocket }) => {
+    void import("@/lib/net/ws/socket").then(({ getSocket }) => {
       const socket = getSocket();
       if (socket?.readyState !== WebSocket.OPEN) return;
       for (const sid of sessions) socket.send(JSON.stringify({ action: "get_run_state", session_id: sid }));
@@ -683,7 +683,7 @@ let holdsFollowReconnect = false;
  *  each held session's run state once. */
 function askHeldRunStates(only?: { sessionId: string; hold: StopHold }): void {
   if (!stopHolds.size) return;
-  void import("@/lib/runtime-bridge/state").then(({ getSocket }) => {
+  void import("@/lib/net/ws/socket").then(({ getSocket }) => {
     const socket = getSocket();
     if (socket?.readyState !== WebSocket.OPEN) return;
     for (const [sessionId, hold] of stopHolds) {
@@ -700,7 +700,7 @@ export function requestTerminalRunState(sessionId: string, executionId: string):
 }
 
 function askRunState(sessionId: string, executionId?: string): void {
-  void import("@/lib/runtime-bridge/state").then(({ getSocket }) => {
+  void import("@/lib/net/ws/socket").then(({ getSocket }) => {
     if (executionId && useSessionStore.getState().runningTasks[sessionId]?.execution_id !== executionId) return;
     const socket = getSocket();
     if (socket?.readyState === WebSocket.OPEN) {
@@ -799,7 +799,7 @@ export function recheckRunState(sessionId: string): void {
       runStateAsked.delete(sessionId);
       return;
     }
-    void import("@/lib/runtime-bridge/state").then(({ getSocket }) => {
+    void import("@/lib/net/ws/socket").then(({ getSocket }) => {
       const socket = getSocket();
       if (socket?.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ action: "get_run_state", session_id: sessionId }));

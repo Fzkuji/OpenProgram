@@ -96,8 +96,6 @@
 <tr><th scope="row"><code translate="no">fnFormClosing</code></th><td>close-animation flag for that form</td></tr>
 <tr><th scope="row"><code translate="no">welcomeVisible</code></th><td>whether the chat area shows the welcome screen — a per-pane condition</td></tr>
 <tr><th scope="row"><code translate="no">transcriptLoadingId</code></th><td>Tracks only one session. The message list uses it only when that session has no <code translate="no">transcriptReadStatus</code> entry.</td></tr>
-<tr><th scope="row"><code translate="no">branchInfo</code></th><td>branch chip for "the current conversation"</td></tr>
-<tr><th scope="row"><code translate="no">statusBadge</code></th><td>topbar status label; derived from one session's run state</td></tr>
 <tr><th scope="row"><code translate="no">paused</code></th><td>pause flag, per running session in principle</td></tr>
 <tr><th scope="row"><code translate="no">providerInfo</code></th><td>provider/model shown in the header for the current session</td></tr>
 <tr><th scope="row"><code translate="no">detailNode</code></th><td>selected DAG node shown in the right rail</td></tr>
@@ -110,7 +108,8 @@
 <thead><tr><th scope="col">Field</th><th scope="col">What it is</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">wsStatus</code></th><td>WebSocket connection state</td></tr>
-<tr><th scope="row"><code translate="no">agentSettings</code></th><td>Chat model badge, mirrored from <code translate="no">runtimeState._agentSettings</code></td></tr>
+<tr><th scope="row"><code translate="no">agentSettings</code></th><td>the current conversation's agent, model and effort, as the Server resolves them</td></tr>
+<tr><th scope="row"><code translate="no">thinkingConfig</code></th><td>the effort levels that model offers</td></tr>
 <tr><th scope="row"><code translate="no">conversations</code></th><td>the session <em>list</em> for the sidebar (a catalogue of all sessions, not one session's view state)</td></tr>
 <tr><th scope="row"><code translate="no">rightDock</code></th><td>right sidebar open/collapsed and which view, persisted to localStorage</td></tr>
 </tbody>
@@ -123,7 +122,7 @@
 <tr><th scope="row"><code translate="no">fnFormFunction</code>, <code translate="no">fnFormPrefill</code>, <code translate="no">fnFormForkOf</code>, <code translate="no">fnFormClosing</code></th><td>One <code translate="no">fnForm</code> property. Sidebar and favourites name an explicit target session. Consumers: <code translate="no">resolve-mode.ts</code>, <code translate="no">use-fn-form-state.ts</code>, <code translate="no">use-fn-form-wrapper.ts</code>, <code translate="no">use-pending-run-function.ts</code>, <code translate="no">favorites-list.tsx</code>, <code translate="no">sidebar.tsx</code>, <code translate="no">runtime-block.tsx</code></td></tr>
 <tr><th scope="row"><code translate="no">welcomeVisible</code>, <code translate="no">transcriptLoadingId</code></th><td>The welcome screen belongs to its pane. <code translate="no">message-list.tsx</code> reads <code translate="no">transcriptReadStatus</code> by session ID.</td></tr>
 <tr><th scope="row"><code translate="no">composerFocusTick</code></th><td>Per-session counter, so focusing one pane does not yank the other</td></tr>
-<tr><th scope="row"><code translate="no">branchInfo</code>, <code translate="no">statusBadge</code>, <code translate="no">paused</code>, <code translate="no">providerInfo</code></th><td>Per session; the topbar reads the focused scope</td></tr>
+<tr><th scope="row"><code translate="no">paused</code>, <code translate="no">providerInfo</code></th><td>Per session; the topbar reads the focused scope</td></tr>
 <tr><th scope="row"><code translate="no">currentSessionId</code>, <code translate="no">activeChatKey</code></th><td>Stay global as focus pointers, meaning "the focused pane's session"; <code translate="no">center-tabs-store</code> tracks it through <code translate="no">activeId</code></td></tr>
 </tbody>
 </table>
@@ -137,31 +136,20 @@
 <tr><th scope="row"><code translate="no">lib/chat/history/chat-scroll.ts</code></th><td>Scroll position by chat key, through a storage interface</td></tr>
 <tr><th scope="row"><code translate="no">lib/abilities/functions-store.ts</code>, <code translate="no">skills-store.ts</code>, <code translate="no">plugins-store.ts</code></th><td>Page catalogues and their filter, sort and search state; global</td></tr>
 <tr><th scope="row"><code translate="no">lib/files/files-shared.ts</code></th><td>Project list, file reads, drafts by path; per file</td></tr>
+<tr><th scope="row"><code translate="no">lib/chat/branch-lists.ts</code></th><td>branch rows by session id, from <code translate="no">list_branches</code> and the loads that carry them</td></tr>
+<tr><th scope="row"><code translate="no">lib/net/ws/socket.ts</code></th><td>the open socket; <code translate="no">getSocket()</code> is its only reader</td></tr>
+<tr><th scope="row"><code translate="no">lib/chat/run/stop-records.ts</code></th><td>stops asked for and not yet answered, by session id</td></tr>
+<tr><th scope="row"><code translate="no">lib/chat/conversation-details.ts</code></th><td>what a load gives beside rows and summary, by session id: head, graph, context statistics, the conversation or branch it came from</td></tr>
+<tr><th scope="row"><code translate="no">lib/chat/goal-state.ts</code></th><td>each session's Goal; an older version never replaces a newer one</td></tr>
 </tbody>
 </table>
 
-<h2 id="legacy-layer">Legacy runtime state</h2>
-<p><code translate="no">runtimeState</code> (<code translate="no">lib/runtime-bridge/state.ts</code>) is a module-level singleton predating the React store. WebSocket frames reach the runtime bridge, which updates it and writes through to the store; <code translate="no">conv-store-mirror.ts</code> keeps <code translate="no">store.conversations</code> authoritative. It is transitional.</p>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">currentSessionId</code></th><td>The focused session for legacy controls. <code translate="no">chat-handlers.ts</code> applies acknowledgements and terminal receipts to the session they name. Focus still controls updates to the active pane, including its branch badge.</td></tr>
-<tr><th scope="row"><code translate="no">conversations</code></th><td>Heavy per-session map with full messages, distinct from the store's summaries</td></tr>
-<tr><th scope="row"><code translate="no">isRunning</code></th><td>One global flag</td></tr>
-</tbody>
-</table>
-<p>It is still the default for message rendering outside split view, session switching, branch badge refresh and most frame routing. The split pane bypasses it: <code translate="no">#chatView</code> is a singleton addressed by hardcoded ids in about ten bridge modules, so AppShell hides it while split, each pane renders React off the store and sends its own <code translate="no">load_session</code>.</p>
+<h2 id="frames">Frames into state</h2>
+<p><code translate="no">lib/net/ws/use-ws.ts</code> owns the connection only. What a frame means is in <code translate="no">lib/net/ws/frames/</code>, one file per subject (chat, transcripts, branches, runs, session list, …), each a table from the frame's type to what it changes; a frame names its session, so an unfocused one is updated as well.</p>
+<p>A loaded conversation (<code translate="no">session_loaded</code>) changes settings, rows, run state and summary. <code translate="no">asOneWrite</code> (<code translate="no">lib/session-store/one-write.ts</code>) joins them, so subscribers are notified once.</p>
 
-<details>
-<summary>What removing it requires</summary>
-<ol>
-<li>Every <code translate="no">currentSessionId</code> gate in <code translate="no">chat-handlers.ts</code> and <code translate="no">conversations.ts</code> is a store write keyed on <code translate="no">data.session_id</code>, so background frames land. Needs the focus pointers first.</li>
-<li><code translate="no">runtimeState.conversations</code> has no readers the keyed maps do not cover, making <code translate="no">conv-store-mirror.ts</code> unnecessary.</li>
-<li><code translate="no">isRunning</code> has no readers; <code translate="no">runningTasks</code> covers it.</li>
-<li>The <code translate="no">#chatView</code> shell is gone, replaced by the React path <code translate="no">PeerSessionPane</code> proves. The heaviest condition.</li>
-</ol>
-<p>A wrong gate removal silently drops frames, so each pairs with a check that the frame still reaches its session.</p>
-</details>
+<h2 id="chat-view">The focused conversation's view</h2>
+<p><code translate="no">#chatView</code> exists once, and modules of <code translate="no">lib/runtime-bridge/</code> reach it by hardcoded id. In a split it is hidden and each pane renders React from the store and issues its own <code translate="no">load_session</code>.</p>
 
 <h2 id="non-goals">Non-goals</h2>
 <table class="stack fixed">
@@ -178,8 +166,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>Scope registry and provider; mirrors removed; wire formats (<code translate="no">SessionTransferSnapshot</code>, <code translate="no">ChatTransferState</code>) carry no duplicates of focused keyed entries</td></tr>
-<tr><th scope="row">Not yet</th><td>The single-session fields still sit in the global store: each is a move onto <code translate="no">SessionScopeState</code>, fn-form the largest with eight consumers. Retiring the legacy runtime state spans <code translate="no">lib/runtime-bridge/</code>, is sequenced last, and is done per module in one pass, since partial completion is worse than either endpoint.</td></tr>
+<tr><th scope="row">Implemented</th><td>Scope registry and provider; one file per subject for frames; one store per kind of data, with no second copy of a conversation; mirrors removed; wire formats (<code translate="no">SessionTransferSnapshot</code>, <code translate="no">ChatTransferState</code>) carry no duplicates of focused keyed entries</td></tr>
+<tr><th scope="row">Not yet</th><td>The single-session fields still sit in the global store: each is a move onto <code translate="no">SessionScopeState</code>, fn-form the largest with eight consumers. <code translate="no">PeerSessionPane</code>'s React path replaces <code translate="no">#chatView</code>. Frames still reach some panels as window events: <code translate="no">op:execution-update</code>, <code translate="no">op:job-status</code>, <code translate="no">op:job-message</code>, <code translate="no">op:permission-rules</code>, <code translate="no">op:system-access</code>, <code translate="no">op:dag-nodes</code>, <code translate="no">op:ws-message</code> and the provider ones.</td></tr>
 </tbody>
 </table>
 

@@ -173,7 +173,7 @@ def test_list_backed_paths(session_dir, workdir):
     assert set(paths) == {str(a), str(b)}
 
 
-def test_recovery_data_is_outside_session_git_tree(session_dir, workdir):
+def test_what_files_were_before_lies_beside_the_record(session_dir, workdir):
     target = workdir / "outside.py"
     target.write_text("before", encoding="utf-8")
     store = CheckpointStore(session_dir)
@@ -181,8 +181,7 @@ def test_recovery_data_is_outside_session_git_tree(session_dir, workdir):
     target.write_text("after", encoding="utf-8")
     store.commit_after_edit("turn1", str(target), operation="edit")
 
-    assert not (session_dir / "file_backups").exists()
-    recovery = session_dir.parent / ".file-recovery" / session_dir.name / "turn1"
+    recovery = session_dir / "file-undo" / "turn1"
     assert (recovery / "manifest.json").is_file()
 
 

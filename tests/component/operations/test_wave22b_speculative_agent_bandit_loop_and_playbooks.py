@@ -13,7 +13,8 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from openprogram.extensions.skills.loader import list_skills
+from openprogram.extensions.skills.loader import all_skills, list_skills
+from openprogram.extensions.skills.trust import trust
 from openprogram.interfaces.sdk.client import AsyncOpenProgram
 from openprogram.interfaces.sdk.sync import OpenProgram
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
@@ -490,7 +491,7 @@ def test_wave22b_playbook_distillation_dedup_stat_gate_skills_and_prefetch(tmp_p
     assert promoted["playbook"]["status"] == "promoted"
 
     # Skills registry exposes promoted playbook as playbook/<slug>, overridden by project SKILL.md on collision
-    skills = list_skills(cwd=tmp_path)
+    skills = list_skills(tmp_path)
     pb_skill = next((s for s in skills if s.name == f"playbook/{pb2['slug']}"), None)
     assert pb_skill is not None
     assert pb_skill.source == "playbook"
@@ -498,7 +499,10 @@ def test_wave22b_playbook_distillation_dedup_stat_gate_skills_and_prefetch(tmp_p
     proj_skill_dir = tmp_path / "skills" / "playbook" / pb2["slug"]
     proj_skill_dir.mkdir(parents=True)
     (proj_skill_dir / "SKILL.md").write_text("---\ndescription: Project override\n---\n# Override\n", encoding="utf-8")
-    overridden = next(s for s in list_skills(cwd=tmp_path) if s.name == f"playbook/{pb2['slug']}")
+    # ... once the person trusts what came with the project.
+    assert next(s for s in list_skills(tmp_path) if s.name == f"playbook/{pb2['slug']}").source == "playbook"
+    trust(next(s for s in all_skills(tmp_path) if s.source == "project"))
+    overridden = next(s for s in list_skills(tmp_path) if s.name == f"playbook/{pb2['slug']}")
     assert overridden.source == "project"
     assert overridden.description == "Project override"
 

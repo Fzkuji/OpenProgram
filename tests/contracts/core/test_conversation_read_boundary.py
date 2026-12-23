@@ -1,12 +1,11 @@
 """What reads a conversation's messages, and what must not.
 
-Reading the messages of one conversation (``SessionLog.list_history``) costs its
-whole log and leaves tens of megabytes in memory, so nothing that goes over many
+Reading the messages of one conversation (``Conversation.nodes_by_seq``, a branch
+of it) costs what the conversation holds, so nothing that goes over many
 conversations may do it unless reading them is its purpose.
 
 1. Every public ``SessionStore`` method is declared metadata, content or write.
-   A metadata method answers for a conversation that is not in memory with
-   ``list_history`` raising.
+   A metadata method answers with the reading of nodes raising.
 2. The lists the app shows (sidebar, projects, imports, search results) are
    answered under the same condition. What shows a number made from the messages
    (memory status, the always-on inbox, ``list_agents``) is too, once the
@@ -28,12 +27,12 @@ import pytest
 from openprogram.interfaces.server.websocket_actions import project as project_actions
 from openprogram.interfaces.server.websocket_actions.session import listing, search
 from openprogram.state.store import SessionStore
-from openprogram.state.store.session.files.session_log import SessionLog
+from openprogram.state.store.session.conversation import Conversation
 from tests.support.conversation_loops import ROOT, Source
 
 SID = "s1"
 
-#: Method → how to call it. It answers from the registry, the conversation's
+#: Method → how to call it. It answers from the catalog, the conversation's
 #: fields or its folder.
 METADATA = {
     "branch_entries": lambda store: store.branch_entries(SID),
@@ -44,52 +43,51 @@ METADATA = {
     "get_search_index": lambda store: store.get_search_index(),
     "get_session": lambda store: store.get_session(SID),
     "get_session_meta": lambda store: store.get_session_meta(SID),
-    "in_memory": lambda store: store.in_memory(),
+    "held_operations": lambda store: store.held_operations(SID),
     "invalidate_cache": lambda store: store.invalidate_cache(SID),
     "is_created": lambda store: store.is_created(SID),
     "list_sessions": lambda store: store.list_sessions(include_archived=True),
     "listed_session": lambda store: store.listed_session(SID),
     "merged_heads": lambda store: store.merged_heads(SID),
-    "passing_through": lambda store: store.passing_through(SID).__enter__(),
     "read_disk_meta": lambda store: store.read_disk_meta(SID),
-    "read_run_rows": lambda store: store.read_run_rows(SID),
-    "reading_cached_index": lambda store: store.reading_cached_index().__enter__(),
-    "reconcile_index": lambda store: (store._row_logs.clear(), store.reconcile_index()),
-    "release_idle": lambda store: store.release_idle(0),
+    "read_run_rows": lambda store: store.read_run_rows(SID, ("executions",)),
+    "reconcile_index": lambda store: store.reconcile_index(),
     "session_workdir": lambda store: store.session_workdir(SID),
     "sessions_with_binding": lambda store: store.sessions_with_binding("telegram", None),
     "search_messages": lambda store: store.search_messages("zircon"),  # of conversations already indexed
     "search_sessions": lambda store: store.search_sessions("zircon"),
+    "stamp_of": lambda store: store.stamp_of(SID),
     "state_file": lambda store: store.state_file(SID, "todo.json").exists(),
     "state_file_at": lambda store: store.state_file_at(store.session_workdir(SID), "todo.json").exists(),
     "unindexed_count": lambda store: store.unindexed_count(),
+    "withdrawn": lambda store: store.withdrawn(SID),    # ids off an index, no message
 }
 
 #: Methods that read the messages.
 CONTENT = frozenset({
-    "branch_holding", "branch_tail", "conversation_facts", "get_branch", "get_branch_ids", "get_branch_outline",
+    "branch_holding", "branch_tail", "changes", "conversation_facts", "get_branch", "get_branch_ids", "get_branch_outline",
     "get_branch_since", "get_branch_token_stats", "get_deepest_leaf", "get_descendants", "get_messages", "get_messages_by_id",
-    "get_node", "get_nodes", "get_tool_call_messages",
+    "get_node", "get_nodes", "get_tool_call_messages", "graph",
     "has_nodes",  # of a conversation that has one; a draft is recognised without
-    "has_persisted_ancestor", "latest_user_text",
+    "has_persisted_ancestor", "history_in_effect", "latest_user_text",
     "list_archived_branches",  # of a conversation with an archived branch
-    "list_branches", "message_exists", "message_was_written", "read_index", "read_turn_records",
-    "transcript_appended", "transcript_children", "transcript_outline", "transcript_rows", "transcript_shape",
-    "transcript_state",
+    "list_branches", "message_exists", "message_was_written", "read_index", "read_turn",
+    "reply_growth", "reply_layouts", "reply_live_text", "screen", "structure",
+    "transcript_beside_calls", "transcript_children", "transcript_outline", "transcript_rows", "transcript_shape", "transcript_since",
 })
 
 #: Methods that change a conversation. What decides on a write reads what the
 #: write is conditional on (``compare_and_set_*``), so these open it.
 WRITE = frozenset({
-    "append_after_head", "append_message", "append_messages", "append_run_rows", "append_turn_record",
-    "assign_project", "bump_branch_turns", "carry_branch_entry", "clear_session_field", "compare_and_set_head",
+    "append_after_head", "append_message", "append_messages",
+    "assign_project", "bump_branch_turns", "carry_branch_entry", "change_operations", "change_state_line", "clear_session_field", "compare_and_set_head",
     "compare_and_set_session_dict", "create_session", "delete_branch_name", "delete_branch_tail", "delete_nodes",
     "delete_session", "drop_message", "ensure_branch_config", "mark_merged", "merge_node", "merge_node_metadata",
-    "merge_node_metadata_batch", "move_session", "name_spawned_branch", "point_branch",
-    "relocate_project_sessions", "reserve_task_branch", "restore_deleted_nodes", "set_archived", "set_branch_meta",
+    "merge_node_metadata_batch", "move_session", "name_spawned_branch", "note_copy", "point_branch",
+    "reserve_task_branch", "restore_deleted_nodes", "set_archived", "set_branch_meta",
     "set_branch_name", "set_head", "spawn_branch", "spill_large_node", "update_branch_config",
     "update_branch_fields", "update_node", "update_session", "update_session_dict", "update_stream_progress",
-    "write_state_line",
+    "write_state_line", "write_turn", "writing_run_rows",
 })
 
 #: ``module:function`` → why its loop over conversations reads their messages.
@@ -110,14 +108,8 @@ MAY_READ_EACH = {
         "finds the branch of each agent a conversation started, by message ids; the others answer from their facts",
     "openprogram.runtime.conversation.always_on.runtime:recover_reports":
         "once per Worker start: looks for the message of a report under an hour old",
-    "openprogram.runtime.execution.projections.dag:reconcile_interrupted_runs":
-        "once per Worker start: ends the runs a stopped Worker left open; keeps none in memory",
     "openprogram.runtime.execution.run_control.records:_find_dag_execution":
         "finds a run whose conversation the caller did not name; stops at the first match",
-    "openprogram.runtime.jobs.store:reconcile_orphans":
-        "once per Worker start: writes a lost job's outcome into the conversation that started it",
-    "openprogram.state.store.session.reading.index_refresh:refresh":
-        "writes the search rows and the facts of the conversations that changed; keeps none in memory",
     "openprogram.state.memory.session_watcher:_scan_locked":
         "writes idle conversations to memory from their messages; keeps none in memory",
 }
@@ -164,7 +156,7 @@ def written(tmp_path, monkeypatch):
         store.set_branch_name(sid, "a1", "first")
     store.state_file(SID, "todo.json").write_text("[]")
     store.set_archived("s2", True)
-    project_store.bind_session(SID, project.id)
+    store.move_session(SID, project.id)
     store.search_messages("zircon")  # brings the search index up to date
     store.close()
     return tmp_path / "sessions", project.id
@@ -176,11 +168,13 @@ def cold(written, monkeypatch):
     callers that turn an exception into an empty list."""
     read: list[str] = []
 
-    def list_history(log):
-        read.append(log.path.name)
-        raise AssertionError(f"the messages of {log.path.name} were read")
+    def many(conversation, *_args):
+        read.append(conversation.session_id)
+        raise AssertionError(f"the messages of {conversation.session_id} were read")
 
-    monkeypatch.setattr(SessionLog, "list_history", list_history)
+    # Every read of a node goes through one of these; which node is the head is a field.
+    monkeypatch.setattr(Conversation, "_select", many)
+    monkeypatch.setattr(Conversation, "get_branch", many)
     store = SessionStore(written[0])
     store.read, store.project_id = read, written[1]
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
@@ -191,7 +185,7 @@ def cold(written, monkeypatch):
 @pytest.mark.parametrize("method", sorted(METADATA))
 def test_a_metadata_method_reads_no_messages(cold, method):
     METADATA[method](cold)
-    assert cold.read == [] and not cold._sessions
+    assert cold.read == []
 
 
 def test_the_condition_notices_a_read(cold):
@@ -247,7 +241,7 @@ def test_a_list_reads_no_messages(cold, monkeypatch, name):
     monkeypatch.setattr(project_actions, "_claim_reconcile", lambda: None)
     ask, expected = LISTS[name]
     shown = ask(cold)
-    assert cold.read == [] and not cold._sessions
+    assert cold.read == []
     assert sorted(shown) == sorted(expected(cold))
 
 
@@ -292,26 +286,24 @@ def _list_agents() -> None:
 @pytest.mark.parametrize("ask", [_memory_status, _always_on_inbox, _list_agents])
 def test_what_shows_a_number_made_from_the_messages_reads_the_stored_one(cold_with_facts, ask):
     ask()
-    assert cold_with_facts.read == [] and not cold_with_facts._sessions
+    assert cold_with_facts.read == []
 
 
 def test_the_import_list_reads_no_messages(cold, tmp_path):
     from openprogram.state.store.session.external_import import service
-    from openprogram.state.store.session.external_import.ledger import Ledger
+    from tests.support.sources import put_entry
 
     home = tmp_path / "claude"
     (home / "projects" / "-work").mkdir(parents=True)
     (home / "projects" / "-work" / "cc.jsonl").write_text(json.dumps({
         "type": "user", "uuid": "u", "parentUuid": None, "sessionId": "cc", "cwd": "/work",
         "timestamp": "2026-10-01T10:00:00Z", "message": {"role": "user", "content": "hello"}}) + "\n", encoding="utf-8")
-    ledger = Ledger(tmp_path / "ledger").load()
-    where = {"homes": {"claude-code": home, "codex": tmp_path / "codex"}, "ledger_root": tmp_path / "ledger"}
+    where = {"homes": {"claude-code": home, "codex": tmp_path / "codex"}}
     (candidate,) = service.list_candidates(store=cold, **where)
-    ledger.put("claude-code", candidate["source_id"], {"session_id": SID})
-    ledger.save()
+    put_entry(cold, SID, "claude-code", candidate["source_id"], {"turns": 1})
     (candidate,) = service.list_candidates(store=cold, **where)
     assert candidate["session_id"] == SID and candidate["state"] in ("imported", "updated")
-    assert cold.read == [] and not cold._sessions
+    assert cold.read == []
 
 
 @pytest.mark.parametrize("calls_deep", [0, 2])
@@ -333,7 +325,7 @@ def test_a_list_that_reads_messages_is_noticed(cold, monkeypatch, calls_deep):
 
 # 3. Loops over conversations
 
-READS = CONTENT | {"_open", "list_history"}
+READS = CONTENT | {"_open"}
 
 
 def test_no_loop_over_conversations_reads_messages():

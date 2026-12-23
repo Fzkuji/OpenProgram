@@ -37,6 +37,7 @@ _SAME = dict(zip("İıſΣς\u00b5\u03d0\u03f5\u03d1\u1fbe\u03f0\u03d6\u03f1\u03
                  "\u0432\u0434\u043e\u0441\u0442\u0442\u044a\u0463\ua64b\u1e61\ufb05", strict=True))
 _OTHER_FORM = re.compile(f"[{''.join(_SAME)}]")
 _META = re.compile(r"[.*+?^${}()|\[\]\\]").search
+_ONLY_WORDS = re.compile(r"[^\W_]+(?:\s+[^\W_]+)+").fullmatch
 
 
 def _without_case(text: str) -> str:
@@ -105,6 +106,10 @@ def parse(query: str) -> Query:
         except (re.error, OverflowError):
             pass    # a text such as `foo(`
         return Query(_ignoring_case(query), query, False, None)
+    if _ONLY_WORDS(query):
+        # Between words a person types a space, where the text may have a new line, a comma or a quote.
+        matches = re.compile("[\\W_]+".join(map(re.escape, query.split())), re.IGNORECASE)
+        return Query(matches, query, False, _phrase(query))
     return Query(_ignoring_case(query), query, False, _phrase(query))
 
 

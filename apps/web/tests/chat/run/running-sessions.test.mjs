@@ -15,7 +15,7 @@ globalThis.WebSocket = { OPEN: 1 };
 const { applyRunState, listedRunStates, unlistedRunning } = await import("../../../lib/chat/run/running-sessions.ts");
 const { sessionsWithBranchRun, useOtherBranchRuns } = await import("../../../lib/chat/run/other-branch-runs.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-const { onSelectedBranch, restoreForegroundExecutionTask } = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+const { onSelectedBranch, restoreForegroundExecutionTask } = await import("../../../lib/net/ws/frames/runs.ts");
 await import("../../../lib/chat/send/send-queue.ts");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));

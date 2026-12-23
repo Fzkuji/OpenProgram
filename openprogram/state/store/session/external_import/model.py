@@ -49,6 +49,16 @@ class Activity:
         }
 
 
+#: Its conversations are not brought in.
+GEMINI_CLI = "gemini-cli"
+#: The agent whose sessions each engine here runs its turns in.
+PROVIDER_TO_AGENT = {
+    "codex-harness": CODEX, "antigravity-harness": ANTIGRAVITY, "claude-code-harness": CLAUDE_CODE,
+    "deepseek-harness": DEEPSEEK_HARNESS, "cursor-harness": CURSOR, "hermes-harness": HERMES,
+    "gemini-cli-harness": GEMINI_CLI,
+}
+
+
 @dataclass
 class ToolBlock:
     call_id: str
@@ -77,8 +87,8 @@ class Turn:
     ended_at: Optional[float] = None
     # The user line was a slash command (``/review …``), not prose.
     command: bool = False
-    # Fingerprint of the turn as read, kept when its text is redacted so
-    # the turn's identity does not depend on what redaction removed.
+    # Fingerprint of the message as an earlier rule read it, where what it
+    # shows is something else (``claude_code._Fold``).
     source_fingerprint: Optional[str] = None
     # The agent's own id of the turn this message belongs to (Codex's
     # ``turn_id``), when the transcript records one.
@@ -87,26 +97,13 @@ class Turn:
     # placeholder the text holds for it: ``[image]``, Codex's ``[Image #1]``; None
     # for one that follows the picture before it). No bytes: the transcript lacks them.
     images: list[tuple[str, str, Optional[str]]] = field(default_factory=list)
-    #: An earlier turn of a session read as it grows, kept only by what tells it apart
-    #: (its fingerprint, ids and times): its reply and pictures were let go once a later
-    #: turn began. Only a whole reading writes it (``claude_code.LiveTranscripts``).
-    stub: bool = False
-    #: Its secrets were removed (``sanitize.remove_secrets``). Only such a turn's text may
-    #: leave the process that read it (``reading``).
-    redacted: bool = False
-    #: The digest of a stub's reply, taken before it was let go, where that is known.
-    source_digest: Optional[str] = None
-
-    def let_go(self) -> None:
-        """Become a stub: what the reply and the pictures held is no longer kept."""
-        if self.stub:
-            return
-        self.source_fingerprint = self.fingerprint()
-        # Taken after secrets were removed; of a turn that was not cleaned it is not known.
-        self.source_digest = self.digest() if self.redacted else None
-        if self.blocks:
-            self.blocks = [{"type": "stub"}]
-        self.images, self.stub = [], True
+    #: The agent's own id of the message, the same for as long as the message is that one: a turn
+    #: whose id is here already is that turn, whatever its text and its reply say now.
+    message_id: Optional[str] = None
+    #: How it is written here (``shown.Shown``), as far as that was asked for.
+    shown: Any = field(default=None, repr=False, compare=False)
+    #: What tells it as read from any other (``shown.mark_of``), once it was asked for.
+    mark: Optional[bytes] = field(default=None, repr=False, compare=False)
 
     def reply_text(self) -> str:
         parts = [b["text"].strip() for b in self.blocks
@@ -115,19 +112,6 @@ class Turn:
 
     def tools(self) -> list[ToolBlock]:
         return [b for b in self.blocks if isinstance(b, ToolBlock)]
-
-    def digest(self) -> str:
-        """Changes whenever the reply grows: more text, a call, a result."""
-        if self.source_digest is not None:
-            return self.source_digest
-        h = hashlib.sha256()
-        for b in self.blocks:
-            if isinstance(b, ToolBlock):
-                result_sig = "" if b.result is None else f"1\0{b.result}"
-                h.update(f"tool\0{b.call_id}\0{b.is_error}\0{result_sig}".encode("utf-8", "replace"))
-            else:
-                h.update(f"{b.get('type')}\0{b.get('text')}".encode("utf-8"))
-        return h.hexdigest()[:16]
 
     def fingerprint(self) -> str:
         """Stable identity of this turn, for detecting a grown source."""
@@ -151,6 +135,11 @@ class ExternalSession:
     rolled_back: bool = False
     #: Later turns follow: this is the conversation up to where it was cut (``reading``).
     more: bool = False
+    #: How many turns come before ``turns``: they were let go, or were not asked for.
+    first: int = 0
+    #: What tells the turns before each of ``turns`` from any others (``shown.before``), as far
+    #: as it was asked for. The first is of those before ``turns``.
+    chain: list[bytes] = field(default_factory=list, repr=False)
 
     @property
     def started_at(self) -> Optional[float]:
@@ -162,6 +151,22 @@ class ExternalSession:
             if t.ended_at or t.timestamp:
                 return t.ended_at or t.timestamp
         return None
+
+
+def is_control(turn: Turn) -> bool:
+    """A built-in command (/clear, /model …) with nothing after it is a control action, not a turn."""
+    return turn.command and not turn.blocks
+
+
+def changed(session: ExternalSession, turn: Turn) -> None:
+    """An earlier turn says something else than when it was last asked for. One that was let go is
+    not among ``turns``: the session has to be read again (``first`` below zero says so)."""
+    turn.mark = None
+    at = next((at for at, held in enumerate(session.turns) if held is turn), None)
+    if at is None:
+        session.first = -1
+    else:
+        del session.chain[at + 1:]
 
 
 @dataclass

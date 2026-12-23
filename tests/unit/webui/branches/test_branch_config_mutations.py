@@ -43,7 +43,7 @@ def test_branch_settings_rejects_stale_and_persists_empty(store, monkeypatch):
                                     "web_search": False})
     assert result.status_code == 200
     # The effort menu's default puts the branch back to inherit.
-    assert store.get_session("s")["thinking_effort"] is None
+    assert store.get_session("s").get("thinking_effort") is None
     assert store.get_session("s")["web_search"] is False
     assert json.loads(result.body)["active_branch_id"] == "B"
     # A pane open on this conversation elsewhere rereads its branch.

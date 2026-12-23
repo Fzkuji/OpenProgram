@@ -55,7 +55,8 @@ const { AgentBranchBanner } = await import("../../../../components/chat/messages
 const { SpawnedFromCard } = await import("../../../../components/chat/messages/cards/spawned-from-card.tsx");
 const { TranscriptScopeContext } = await import("../../../../components/chat/messages/list/transcript-view-scope.tsx");
 const { loadSessionData } = await import("../../../../lib/runtime-bridge/session/conversations.ts");
-const { runtimeState, setSocket } = await import("../../../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../../../lib/net/ws/socket.ts");
+const { rowToShow } = await import("../../../../lib/chat/history/row-to-show.ts");
 
 const spawned = {
   root_id: "root", caller_id: "caller", first_reply: "reply", back_target: "latest", label: "Research",
@@ -89,7 +90,7 @@ test("on a sub-agent branch the way back comes from the load, not the graph", as
   assert.match(view.container.textContent, /Research/);
   await view.act(() => view.container.querySelector("button").click());
   assert.deepEqual(requests.map(r => [r.action, r.session_id, r.head_msg_id]), [["checkout_branch", "branch", "latest"]]);
-  assert.deepEqual(runtimeState._pendingExpandAttach, { head: "reply", anchor: "caller" });
+  assert.deepEqual(rowToShow.subAgent, { head: "reply", anchor: "caller" });
 });
 
 test("a split view follows each committed read even if branch listings were unchanged", async t => {

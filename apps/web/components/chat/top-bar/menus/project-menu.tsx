@@ -38,7 +38,6 @@ import {
 } from "@/components/ui/popover";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useSessionStore } from "@/lib/session-store";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { listSessionProjects } from "@/lib/projects/list-projects";
@@ -82,7 +81,6 @@ export interface Project {
   path_replaced?: boolean;
   location_state?: string;
   location_revision?: number;
-  migration_error?: string;
   session_count: number;
   unarchived_session_count?: number;
   source_folders?: string[];
@@ -515,7 +513,6 @@ export function ProjectBadge({
     if (!next && dialogOpen) return;
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
     }
     setOpen(next);
   }

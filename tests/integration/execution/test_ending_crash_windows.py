@@ -1,7 +1,9 @@
 """A Worker killed at any point of a turn's ending leaves the next one a finished conversation.
 
-Real processes: one ends a turn and is killed with SIGKILL right after the
-commit or after one part of settling it, the next starts as a Worker does.
+Real processes: one ends a turn and is killed with SIGKILL inside the commit,
+right after it or after one part of settling it, the next starts as a Worker
+does. The reply is written in the commit that ends the turn, so a turn cut off
+inside it has not ended: the next Worker finds it running.
 See docs/reference/design/runtime/execution/control.html.
 """
 from __future__ import annotations
@@ -35,6 +37,7 @@ from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.execution.projections.dag import reconcile_interrupted_runs
 from openprogram.runtime.execution.recovery.startup import recover_execution_startup
 from openprogram.state.store.session import default_store as default_db
+from tests.support.run_rows import read_at_a_start
 turn_hooks.handlers("execution_terminal")
 
 
@@ -56,9 +59,9 @@ def kill_at(stage):
     projection = event_effects.EndingProjection
     if stage == "commit":
         event_effects._apply_ending = lambda *a, **k: killed()
-    elif stage == "row":  # The missing reply is written, the head not moved to it.
+    elif stage == "row":  # Inside the commit: a missing reply is written, the head not moved to it.
         projection._advance_head_to_reply = lambda *a, **k: killed()
-    elif stage == "reply":
+    elif stage == "reply":  # Inside the commit, all of the reply written.
         killed_after(projection, "_project_row_status")
     elif stage == "status":
         killed_after(projection, "_settle_session_status")
@@ -71,10 +74,8 @@ def kill_at(stage):
 def start_worker(root):
     os.environ["OPENPROGRAM_DATA_DIR"] = root
     from openprogram.host.worker.lock import WorkerLock
-    from openprogram.state.store.session.files.session_log import claim_main_writer
     lock = WorkerLock()
     assert lock.try_acquire()
-    claim_main_writer()
     return lock
 
 
@@ -133,7 +134,7 @@ def restart(root):
         "owed": store.ending_owed(execution.execution_id),
         "rows": [[row["id"], row.get("status"), row.get("content")] for row in rows],
         "head": session["head_id"], "status": session["status"],
-        "marked": SESSION in store.tables.log.active_sessions(),
+        "marked": read_at_a_start(store.tables.records, SESSION),
         "accepted": server._try_reserve_run(SESSION, "msg-2"),
     }
     db.append_message(SESSION, {"id": "msg-2", "role": "user", "content": "again", "predecessor": session["head_id"]})
@@ -214,8 +215,17 @@ def test_an_ending_cut_off_anywhere_is_finished_by_the_next_worker(tmp_path, end
         case = {key: found[key] for key in ("reply", "branch", "stage")}
         # An interrupted turn writes no head, so it has no such moment.
         assert found["killed"] or (ending == "interrupted" and found["stage"] == "row"), case
+        inside = found["stage"] in ("row", "reply") and found["killed"]
+        assert (found["owed_before"] is None) == (found["stage"] == "cleared" or inside or not found["killed"]), case
+        if inside and ending != "cancelled":
+            # Nothing of the ending is there, so the lost turn waits to be continued.
+            reply = [["msg-1_reply", "paused", "partial"]] if found["reply"] == "open" else []
+            assert (found["ending"], found["rows"], found["status"]) == ("paused", reply, "idle"), (case, found)
+            assert found["head"] == ("other" if found["branch"] == "other" else "msg-1"), (case, found)
+            assert found["owed"] is None and found["marked"], (case, found)
+            assert found["accepted"] and found["next"], (case, found)
+            continue
         assert found["ending"] == ending, case
-        assert (found["owed_before"] is None) == (found["stage"] == "cleared" or not found["killed"]), case
         assert found["owed"] is None and not found["marked"], (case, found)
         if ending == "interrupted" and found["reply"] == "missing":
             assert found["rows"] == [], (case, found)

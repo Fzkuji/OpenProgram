@@ -17,6 +17,7 @@ import pytest
 from openprogram.runtime.execution import AttemptStore, ExecutionStore, RuntimeControlService
 from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.model import CommandStatus, ExecutionStatus
+from tests.support.conversations import put_in_project
 
 
 class _WebSocket:
@@ -723,8 +724,7 @@ def test_continue_rejects_changed_session_project_workdir(real_agent_chat, tmp_p
     changed_path = tmp_path / "changed-project"
     changed_path.mkdir()
     changed_project = project_store.resolve_project(changed_path)
-    project_store.unbind_session(real_agent_chat.session_id)
-    project_store.bind_session(real_agent_chat.session_id, changed_project.id)
+    put_in_project(real_agent_chat.session_id, changed_project.id)
 
     command = _command(
         real_agent_chat, "execution.continue", paused, "continue-project"
@@ -2032,8 +2032,8 @@ def test_approval_in_a_later_turn_resumes_with_the_prompt_named_by_hash(
                  is ExecutionStatus.PAUSED else None)
     )
     checkpoint = real_agent_chat.control.checkpoints.get(paused.checkpoint_head_id)
-    from openprogram.runtime.execution.agent_journal import load_journal
-    snapshot = load_journal(real_agent_chat.session_id, checkpoint.state_refs["agent_journal"]).snapshot
+    from openprogram.runtime.execution.turn_record import TURN_REF, load_turn
+    snapshot = load_turn(real_agent_chat.session_id, checkpoint.state_refs[TURN_REF]).snapshot
     assert "system_prompt" not in snapshot and snapshot.get("system_prompt_sha256")
 
     _question_action(real_agent_chat, "question_reply", question.id, answer="允许")

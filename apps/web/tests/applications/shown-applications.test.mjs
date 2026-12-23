@@ -12,7 +12,7 @@ const dir = await mkdtemp(join(root, ".shown-applications-"));
 after(() => rm(dir, { recursive: true, force: true }));
 await build({
   absWorkingDir: root,
-  stdin: { contents: "export { showApplication } from './lib/applications/shown-applications'; export { dispatchOpened } from './lib/net/ws/change-bus'; export { setSocket } from './lib/runtime-bridge/state';", resolveDir: root },
+  stdin: { contents: "export { showApplication } from './lib/applications/shown-applications'; export { dispatchOpened } from './lib/net/ws/change-bus'; export { setSocket } from './lib/net/ws/socket';", resolveDir: root },
   bundle: true, format: "esm", platform: "node", packages: "external",
   tsconfig: join(root, "tsconfig.json"), outfile: join(dir, "probe.mjs"),
 });

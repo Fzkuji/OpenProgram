@@ -11,21 +11,24 @@ The body is free-form markdown: procedures, rule checklists, examples...</code><
 <p class="note">Front matter is a <code translate="no">key: value</code> YAML subset. A long value can continue on indented lines after <code translate="no">&gt;-</code> or <code translate="no">|</code>. A directory missing <code translate="no">name</code> or <code translate="no">description</code> is skipped. The model matches on <code translate="no">description</code>.</p>
 <h2 id="how-it-works">How it loads</h2>
 <ol>
-<li>At startup each skill directory is scanned for <code translate="no">&lt;slug&gt;/SKILL.md</code>.</li>
+<li>Each skill directory is scanned for <code translate="no">&lt;slug&gt;/SKILL.md</code>.</li>
 <li>Every name and description goes into a skills block in the system prompt; the agentic runtime's <code translate="no">&lt;available_skills&gt;</code> also carries each file's absolute path. The block is at most 16,000 characters: with many skills long descriptions are shortened, then the paths left out; every name stays.</li>
 <li>When a task matches, the model loads the full file with the <code translate="no">skill</code> tool. The text is never injected automatically.</li>
 </ol>
 <p class="note">A skill executes nothing itself. Scripts, references and data beside it run through <code translate="no">bash</code> or <code translate="no">execute_code</code>.</p>
 <h2 id="lookup-paths">Lookup paths</h2>
-<p>Later and more local wins on a name collision. The system prompt, CLI and slash commands use the same four.</p>
+<p>Later and more local wins on a name collision. The system prompt, CLI and slash commands use the same sources.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Source</th><th scope="col">Path</th></tr></thead>
 <tbody>
 <tr><th scope="row">Remote cache</th><td><code translate="no">~/.openprogram/cache/skills/</code></td></tr>
 <tr><th scope="row">Plugin</th><td><a href="plugins.html">Plugins</a></td></tr>
 <tr><th scope="row">User</th><td><code translate="no">~/.openprogram/skills/</code></td></tr>
-<tr><th scope="row">Project</th><td><code translate="no">&lt;cwd&gt;/skills/</code></td></tr>
+<tr><th scope="row">Project</th><td><code translate="no">&lt;project&gt;/skills/</code>, for the conversations of that project; on the command line, the folder you are in</td></tr>
 </tbody></table>
+<h3 id="project-skills">Skills that come with a project</h3>
+<p>A project's skill is written by whoever wrote the repository, so the agent is not offered it until you trust it. Open <strong>Skills</strong> from the project's conversation, choose <strong>Read and trust</strong>, read the text and choose <strong>Trust this skill</strong>.</p>
+<p>In a terminal, run <code translate="no">openprogram skills trust &lt;name&gt;</code> in the project's folder. When the file changes, for example after a pull, the skill waits for your trust again. Files beside <code translate="no">SKILL.md</code> are not checked.</p>
 <p class="note">OpenProgram ships no default skills; product workflows are Programs.</p>
 <h2 id="use-a-skill-in-chat">Use in chat</h2>
 <table class="stack fixed">
@@ -55,6 +58,7 @@ The body is free-form markdown: procedures, rule checklists, examples...</code><
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram skills list</code></th><td>Discovered skills by source</td></tr>
 <tr><th scope="row"><code translate="no">openprogram skills doctor</code></th><td>Scan directories for problems</td></tr>
+<tr><th scope="row"><code translate="no">openprogram skills trust &lt;name&gt;</code></th><td>Show a project skill's text and trust it</td></tr>
 <tr><th scope="row"><code translate="no">openprogram skills search &lt;q&gt;</code></th><td>Search discovery sources (ClawHub by default)</td></tr>
 <tr><th scope="row"><code translate="no">openprogram skills install &lt;spec&gt;</code></th><td>A slug (ClawHub), <code translate="no">clawhub:&lt;slug&gt;</code> or <code translate="no">github:owner/repo</code>. <code translate="no">--source</code>: <code translate="no">clawhub://</code>, a GitHub repo or a JSON index.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram skills update --all</code></th><td>Compare <code translate="no">SKILL.md</code> hashes with upstream and re-pull stale ones, or pass one name</td></tr>

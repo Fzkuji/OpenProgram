@@ -88,7 +88,7 @@ class _LazyRuntime(QuestionsOperations):
             return self._settings[name]
         if self._runtime is None:
             if name in ('system', 'last_usage', 'api_model', '_question_transport',
-                        'on_stream', '_skills_config', '_skills_cache_key', 'api_key'):
+                        'on_stream', '_skills_config', 'api_key'):
                 return None
             if name == 'last_blocks':
                 return []

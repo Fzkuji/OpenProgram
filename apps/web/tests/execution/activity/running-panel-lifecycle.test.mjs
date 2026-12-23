@@ -71,14 +71,13 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 
 async function connected(t) {
-  const { getSocket, setSocket } = await import("../../../lib/runtime-bridge/state.ts");
-  const { pushStatusBadge } = await import("../../../lib/tabs/top-bar-sync.ts");
+  const { getSocket, setSocket, showConnection } = await import("../../../lib/net/ws/socket.ts");
   const previous = getSocket();
-  t.after(() => { setSocket(previous ?? null); pushStatusBadge(); });
+  t.after(() => { setSocket(previous ?? null); showConnection(); });
   setSocket({ readyState: WebSocket.OPEN, send() {} });
-  pushStatusBadge();
+  showConnection();
   assert.equal(useSessionStore.getState().wsStatus, "open");
-  return () => { setSocket(null); pushStatusBadge(); };
+  return () => { setSocket(null); showConnection(); };
 }
 
 function response(payload, status = 200) {
@@ -337,7 +336,7 @@ test("an open program keeps its record after it ended and left the list, and is 
   const { dispatchChanged } = await import("../../../lib/net/ws/changes.ts");
   let program = { status: "running" }, seen = [];
   respond = async (url) => String(url).includes("/api/process/")
-    ? program ? response({ process: { id: "p", ...program }, output: "tail" }) : response({ error: "not_found" }, 404)
+    ? program ? response({ process: { id: "p", ...program }, from: 0, next: 0, end: 4, open: "tail", segments: [] }) : response({ error: "not_found" }, 404)
     : response({ items: program?.status === "running" ? [{ id: "p", ...program }] : [], calls: [], now: 1 });
   const Probe = () => {
     const state = useManagedProcesses(true, "session-ended", "p");
@@ -358,6 +357,31 @@ test("an open program keeps its record after it ended and left the list, and is 
     await act(async () => { dispatchChanged("processes", null); });
     await landed();
     assert.deepEqual(seen.at(-1), [0, null]);
+  });
+});
+
+test("an open program is asked only for the output after what is held", async () => {
+  const { useManagedProcesses } = await import("../../../lib/execution/use-managed-processes.ts");
+  const { terminalText } = await import("../../../lib/execution/program-output.ts");
+  const { dispatchChanged } = await import("../../../lib/net/ws/changes.ts");
+  const asked = [];
+  let answer = { from: 0, next: 6, end: 10, open: " 10%", segments: [{ at: 0, end: 6, text: "start\n" }] }, detail = null;
+  respond = async (url) => {
+    if (!String(url).includes("/api/process/")) return response({ items: [], calls: [], now: 1 });
+    asked.push(new URL(String(url), "http://worker").searchParams.get("from"));
+    return response({ process: { id: "p", status: "running" }, ...answer });
+  };
+  const Probe = () => { detail = useManagedProcesses(true, "session-output", "p").detail; return null; };
+  const landed = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  const shown = () => terminalText(detail.output).replace("\x1b7", "");
+  await mount(Probe, {}, async () => {
+    await landed();
+    assert.equal(shown(), "start\n 10%");
+    answer = { from: 6, next: 11, end: 14, open: "end", segments: [{ at: 6, end: 11, text: "100%\n" }] };
+    await act(async () => { dispatchChanged("processes", null); });
+    await landed();
+    assert.deepEqual(asked, ["0", "6"]);
+    assert.equal(shown(), "start\n100%\nend");
   });
 });
 

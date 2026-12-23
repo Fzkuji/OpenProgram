@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useSkills } from "@/lib/abilities/skills-store";
+import { useCurrentProject } from "@/lib/files/files-shared";
 import { SkillsList } from "./skills-list";
 import { NewSkillDialog } from "./new-skill-dialog";
 import { DiscoverySources } from "./discovery";
@@ -31,7 +32,10 @@ export function SkillsPage({
   onNewClose?: () => void;
 } = {}) {
   const { t, text } = useTranslation();
-  const { skills, fetchSkills, ready } = useSkills();
+  const { skills, fetchSkills, setProject, ready } = useSkills();
+  // The project of the chat the person is in; undefined until it is known.
+  const project = useCurrentProject();
+  const projectId = project === undefined ? undefined : project && !project.is_default ? project.id : "";
   const [localTab, setLocalTab] = useState<SkillsTab>("browse");
   const tab = activeTabProp ?? localTab;
   const [localNewOpen, setLocalNewOpen] = useState(false);
@@ -39,6 +43,7 @@ export function SkillsPage({
   const closeNew = onNewClose ?? (() => setLocalNewOpen(false));
 
   useEffect(() => { fetchSkills(); }, [fetchSkills]);
+  useEffect(() => { if (projectId !== undefined) setProject(projectId); }, [projectId, setProject]);
 
   const handleTabChange = (next: SkillsTab) => {
     if (activeTabProp === undefined) setLocalTab(next);
@@ -49,7 +54,7 @@ export function SkillsPage({
     { id: "browse", label: text("Installed", "已安装"), count: ready ? skills.length : undefined },
     { id: "discovery", label: text("Discover", "发现") },
   ];
-  const enabledCount = skills.filter((skill) => skill.enabled).length;
+  const enabledCount = skills.filter((skill) => skill.enabled && skill.trusted !== false).length;
 
   // Until the first list arrives the panel stays empty: "No skills yet"
   // then would be untrue. Later visits draw the kept list at once.
@@ -61,6 +66,7 @@ export function SkillsPage({
           onSearchBodyChange={onSearchBodyChange}
           onAddSkill={() => setLocalNewOpen(true)}
           onOpenDiscover={() => handleTabChange("discovery")}
+          projectName={projectId ? project?.name : undefined}
         />
       ) : null
     : <DiscoverySources query={query} />;

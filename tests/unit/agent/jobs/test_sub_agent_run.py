@@ -23,10 +23,8 @@ import pytest
 @pytest.fixture
 def parent_store(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_database as sdb_mod
 
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store", lambda: s,
     )
@@ -241,7 +239,7 @@ def test_the_end_write_keeps_what_the_runner_wrote_meanwhile(parent_store, monke
         write_attach_pointer_for_spawn,
         write_attach_placeholder_for_spawn,
     )
-    from openprogram.state.store.session.context_commit import store as commit_store
+    from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 
     card_id = write_attach_placeholder_for_spawn(
         session_id="p1", caller_msg_id="a1", label="probe", prompt="go",
@@ -249,14 +247,16 @@ def test_the_end_write_keeps_what_the_runner_wrote_meanwhile(parent_store, monke
         tool_call_id="call-1", delivery="tool_result",
     )
     runner_fields = {"execution_id": "j1", "status_version": 4, "result_status": "completed",
-                     "usage": {"tokens": 0, "tool_calls": 0}, "source_commit_id": "commit-runner"}
+                     "usage": {"tokens": 0, "tool_calls": 0}}
 
-    def runner_writes_meanwhile(*_args, **_kwargs):
+    merge = SessionNodeWriter.merge
+
+    def runner_writes_meanwhile(writer, node_id, change):
         parent_store.merge_node("p1", card_id, lambda node: {"metadata": {
             "attach": {**node.metadata["attach"], **runner_fields, "status": "completed"}}})
-        return None
+        return merge(writer, node_id, change)
 
-    monkeypatch.setattr(commit_store, "load_commit_for_head", runner_writes_meanwhile)
+    monkeypatch.setattr(SessionNodeWriter, "merge", runner_writes_meanwhile)
     write_attach_pointer_for_spawn(
         session_id="p1", caller_msg_id="a1",
         result=AgentTurnResult(head_id="sub_a", final_text="done"),

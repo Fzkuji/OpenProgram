@@ -8,6 +8,7 @@ import pytest
 from openprogram.runtime.context.token_accounting import session_stats as stats
 from openprogram.runtime.context.prompt_assembly.system_prompt_node import latest_recorded_prompt
 from openprogram.runtime.context.prompt_assembly.tool_snapshot_node import latest_recorded_tool_snapshot
+from tests.support.conversations import HeldStore
 
 
 def test_build_stats_reuses_the_supplied_breakdown_estimate(monkeypatch):
@@ -99,7 +100,7 @@ def test_finalize_breakdown_calibrates_categories_when_estimate_is_high():
 def test_compute_breakdown_counts_memory_and_structured_tool_payloads(monkeypatch):
     captured: dict = {}
 
-    class FakeDB:
+    class FakeDB(HeldStore):
         def get_branch(self, _session_id, _head_id=None):
             return [
                 {
@@ -172,7 +173,7 @@ def test_compute_breakdown_counts_memory_and_structured_tool_payloads(monkeypatc
 def test_compute_breakdown_uses_recorded_prompt_and_tool_snapshot(monkeypatch):
     captured: dict = {}
 
-    class FakeDB:
+    class FakeDB(HeldStore):
         def get_branch(self, _session_id, _head_id=None):
             return [
                 {"id": "u1", "role": "user", "content": "question"},
@@ -216,7 +217,7 @@ def test_compute_breakdown_uses_recorded_prompt_and_tool_snapshot(monkeypatch):
                     "metadata": {"anchor_head_id": "u1"},
                 },
                 {
-                    "id": "a1", "seq": 4, "role": "llm",
+                    "id": "a1", "seq": 4, "role": "llm", "predecessor": "u1",
                     "output": "answer",
                 },
             ]
@@ -270,7 +271,7 @@ def test_compute_breakdown_uses_recorded_prompt_and_tool_snapshot(monkeypatch):
 
 
 def test_recorded_inputs_follow_the_selected_branch_ancestry():
-    class FakeStore:
+    class FakeStore(HeldStore):
         def get_nodes(self, _session_id):
             return [
                 {"id": "root", "seq": 1, "role": "user", "output": "root"},
@@ -318,12 +319,12 @@ def test_recorded_inputs_follow_the_selected_branch_ancestry():
 
 
 def test_empty_recorded_tool_snapshot_does_not_read_live_registry(monkeypatch):
-    class FakeDB:
+    class FakeDB(HeldStore):
         def get_branch(self, _session_id, _head_id=None):
             return [{"id": "head", "role": "user", "content": "question"}]
 
         def get_nodes(self, _session_id):
-            return [{
+            return [{"id": "head", "seq": 1, "role": "user"}, {
                 "id": "snapshot", "seq": 2, "name": "context/tool_snapshot",
                 "output": json.dumps({"tools": []}),
                 "metadata": {"anchor_head_id": "head"},
@@ -384,7 +385,7 @@ def test_approval_wrapped_mcp_tool_keeps_server_in_recorded_snapshot(monkeypatch
         def append(self, node):
             captured.append(node)
 
-    class FakeStore:
+    class FakeStore(HeldStore):
         def get_nodes(self, _session_id):
             return []
 
@@ -416,7 +417,7 @@ def test_non_advancing_turn_records_snapshots_on_its_bound_branch(monkeypatch):
         {"id": "child-head", "seq": 3, "role": "llm", "predecessor": "root"},
     ]
 
-    class FakeStore:
+    class FakeStore(HeldStore):
         def get_nodes(self, _session_id):
             return nodes
 
@@ -486,7 +487,7 @@ def test_recorded_prompt_carries_its_component_lengths(monkeypatch):
 
     nodes: list = []
 
-    class FakeStore:
+    class FakeStore(HeldStore):
         def get_nodes(self, _sid):
             return [{"name": n.name, "output": n.output, "metadata": n.metadata,
                      "id": n.id} for n in nodes]
@@ -502,7 +503,6 @@ def test_recorded_prompt_carries_its_component_lengths(monkeypatch):
     import openprogram.runtime.context.prompt_assembly.system_prompt_node as spn
     monkeypatch.setattr(store_mod, "SessionNodeWriter", Writer)
     monkeypatch.setattr(spn, "_active_head_id", lambda *_a: None)
-    monkeypatch.setattr(spn, "_branch_anchor_ids", lambda *_a: None)
 
     text = components.build_system_prompt({"id": "main", "name": "bot"})
     assert record_system_prompt(FakeStore(), "s", text)

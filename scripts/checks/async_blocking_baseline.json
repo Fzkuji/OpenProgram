@@ -9,7 +9,7 @@
     "import mcp.client.sse": 1,
     "import mcp.client.streamable_http": 1,
     "import mcp.shared.auth": 2,
-    "import mcp.types": 11,
+    "import mcp.types": 10,
     "import openprogram.extensions.mcp.elicitation": 1,
     "import openprogram.extensions.mcp.oauth_flow": 2,
     "import openprogram.extensions.mcp.sampling": 1,
@@ -151,7 +151,6 @@
   },
   "openprogram/interfaces/server/routes/catalog/commands.py": {
     "import openprogram.extensions.mcp.registry": 1,
-    "import openprogram.runtime.commands.dispatch": 1,
     "import openprogram.runtime.commands.template": 1
   },
   "openprogram/interfaces/server/routes/catalog/playbooks.py": {
@@ -163,11 +162,7 @@
     "import openprogram.extensions.plugins.manifest": 1
   },
   "openprogram/interfaces/server/routes/catalog/skills.py": {
-    ".mkdir": 1,
-    ".write_text": 1,
-    "import openprogram.extensions.skills.discovery": 4,
-    "import openprogram.extensions.skills.loader": 2,
-    "import openprogram.extensions.skills.tool": 1
+    "import openprogram.extensions.skills.discovery": 4
   },
   "openprogram/interfaces/server/routes/chat.py": {
     "import openprogram.interfaces.server.server_runtime.sessions_overview": 1,
@@ -249,14 +244,9 @@
   "openprogram/interfaces/server/routes/execution/processes.py": {
     "import openprogram.host.processes": 2
   },
-  "openprogram/interfaces/server/routes/execution/questions.py": {
-    "store default_store": 1,
-    "store default_store.get_execution": 2
-  },
   "openprogram/interfaces/server/routes/execution/runtime.py": {
     "import openprogram.interfaces.server.branch_settings": 1,
-    "import openprogram.models.providers.catalog.last_used": 2,
-    "import openprogram.state.store.session.branch_config": 1
+    "import openprogram.models.providers.catalog.last_used": 2
   },
   "openprogram/interfaces/server/routes/execution/sandbox_preview.py": {
     "import openprogram.operations.sandbox_hibernator": 1,
@@ -277,8 +267,7 @@
   "openprogram/interfaces/server/routes/execution/session_agent.py": {
     "import openprogram.interfaces.server.branch_settings": 1,
     "import openprogram.runtime.context.session_database": 2,
-    "import openprogram.runtime.conversation.session_settings.session_config": 1,
-    "import openprogram.state.store.session.branch_config": 2
+    "import openprogram.runtime.conversation.session_settings.session_config": 1
   },
   "openprogram/interfaces/server/routes/execution/swarms.py": {
     "store get_abac_policy_engine": 1,
@@ -543,7 +532,6 @@
     "import openprogram.runtime.conversation.production_driver": 1,
     "import openprogram.runtime.conversation.run_control.idle": 1,
     "import openprogram.runtime.conversation.run_control.priority": 1,
-    "import openprogram.state.store.session.branch_config": 3,
     "store default_db": 1,
     "store get_session_collab_store": 1,
     "store get_session_collab_store.get_collaborator": 1,
@@ -556,11 +544,6 @@
   "openprogram/interfaces/server/websocket_actions/chat/turn_request.py": {
     "import openprogram.interfaces.server.websocket_actions.agent_invocation": 1,
     "import openprogram.runtime.conversation.turn_admission.turn_input": 1
-  },
-  "openprogram/interfaces/server/websocket_actions/context_commits.py": {
-    "import openprogram.runtime.context.session_database": 1,
-    "import openprogram.state.store.session.context_commit.store": 1,
-    "store default_db": 1
   },
   "openprogram/interfaces/server/websocket_actions/dag_nodes.py": {
     "import openprogram.runtime.context.session_database": 2
@@ -596,18 +579,16 @@
   "openprogram/interfaces/server/websocket_actions/permissions.py": {
     "import openprogram.interfaces.server.branch_settings": 1,
     "import openprogram.interfaces.server.websocket_actions.runtime": 1,
-    "import openprogram.runtime.context.session_database": 1,
-    "import openprogram.state.store.session.branch_config": 1
+    "import openprogram.runtime.context.session_database": 1
   },
   "openprogram/interfaces/server/websocket_actions/project.py": {
     "import openprogram.interfaces.server.websocket_actions.session.batch": 1,
     "import openprogram.interfaces.server.websocket_actions.session.listing": 2,
     "import openprogram.runtime.context.session_database": 2,
     "store default_db": 2,
-    "store default_db.list_sessions": 3
+    "store default_db.list_sessions": 1
   },
   "openprogram/interfaces/server/websocket_actions/runtime.py": {
-    "import openprogram.extensions.skills": 2,
     "import openprogram.interfaces.server.branch_settings": 1,
     "import openprogram.interfaces.server.websocket_actions.chat.attachments": 1,
     "import openprogram.interfaces.server.ws_errors": 2,
@@ -620,9 +601,8 @@
     "import openprogram.runtime.execution.control.submission": 1,
     "import openprogram.runtime.execution.revision_public": 1,
     "import openprogram.runtime.permissions.attended": 1,
-    "import openprogram.state.store.session.branch_config": 1,
     "store default_db": 2,
-    "store default_store": 2
+    "store default_store": 1
   },
   "openprogram/interfaces/server/websocket_actions/session/batch.py": {
     "import openprogram.runtime.context.session_database": 4,
@@ -672,8 +652,7 @@
   },
   "openprogram/interfaces/server/websocket_actions/session/run_config.py": {
     "import openprogram.interfaces.server.branch_settings": 1,
-    "import openprogram.runtime.conversation.session_settings.session_config": 1,
-    "import openprogram.state.store.session.branch_config": 1
+    "import openprogram.runtime.conversation.session_settings.session_config": 1
   },
   "openprogram/interfaces/server/websocket_actions/session/search.py": {
     "import openprogram.interfaces.server.transcript": 1,
@@ -700,9 +679,7 @@
     "import openprogram.interfaces.server.websocket_actions.turn_files.agent_review": 1,
     "import openprogram.interfaces.server.websocket_actions.turn_files.hunk": 1,
     "import openprogram.interfaces.server.websocket_actions.turn_files.stage": 1,
-    "import openprogram.runtime.conversation.rewinds.revert": 2,
-    "store default_store": 1,
-    "store default_store._session_dir": 1
+    "import openprogram.runtime.conversation.rewinds.revert": 2
   },
   "openprogram/interfaces/server/websocket_actions/user_error.py": {
     "store default_user_error_store": 2,
@@ -982,7 +959,6 @@
     "import openprogram.runtime.context.session_database": 2,
     "import openprogram.state.store.session.reading.transcript": 1,
     "store default_db": 2,
-    "store default_db.get_nodes": 1,
     "store default_db.list_branches": 1,
     "store default_db.list_sessions": 1
   },
@@ -1115,7 +1091,6 @@
   },
   "openprogram/runtime/conversation/production_driver/activation.py": {
     "import openprogram.runtime.conversation.process_runner": 1,
-    "import openprogram.runtime.execution.control.shared": 1,
     "import openprogram.runtime.execution.run_control.wakeups": 2
   },
   "openprogram/runtime/conversation/production_driver/execution.py": {
@@ -1135,7 +1110,7 @@
     "import openprogram.runtime.execution.run_control.wakeups": 1,
     "import openprogram.runtime.tool_calls.call": 1,
     "store default_db": 1,
-    "store default_db.get_nodes": 3,
+    "store default_db.get_nodes": 1,
     "store default_store": 2,
     "store default_store.get_execution": 2
   },

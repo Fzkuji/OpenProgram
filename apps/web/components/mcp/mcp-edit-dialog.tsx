@@ -42,6 +42,7 @@ export interface EditTarget {
   /** Names already stored, for display — no values. */
   storedEnvNames: string[];
   // remote
+  /** Shown with its credentials as `***`. Sent back unchanged it is the stored address. */
   url: string;
   headers: string;            // "Key: Value" per line
   storedHeaderNames: string[];
@@ -57,8 +58,14 @@ export interface EditTarget {
   // shared
   enabled: boolean;
   timeout_seconds: number;
+  /** As typed; empty is the default (DEFAULT_CALL_SECONDS). */
+  toolTimeout: string;
   alwaysLoad: boolean;
 }
+
+/** How long a call may stay silent when the server's entry does not say
+ *  (extensions/mcp/config.py `call_limit_seconds`). */
+const DEFAULT_CALL_SECONDS = 300;
 
 /**
  * Names already stored for `env` / `headers`, with the preserve rule
@@ -71,6 +78,8 @@ interface McpTestReply {
   tool_count?: unknown;
   tools?: unknown;
   error?: unknown;
+  /** What is known of the error's cause. */
+  error_detail?: unknown;
   detail?: unknown;
 }
 
@@ -84,6 +93,20 @@ function StoredNames({ names }: { names: string[] }) {
       {text(
         " — leave a name out to keep it, retype it to replace it, or set it to an empty value to delete it.",
         " — 不写该名称即保持不变，重新填写即替换，填空值即删除。",
+      )}
+    </div>
+  );
+}
+
+/** Said under a field whose address is shown with its credentials as `***`. */
+function HiddenParts({ shown }: { shown: string }) {
+  const { text } = useTranslation();
+  if (!/:\/\/\S*\*\*\*/.test(shown)) return null;
+  return (
+    <div className="text-fs-xs text-text-muted">
+      {text(
+        "*** stands for stored credentials. Leave the address as it is to keep them, or enter the whole address.",
+        "*** 代表已保存的凭据。保持地址不变即保留它们，否则请填写完整地址。",
       )}
     </div>
   );
@@ -133,11 +156,15 @@ export function EditDialog({
 
   function buildBody(): { ok: true; body: Record<string, unknown> } | { ok: false; err: string } {
     if (!state.name.trim()) return { ok: false, err: text("Name is required.", "名称为必填项。") };
+    const toolTimeout = state.toolTimeout.trim() ? Number(state.toolTimeout) : null;
+    if (toolTimeout !== null && !(Number.isFinite(toolTimeout) && toolTimeout > 0))
+      return { ok: false, err: text("Tool call timeout must be a number of seconds above 0.", "工具调用超时必须是大于 0 的秒数。") };
     const base = {
       name: state.name.trim(),
       type: state.transport,
       enabled: state.enabled,
       timeout_seconds: state.timeout_seconds,
+      tool_timeout_seconds: toolTimeout,
       always_load: state.alwaysLoad,
     };
     if (state.transport === "local") {
@@ -217,7 +244,8 @@ export function EditDialog({
     setErr(null); setNote(null);
     const built = buildBody();
     if (!built.ok) { setErr(text(`${built.err} (to test)`, `${built.err}（测试前需要修正）`)); return; }
-    const body = { ...built.body, name: state.name || "test", enabled: true };
+    // An edit is tested with the credentials it keeps, which this dialog never has.
+    const body = { ...built.body, name: state.name || "test", enabled: true, ...(isAdd ? {} : { stored: target.name }) };
     setBusy("test");
     try {
       const r = await fetch("/api/mcp/test", {
@@ -226,7 +254,7 @@ export function EditDialog({
       });
       const data = await r.json() as McpTestReply;
       if (!r.ok || !data.ok) {
-        const why = errorDetailText(data.error || data.detail, `HTTP ${r.status}`);
+        const why = errorDetailText(data.error_detail || data.error || data.detail, `HTTP ${r.status}`);
         setErr(text(`Test failed: ${why}`, `测试失败：${why}`));
         return;
       }
@@ -291,6 +319,7 @@ export function EditDialog({
                   placeholder="npx -y @drawio/mcp"
                   className="font-mono"
                 />
+                <HiddenParts shown={target.command} />
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -316,6 +345,7 @@ export function EditDialog({
                   placeholder="https://mcp.example.com/mcp"
                   className="font-mono"
                 />
+                <HiddenParts shown={target.url} />
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -426,9 +456,26 @@ export function EditDialog({
             </>
           )}
 
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="mcp-tool-timeout">{text("Tool call timeout (s)", "工具调用超时（秒）")}</Label>
+            <Input
+              id="mcp-tool-timeout" type="number"
+              value={state.toolTimeout}
+              min={1}
+              placeholder={String(Math.max(DEFAULT_CALL_SECONDS, state.timeout_seconds))}
+              onChange={(e) => setState({ ...state, toolTimeout: e.target.value })}
+            />
+            <div className="text-fs-xs text-text-muted">
+              {text(
+                "How long a running call may go without a sign of the server. Leave empty for the default.",
+                "运行中的调用最长可以多久没有服务器的任何动静。留空则使用默认值。",
+              )}
+            </div>
+          </div>
+
           <div className="flex items-end gap-4">
             <div className="flex flex-1 flex-col gap-1.5">
-              <Label htmlFor="mcp-timeout">{text("Timeout (s)", "超时（秒）")}</Label>
+              <Label htmlFor="mcp-timeout">{text("Start timeout (s)", "启动超时（秒）")}</Label>
               <Input
                 id="mcp-timeout" type="number"
                 value={state.timeout_seconds}
@@ -464,8 +511,8 @@ export function EditDialog({
                 )}
                 <code className="mx-1">tool_search</code>
                 {text(
-                  "to save tokens when this server has many tools. On: every tool sends its full JSON Schema with each LLM request; use this for small focused servers (3-5 tools) the model uses every turn.",
-                  "加载 schema，以便在工具较多时节省 token。开启后，每次大模型请求都会发送所有工具的完整 JSON Schema；适合模型每轮都会使用的小型服务器（3-5 个工具）。",
+                  "to save tokens when this server has many tools. On: every tool sends its full JSON Schema with each LLM request, and the server's own instructions stand in the system prompt; use this for small focused servers (3-5 tools) the model uses every turn.",
+                  "加载 schema，以便在工具较多时节省 token。开启后，每次大模型请求都会发送所有工具的完整 JSON Schema，服务器自己的使用说明也会写入系统提示词；适合模型每轮都会使用的小型服务器（3-5 个工具）。",
                 )}
               </div>
             </div>

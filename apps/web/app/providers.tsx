@@ -1,8 +1,8 @@
 "use client";
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
-import { createAppQueryClient, followQueryTopics, setQueryClient } from "@/lib/query-client";
+import { useEffect, type ReactNode } from "react";
+import { getQueryClient } from "@/lib/query-client";
 import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { OwnerAuthBoundary } from "@/lib/net/auth/owner-auth-boundary";
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog";
@@ -28,15 +28,6 @@ function FrameWatchHost() {
 }
 
 export function Providers({ children }: { children: ReactNode }) {
-  const [client] = useState(() => {
-    const c = createAppQueryClient();
-    // Publish for non-React callers (use-ws invalidates query caches on
-    // server pushes, e.g. agent_settings_changed -> models-enabled).
-    setQueryClient(c);
-    return c;
-  });
-  // Cached answers stay fresh until the Worker says what they read changed.
-  useEffect(() => followQueryTopics(client), [client]);
   // The person's keyboard shortcuts (keybindings.json), followed as it changes.
   useEffect(() => startKeybindings(), []);
   // Web Push: a tapped notice opens its conversation in this window.
@@ -47,7 +38,7 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <OwnerAuthBoundary>
       <FrameWatchHost />
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={getQueryClient()}>
         {children}
         <ConfirmDialogHost />
       </QueryClientProvider>

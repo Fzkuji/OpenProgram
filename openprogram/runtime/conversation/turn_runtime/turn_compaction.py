@@ -78,8 +78,7 @@ class TurnCompaction:
         """The history before the turn as a compaction reads it: its tip and
         the summaries of the conversation."""
         from openprogram.runtime.context.compaction.persistence import SUMMARY_NODE_NAME
-        nodes = self.db.get_nodes(self.req.session_id) or []
-        return (head, *(node.id for node in nodes if node.name == SUMMARY_NODE_NAME))
+        return (head, *(node.id for node in self.db.graph(self.req.session_id).named(SUMMARY_NODE_NAME)))
 
     def over_threshold(self, messages: list) -> bool:
         """Whether a request with ``messages`` passes the automatic threshold."""

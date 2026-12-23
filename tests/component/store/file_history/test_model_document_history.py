@@ -8,6 +8,7 @@ import pytest
 from openprogram.state.store import reader_floor
 
 from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
+from openprogram.state.store.record import close_all
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore, manifest
 from openprogram.state.store.snapshot.checkpoint.paths import turn_manifest_path, turn_backup_dir
@@ -25,7 +26,6 @@ def model_history(tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
     project = SimpleNamespace(id="p1", path=str(root), is_default=False,
-                              session_ids=["s1"],
                               location_state="available", location_revision=0,
                               **capture_directory_identity(root))
     monkeypatch.setattr("openprogram.state.store.project.project_store.get_project",
@@ -34,6 +34,7 @@ def model_history(tmp_path, monkeypatch):
     sessions.create_session("s1", agent_id="main", title="model")
     sessions.update_session("s1", project_id="p1", project_path=str(root))
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: sessions)
+    monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: sessions)
     history = DocumentHistory(root=state / "history")
     yield history, sessions, root, project
     sessions.close()
@@ -262,8 +263,13 @@ def test_first_read_creates_private_history_directory(model_history):
 
 
 def test_missing_registered_session_marks_backfill_unavailable(model_history):
-    history,_,_,project=model_history
-    project.session_ids=["unavailable-session"]
+    history,sessions,_,_=model_history
+    sessions.close()
+    close_all()     # Windows deletes no open file
+    folder = sessions._session_dir("s1")
+    for name in ("record.sqlite-wal", "record.sqlite-shm"):
+        (folder / name).unlink(missing_ok=True)
+    (folder / "record.sqlite").write_bytes(b"not a record" * 100)
     page=history.list("p1","a.docx")
     assert page["entries"]==[]
     assert page["model_index"]["state"]=="unavailable"

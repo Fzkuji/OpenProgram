@@ -24,7 +24,8 @@ installDom({ pathname: "/chat" });
 globalThis.WebSocket = { OPEN: 1 };
 
 const sent = [];
-const { setSocket, runtimeState } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../../lib/net/ws/socket.ts");
+const { executionStops, sendStops } = await import("../../../lib/chat/run/stop-records.ts");
 const openSocket = () => setSocket({ readyState: 1, send: (payload) => sent.push(JSON.parse(payload)) });
 openSocket();
 
@@ -41,9 +42,7 @@ const {
 } = await import("../../../lib/chat/send/send-queue.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { stopSession } = await import("../../../components/chat/composer/submit/use-chat-submit.ts");
-const { handleRunningTaskClear, restoreForegroundExecutionTask } = await import(
-  "../../../lib/runtime-bridge/session/chat-handlers.ts"
-);
+const { handleRunningTaskClear, restoreForegroundExecutionTask } = await import("../../../lib/net/ws/frames/runs.ts");
 const { applyRunState } = await import("../../../lib/chat/run/running-sessions.ts");
 const { steerQueuedMessage, takeBackQueuedSteer } = await import("../../../lib/chat/send/steer-message.ts");
 
@@ -82,10 +81,10 @@ after(() => {
     clearPendingFirstAck(sid);
     releaseStopHold(sid, false);
     store.setRunningTaskFor(sid, null, "never");
-    delete runtimeState._optimisticStops[sid];
+    delete sendStops[sid];
   }
-  for (const [id, cancel] of Object.entries(runtimeState._optimisticCancels)) {
-    if (testSessions.has(cancel.sessionId)) delete runtimeState._optimisticCancels[id];
+  for (const [id, cancel] of Object.entries(executionStops)) {
+    if (testSessions.has(cancel.sessionId)) delete executionStops[id];
   }
 });
 const fresh = () => {

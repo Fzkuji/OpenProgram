@@ -12,9 +12,8 @@ Two things make it work the members out again from the start: a member was
 removed, or so much changed that the tables no longer know what
 (``RunTables.changed_since``).
 
-What is kept lives on the tables it was worked out from (``RunTables.kept``),
-so a reading of the logs made for one task (``ExecutionStore.fresh_view``)
-takes it along when it goes.
+What is kept lives on the tables it was worked out from (``RunTables.kept``)
+and goes with them.
 """
 from __future__ import annotations
 
@@ -454,7 +453,7 @@ def _graph_of(session_id: str) -> Any:
 
 def _graph_state(session_id: str) -> tuple:
     graph = _graph_of(session_id)
-    return () if graph is None else (graph.token, graph.next_seq, graph.shape_version)
+    return () if graph is None else (graph.token, graph.stamp())
 
 
 class _Held:

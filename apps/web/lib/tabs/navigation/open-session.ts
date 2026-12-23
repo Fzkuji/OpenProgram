@@ -1,8 +1,12 @@
 // Open a session or a new chat from outside the sidebar rows: a
 // notification click, the command palette or the sidebar's New chat.
+import { noteOpened } from "@/lib/runtime-bridge/session/opened-conversation";
 import { displayTitle } from "@/components/sidebar/sessions/helpers";
 import { requestSessionDeletion } from "@/lib/chat/session-deletion";
 import { hasPendingFirstAck } from "@/lib/chat/send/pending-user-text";
+import { forgetBranchList } from "@/lib/chat/branch-lists";
+import { forgetConversationDetails } from "@/lib/chat/conversation-details";
+import { forgetSessionGoal } from "@/lib/chat/goal-state";
 import { forgetQueuedSends, parkQueuedSends } from "@/lib/chat/send/send-queue";
 import { releaseSubAgentTranscripts } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { showToast } from "@/lib/format-utils/toast";
@@ -12,7 +16,6 @@ import {
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { dropHistoryWindow } from "@/lib/runtime-bridge/session/session-history-loader";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { useSessionStore } from "@/lib/session-store";
 import { isDraftSession, sessionWasSent, useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
 import { pushPath } from "@/lib/nav/shallow-nav";
@@ -104,7 +107,9 @@ export function reopenActiveSessionRoute(): boolean {
 export function forgetSessionAndRefocus(sessionId: string, options?: { alreadyRemoved: boolean }): void {
   // The first whole read can still be in flight before a window or rows exist.
   dropHistoryWindow(sessionId);
-  delete runtimeState.conversations[sessionId];
+  forgetConversationDetails(sessionId);
+  forgetBranchList(sessionId);
+  forgetSessionGoal(sessionId);
   // Before the store changes, so nothing queued is sent to it. The chat may
   // be missing from the loaded part of the list and still have state here.
   if (!options?.alreadyRemoved) {
@@ -129,9 +134,8 @@ function leaveSession(sessionId: string): void {
   // A focused tab that shows no conversation (a web page, files) leaves
   // the chat shell on nothing rather than on the removed conversation.
   if (active?.kind !== "session"
-    && (runtimeState.currentSessionId === sessionId
-      || (shown.activeChatKey ?? shown.currentSessionId) === sessionId)) {
-    runtimeState.currentSessionId = null;
+    && (shown.activeChatKey ?? shown.currentSessionId) === sessionId) {
+    noteOpened(null);
     shown.setCurrentConv(null);
   }
 }
@@ -143,7 +147,9 @@ export function forgetMissingSession(sessionId: string): void {
   // Not a deletion: what the user typed for it stays.
   parkQueuedSends(sessionId);
   dropHistoryWindow(sessionId);
-  delete runtimeState.conversations[sessionId];
+  forgetConversationDetails(sessionId);
+  forgetBranchList(sessionId);
+  forgetSessionGoal(sessionId);
   const store = useSessionStore.getState();
   const draft = store.composerDrafts[sessionId];
   store.removeConversation(sessionId);

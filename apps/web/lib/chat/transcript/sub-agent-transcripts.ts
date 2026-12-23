@@ -9,13 +9,14 @@
  * A follow-up Job's status names the Job its agent continues
  * (`continues_job_id`, openprogram/runtime/jobs/runner/shared.py).
  */
-import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
+import type { TurnWindow, WireTurn } from "@/lib/chat/transcript/model/history-window";
+import { showConversation } from "@/lib/net/ws/shown-conversations";
 import type { JobStatusDetail } from "@/lib/net/ws/ws-events";
 import { wsRequest } from "@/lib/net/ws/ws-request";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
 import { ownsSubAgentChatKey, subAgentChatKey } from "./sub-agent-keys.ts";
-import { rowsOfTurns } from "./turn-rows.ts";
+import { rowsOfTurns } from "./model/turn-rows.ts";
 import { applyReadToView } from "./apply-read.ts";
 
 export { ownsSubAgentChatKey, subAgentChatKey };
@@ -70,10 +71,12 @@ export function retainSubAgentView(sessionId: string, agentKey: string): () => v
   const owner = held && held.socket === socket ? held : { socket, count: 0 };
   mounted.set(view, owner);
   owner.count++;
+  const leave = showConversation(sessionId);
   let released = false;
   return () => {
     if (released) return;
     released = true;
+    leave();
     if (--owner.count || mounted.get(view) !== owner) return;
     mounted.delete(view);
     if (getSocket() === socket) closeSubAgentView(sessionId, agentKey);

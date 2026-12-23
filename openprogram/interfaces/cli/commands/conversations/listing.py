@@ -64,7 +64,8 @@ def _rows(scope: str, harness: str | None, status: str | None, query: str | None
         return sorted(known.values(), key=lambda row: -row["updated_at"]), live
     from openprogram.state.store.project import project_store
 
-    projects = {sid: project.name for project in project_store.list_projects() for sid in project.session_ids}
+    owned = project_store.conversations_by_project()
+    projects = {sid: project.name for project in project_store.list_projects() for sid in owned.get(project.id, ())}
     rows = []
     for row in _found(scope, harness, status, query).get("sessions") or []:
         sid, title = str(row["id"]), row.get("title") or row.get("preview")

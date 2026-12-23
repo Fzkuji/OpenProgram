@@ -4,7 +4,7 @@
  *  `undefined` and a silently skipped branch. Two have shipped already:
  *
  *  - `window.ws`: eight files read a socket nobody assigned (the real one
- *    lives in `runtimeState.ws`, via `getSocket()`). Their `load_session`
+ *    lives in `lib/net/ws/socket.ts`, via `getSocket()`). Their `load_session`
  *    sends were dropped, so retry / branch / rewind / version-switch never
  *    refreshed the transcript until a manual page reload.
  *  - `window.currentSessionId`: fn-form asked the backend for the "last used
@@ -233,8 +233,8 @@ assert.deepEqual(
   [],
   "dead `window.<name>` read — nothing in web/ assigns these, so they are "
     + "permanently `undefined` at runtime. Read the real value from its "
-    + "module singleton instead (e.g. `runtimeState` / `getSocket()` in "
-    + `lib/runtime-bridge/state), or assign the global where it is owned:\n${hits.join("\n")}`,
+    + "module singleton instead (e.g. `getSocket()` in "
+    + `lib/net/ws/socket), or assign the global where it is owned:\n${hits.join("\n")}`,
 );
 
 console.log(

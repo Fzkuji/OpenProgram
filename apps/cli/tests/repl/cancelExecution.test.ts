@@ -143,10 +143,11 @@ describe('useWsEvents keeps the version a refusal names', () => {
     const { TurnLifecycle } = await import('../../src/screens/repl/turnLifecycle.js');
     const turn = new TurnLifecycle();
     turn.running({ session_id: 's-1', execution_id: 'exec-1', status_version: 3 });
+    const { TranscriptRows } = await import('../../src/screens/repl/transcriptRows.js');
     const ctx = {
       conversationId: 's-1', setConnState: () => {}, holdRef: { current: null }, setHold: () => {},
       setJobsList: () => {}, setSelectedJob: () => {},
-      turn,
+      turn, transcript: new TranscriptRows(() => {}),
       client: {
         getState: () => 'connected', send: () => {},
         on: (fn: WsListener) => { listener = fn; return () => {}; },

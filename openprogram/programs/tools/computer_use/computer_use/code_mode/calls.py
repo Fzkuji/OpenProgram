@@ -137,13 +137,13 @@ def _runner(session: str, operator: str):
     """
     from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.broker import (GuiBroker,
         SubprocessGuiSteps)
-    from openprogram.runtime.execution.worker_calls import run_table_calls
+    from openprogram.runtime.execution.worker_calls import in_function_subprocess
     from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.runner import GuiPythonRunner
     from openprogram.runtime.execution.control.shared import default_control_service
 
     execution_id, attempt_id, generation, invocation = _identity()
     key = (execution_id, attempt_id, generation)
-    effects = SubprocessGuiSteps() if run_table_calls() is not None else default_control_service().effects
+    effects = SubprocessGuiSteps() if in_function_subprocess() else default_control_service().effects
     _reap()
     with _lock:
         slot = operator or session

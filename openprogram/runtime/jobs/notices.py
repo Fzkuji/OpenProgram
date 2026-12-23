@@ -472,10 +472,9 @@ def watch(
 def tip_reply(session_id: str, tip_id: str) -> str:
     """The text of a branch's tip, for an idle notice."""
     from openprogram.runtime.context.session_database import default_db
-    for msg in reversed(default_db().get_messages(session_id)):
-        if msg.get("id") == tip_id:
-            content = msg.get("content")
-            return content.strip() if isinstance(content, str) else ""
+    for msg in default_db().get_messages_by_id(session_id, [tip_id]):
+        content = msg.get("content")
+        return content.strip() if isinstance(content, str) else ""
     return ""
 
 
@@ -909,13 +908,11 @@ def notice_text(jobs: list[Job]) -> str:
 def _seed() -> None:
     global _seeded
     from openprogram.state.store import default_store
-    from openprogram.state.store.session.files.placement import iter_session_dirs
     sessions = default_store()
-    root = sessions.root_path
-    if root.exists():
+    if sessions.root_path.exists():
         found = set()
-        for sid, sdir in iter_session_dirs(root):
-            path = sessions.state_file_at(sdir, "notices.json")
+        for sid in sessions.catalog.with_document("notices.json", open=True):
+            path = sessions.state_file(sid, "notices.json")
             with _lock:
                 _answer_interrupted(path)
             if _undelivered(path):

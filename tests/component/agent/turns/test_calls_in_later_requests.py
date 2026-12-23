@@ -258,7 +258,7 @@ def test_a_tool_that_asks_an_agent_keeps_its_own_record_and_the_agent_a_conversa
 
 
 def test_a_picture_alone_goes_out_again_as_a_picture_and_says_so_once_it_is_gone(chat, tmp_path):
-    data = base64.b64encode(b"a picture").decode()
+    data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"  # 1 x 1
 
     @function(name="look", description="Look at something.")
     def look() -> AgentToolResult:
@@ -272,6 +272,6 @@ def test_a_picture_alone_goes_out_again_as_a_picture_and_says_so_once_it_is_gone
     [record] = chat.calls()
     assert data not in str(record.output)
 
-    [kept] = [path for path in tmp_path.rglob("*") if path.is_file() and path.read_bytes() == b"a picture"]
+    [kept] = [path for path in tmp_path.rglob("*") if path.is_file() and path.read_bytes() == base64.b64decode(data)]
     kept.unlink()
     assert chat.turn(_message("ok"))[-1][len(during) - 1][3] == ["[the media of this message is no longer kept]"]

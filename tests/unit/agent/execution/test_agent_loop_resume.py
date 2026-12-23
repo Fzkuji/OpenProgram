@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.runtime.agent.loop import agent_loop_resume
-from tests.support.agent_journal import journal_continuation
+from tests.support.turn_records import recorded_continuation
 from openprogram.runtime.conversation.checkpoint import AgentContinuation
 from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
@@ -72,7 +72,7 @@ def _continuation(
         model=_model(), system_prompt="", tools=fixture_tools,
         request=request,
     )
-    return journal_continuation(
+    return recorded_continuation(
         request, decision=decision, snapshot=resolved_snapshot, tool_results=tuple(tool_results),
         execution_id="exec-display",
     )

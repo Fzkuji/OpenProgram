@@ -41,14 +41,6 @@ class AutoHistory:
             return self._existing(connection, self.action_id)
 
     def record(self, *, blocked, reason, code, approved=False):
-        from openprogram.runtime.execution.worker_calls import run_table_calls
-        calls = run_table_calls()
-        if calls is not None:
-            return calls.call(
-                "openprogram.runtime.permissions.auto_mode.auto_history:record_in_worker",
-                self.execution_id, self.session_id, self.epoch, self.action_id,
-                blocked=blocked, reason=reason, code=code, approved=approved,
-            )
         action_id = self.action_id + (":approved" if approved else "")
         with self.store._transaction() as connection:
             existing = self._existing(connection, action_id)
@@ -69,12 +61,6 @@ class AutoHistory:
             self.store._append_event(connection, execution_id=self.execution_id,
                 execution_version=execution.status_version, kind=_EVENT, payload=value, created_at=time.time())
             return value
-
-
-def record_in_worker(execution_id, session_id, epoch, action_id, **verdict):
-    """Runs in the parent: an Auto verdict reached inside a function subprocess."""
-    from openprogram.runtime.execution import default_store
-    return AutoHistory(default_store(), execution_id, session_id, epoch, action_id).record(**verdict)
 
 
 def for_operation(request, name, call_id, args, operation_id=None, *, files=None):

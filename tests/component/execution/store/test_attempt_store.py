@@ -225,7 +225,7 @@ def test_failure_text_survives_a_restart_and_older_rows_read_none(tmp_path) -> N
     row = {"attempt_id": "older", "execution_id": execution.execution_id, "generation": 9, "status": "ended",
            "owner_id": "worker_0", "leased_at": 1.0, "updated_at": 1.0, "outcome": "failed", "fenced": 0,
            "written_by_a_later_build": "ignored"}
-    reopened.tables._apply({"t": "attempts", "r": row})
+    reopened.tables._apply("attempts", row)
     assert AttemptStore(reopened).get("older").failure_text is None
 
 

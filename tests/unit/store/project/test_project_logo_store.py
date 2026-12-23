@@ -5,18 +5,15 @@ import json
 
 import pytest
 
-from openprogram.state.store.project import project_store as store
+from openprogram.state.store.project import project_store as store, registry
 
 
 @pytest.fixture
 def isolated_projects(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "projects_dir", lambda: tmp_path)
-    monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "projects.json")
-    monkeypatch.setattr(store, "_snapshot", None, raising=False)
-    store._write_registry({
-        "p1": {"id": "p1", "name": "Alpha", "path": str(tmp_path / "alpha")},
-    })
-    return tmp_path
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    with registry.changing():
+        registry.save({"id": "p1", "name": "Alpha", "path": str(tmp_path / "alpha")})
+    return tmp_path / "projects"
 
 
 def test_set_read_replace_and_clear_project_logo(isolated_projects):
@@ -60,9 +57,8 @@ def test_set_project_logo_validation_and_persistence(isolated_projects):
         store.set_project_logo("missing", b"\x89PNG\r\n\x1a\n123", "image/png")
 
     # Unknown logo filename in raw registry JSON is ignored cleanly.
-    raw = json.loads((isolated_projects / "projects.json").read_text(encoding="utf-8"))
-    raw["p1"]["logo_file"] = "../escape.png"
-    (isolated_projects / "projects.json").write_text(json.dumps(raw), encoding="utf-8")
-    store._snapshot = None
+    path = isolated_projects / "p1" / "project.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**raw, "logo_file": "../escape.png"}), encoding="utf-8")
     assert store.get_project("p1").logo_file == ""
     assert store.read_project_logo("p1") is None

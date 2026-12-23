@@ -571,7 +571,7 @@ def test_a_failed_second_mark_keeps_the_whole_batch_pending(
     from openprogram.state.memory.local_backend import LocalMemoryBackend
     from openprogram.state.memory.management import agent as management
     from openprogram.state.memory.runtime.state import RuntimeStateStore
-    from openprogram.state.store.session.files.session_log import SessionLog
+    from openprogram.state.store.session.conversation import Conversation
 
     db, root = memory
     db.append_message("alpha", {
@@ -585,14 +585,14 @@ def test_a_failed_second_mark_keeps_the_whole_batch_pending(
         batches.append(sessions[0]["refs"])
         return [] if outcome == "decline" else None
 
-    patch = SessionLog.patch_node
+    change = Conversation.change
 
-    def fail_second(self, node_id, fields, metadata=None, *, quiet=False):
+    def fail_second(self, node_id, fields, metadata):
         if MARKER in (metadata or {}):
             attempts.append(node_id)
             if node_id == "u2":
                 raise OSError("cannot append second source mark")
-        return patch(self, node_id, fields, metadata, quiet=quiet)
+        return change(self, node_id, fields, metadata)
 
     monkeypatch.setattr(management, "management_tools", lambda *_: [])
     monkeypatch.setattr(writing, "extract_facts", extract)
@@ -600,7 +600,7 @@ def test_a_failed_second_mark_keeps_the_whole_batch_pending(
     monkeypatch.setattr(writing, "_agent", lambda *_a, **_kw: runner)
     backend = LocalMemoryBackend()
     with monkeypatch.context() as broken:
-        broken.setattr(SessionLog, "patch_node", fail_second)
+        broken.setattr(Conversation, "change", fail_second)
         failure = backend.write(session_id="alpha", force=True)
     assert attempts[:2] == ["u1", "u2"]
     assert not (root / "topics/language.md").exists()
@@ -625,13 +625,13 @@ def test_a_failed_second_mark_keeps_the_whole_batch_pending(
 
 
 @pytest.mark.parametrize("second", [False, True])
-def test_close_error_after_durable_mark_keeps_topics_and_receipts(memory, monkeypatch, second):
+def test_an_error_after_the_marks_are_committed_keeps_topics_and_receipts(memory, monkeypatch, second):
     import errno
-    import os
 
     from openprogram.state.memory.local_backend import LocalMemoryBackend
     from openprogram.state.memory.management import agent as management
     from openprogram.state.memory.runtime.state import RuntimeStateStore
+    from openprogram.state.store.catalog import Catalog
 
     db, root = memory
     if second:
@@ -643,34 +643,18 @@ def test_close_error_after_durable_mark_keeps_topics_and_receipts(memory, monkey
     monkeypatch.setattr(writing, "extract_facts", lambda *_a, **_kw: None)
     runner = SimpleNamespace(run=lambda *, cwd, **_: _stage_language(cwd))
     monkeypatch.setattr(writing, "_agent", lambda *_a, **_kw: runner)
-    write, sync, close = os.write, os.fsync, os.close
-    marking, flushed, errors = set(), set(), []
+    errors = []
 
-    def observe_write(fd, data):
-        if MARKER.encode() in data:
-            marking.add(fd)
-        return write(fd, data)
-
-    def observe_flush(fd):
-        sync(fd)
-        if fd in marking:
-            flushed.add(fd)
-
-    def fail_close(fd):
-        close(fd)
-        if fd in flushed:
-            marking.remove(fd)
-            flushed.remove(fd)
-            errors.append(fd)
-            raise OSError(errno.EIO, "close failed after fsync")
+    def fail(_catalog, record):
+        # The first thing that happens after the commit.
+        errors.append(record.path)
+        raise OSError(errno.EIO, "the catalog cannot be written")
 
     backend = LocalMemoryBackend()
     with monkeypatch.context() as fault:
-        fault.setattr(os, "write", observe_write)
-        fault.setattr(os, "fsync", observe_flush)
-        fault.setattr(os, "close", fail_close)
+        fault.setattr(Catalog, "update", fail)
         failure = backend.write(session_id="alpha", force=True)
-    assert len(errors) == 1
+    assert errors
     assert failure is None
     assert (root / "topics/language.md").exists()
     reopened = SessionDB(db.root_path)

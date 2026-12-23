@@ -59,6 +59,7 @@
 <tr><th scope="row">Baseline</th><td>The last catalog the rendered history shows</td></tr>
 <tr><th scope="row">Own system prompt (Agent method, <code translate="no">runtime.exec</code>)</th><td>Catalog stays inline in that prompt</td></tr>
 <tr><th scope="row">No <code translate="no">tool_search</code> in the turn's tools</th><td>Nothing is deferred: every tool of the turn goes out with its schema, so there is no catalog. Without the loader a deferred tool could never be called; Claude Code also sends every tool up front when its tool search is off. <code translate="no">DEFAULT_TOOLS</code> holds the loader and a selected list with a deferred tool gets it, so this is an Agent that disabled <code translate="no">tool_search</code></td></tr>
+<tr><th scope="row">The <code translate="no">skill</code> tool</th><td>Goes out with its schema while the conversation is offered a skill, since the prompt names them for that tool (<a href="../integrations/extensions/skills-and-plugins.html#project-skills">project skills</a>)</td></tr>
 <tr><th scope="row">Closing sentence</th><td>Says only the listed tools need loading, and that every tool already in the tools list is callable as it is and is never searched for. The loader's description says the same</td></tr>
 </tbody>
 </table>

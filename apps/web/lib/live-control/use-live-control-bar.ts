@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useApplicationList } from "@/lib/net/application-list";
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { useStartupReady } from "@/lib/net/use-startup-ready";
+import { onStartupReady } from "@/lib/net/startup-ready";
 import { useSessionStore } from "@/lib/session-store";
 import { liveControlEnabled } from "./live-control-application";
 import { useLiveControlStore } from "./live-control-store";
@@ -46,18 +46,19 @@ export function useLiveControlAvailable(): boolean {
   const desktopSupported = Boolean(bridge?.platform === "darwin");
   const [serverSupported, setServerSupported] = useState<boolean>(() => cachedServerSupport === true);
   // It decides a menu's row, which the first screen does not show.
-  const settled = useStartupReady();
-
   useEffect(() => {
-    if (!settled || !enabled || desktopSupported) return;
+    if (!enabled || desktopSupported) return;
     let alive = true;
-    void probeServerSupport().then((ok) => {
-      if (alive) setServerSupported(ok);
+    const cancel = onStartupReady(() => {
+      void probeServerSupport().then((ok) => {
+        if (alive) setServerSupported(ok);
+      });
     });
     return () => {
       alive = false;
+      cancel();
     };
-  }, [settled, enabled, desktopSupported]);
+  }, [enabled, desktopSupported]);
 
   return enabled && (desktopSupported || serverSupported);
 }

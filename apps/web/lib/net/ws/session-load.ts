@@ -12,7 +12,7 @@ export function createSessionLoads(options: {
   const pending = new Map<string, Pending>();
   const seen = new Set<string>();
   let disposed = false;
-  type Exclusive = { start: (signal: AbortSignal) => void; skip: () => void };
+  type Exclusive = { start: (signal: AbortSignal) => void; skip: () => void; newest: boolean };
   const running = new Map<string, { controller: AbortController; current: Exclusive; next?: Exclusive }>();
   function runExclusive(view: string, turn: Exclusive) {
     const controller = new AbortController();
@@ -98,8 +98,9 @@ export function createSessionLoads(options: {
       return request(payload);
     },
     /** A repair or page read: one in flight and one pending per view. A newer
-     *  read replaces the pending one, which resolves as ``skipped``. */
-    exclusive<R>(view: string, read: (signal: AbortSignal) => Promise<R>, skipped: R): Promise<R> {
+     *  read replaces the pending one, which resolves as ``skipped``. ``newest``
+     *  is false for a page beside the held ones: it brings no newer text. */
+    exclusive<R>(view: string, read: (signal: AbortSignal) => Promise<R>, skipped: R, newest = true): Promise<R> {
       if (disposed) return Promise.resolve(skipped);
       return new Promise<R>((resolve, reject) => {
         const turn: Exclusive = {
@@ -109,6 +110,7 @@ export function createSessionLoads(options: {
             finally { finishExclusive(view, turn); }
           },
           skip: () => resolve(skipped),
+          newest,
         };
         const active = running.get(view);
         if (!active) { runExclusive(view, turn); return; }
@@ -116,10 +118,12 @@ export function createSessionLoads(options: {
         active.next = turn;
       });
     },
-    /** Whether a repair or page read of the view is in flight; a repair that
-     *  finds one folds into it, since that read answers from the current state. */
+    /** Whether a read that brings the view's newest rows is under way; a repair
+     *  that finds one folds into it, since that read answers from the current
+     *  state. It waits for a page of older rows. */
     busy(view: string): boolean {
-      return running.has(view);
+      const active = running.get(view);
+      return pending.has(view) || !!active && (active.current.newest || !!active.next?.newest);
     },
     /** Settings consumers synchronously resume on ready. Apply the accepted
      * reply first. A queued or reentrant read still owns the loading state. */

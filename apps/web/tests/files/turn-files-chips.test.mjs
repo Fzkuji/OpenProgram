@@ -19,7 +19,7 @@ await build({
       'export { TurnFilesChips } from "./components/chat/messages/turn-files/turn-files-chips.tsx";',
       'export { selectRow, useSessionStore } from "./lib/session-store/index.ts";',
       'export { isWsRequestPending } from "./lib/net/ws/ws-request.ts";',
-      'export { setSocket } from "./lib/runtime-bridge/state.ts";',
+      'export { setSocket } from "./lib/net/ws/socket.ts";',
       'export { useCenterTabs } from "./lib/tabs/center-tabs-store.ts";',
     ].join("\n"),
     resolveDir: webPath,

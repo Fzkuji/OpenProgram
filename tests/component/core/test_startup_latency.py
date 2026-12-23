@@ -75,6 +75,16 @@ def test_pdf_availability_does_not_import_pypdf():
     assert "pypdf" not in loaded
 
 
+def test_the_image_library_loads_with_the_first_image_that_needs_it():
+    """``read`` and the tool dispatch know the module that scales images; Pillow is 17 modules more."""
+    loaded = _modules_after(
+        "import base64, openprogram.programs.tools.files.read, openprogram.runtime.agent.loop.tool_dispatch\n"
+        "from openprogram.models.providers.shared import image_scaling\n"
+        "assert image_scaling.fits(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQ"
+        "DwAEhQGAhKmMIQAAAABJRU5ErkJggg=='))")
+    assert "PIL" not in loaded
+
+
 def test_registering_the_providers_loads_no_adapter_module():
     """The adapters register by name (catalog/adapter_index.py): a stream
     module and its HTTP client load on the API's first request."""

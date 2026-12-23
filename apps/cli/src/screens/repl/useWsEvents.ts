@@ -6,7 +6,7 @@
  * current state without needing exhaustive-deps.
  */
 import { useEffect, useRef } from 'react';
-import { REPLY_INTERRUPTED, closeTurn, isCutOff, joinReply, openTurn, replyIdOf } from './shownTurn.js';
+import { REPLY_INTERRUPTED, isCutOff, replyIdOf } from './shownTurn.js';
 import {
   FAILED_UNANSWERED, HOLD_ASK_MS, HOLD_LIMIT_MS, MAY_HAVE_ARRIVED, NOT_ANSWERED, NOT_RECEIVED,
   REPEAT_SEND, SEND_ATTEMPTS, UNANSWERED_NOTICE_MS, refused, runningActivity, waitingActivity, type QueueHold,
@@ -21,15 +21,16 @@ import {
   ConnectionState,
   JobResource,
   JobRow,
+  TranscriptPage,
 } from '../../ws/client.js';
 import type { CommandUpdate, TurnError } from '../../ws/wire.generated.js';
-import { Turn, type TurnBlock } from '../../components/Turn.js';
 import { trimHistoryFile } from '../../utils/history.js';
 import { randomLocalId, renderModel, stripProviderPrefix } from './helpers.js';
-import { forgetCompaction, handleChatResponse, offSelectedBranch, selectBranch } from './wsHandlers/handleChatResponse.js';
+import { forgetCompaction, handleChatResponse, offSelectedBranch, selectBranch, showText } from './wsHandlers/handleChatResponse.js';
 import { isControlError } from '../../commands/controlRequests.js';
-import { attachTodoBoard, changedTask } from './wsHandlers/streamingHelpers.js';
+import { changedTask } from './wsHandlers/streamingHelpers.js';
 import { handleChannelTurn } from './wsHandlers/handleChannelTurn.js';
+import type { TranscriptRows } from './transcriptRows.js';
 import { applyListFrame, type ConversationList } from './conversationList.js';
 import { decisionFromFrame, enqueueDecision } from './questionDecision.js';
 import type { SettingRow } from '../../components/SettingsPanel.js';
@@ -48,95 +49,6 @@ import type {
 } from './types.js';
 import { formatJobResourceMessage } from '../../commands/jobResource.js';
 
-export interface LoadedBlock {
-  type?: string;
-  text?: string;
-  tool?: string;
-  tool_call_id?: string;
-  input?: unknown;
-  result?: string | null;
-  is_error?: boolean;
-  outcome?: string | null;
-  full_output?: { total_lines?: number | null } | null;
-}
-
-export interface LoadedMessage {
-  id?: string;
-  role?: string;
-  content?: string;
-  thinking?: string | null;
-  blocks?: LoadedBlock[];
-}
-
-function serializeLoadedInput(input: unknown): string | undefined {
-  if (typeof input === 'string') return input || undefined;
-  if (input && typeof input === 'object') {
-    try {
-      return JSON.stringify(input);
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-const loadedTurnId = (sessionId: string | undefined, index: number): string =>
-  `loaded-${sessionId ?? 's'}-${index}`;
-
-/** Hydrate `session_loaded.messages` including thinking & tool blocks when present. */
-export function hydrateLoadedMessages(
-  sessionId: string | undefined,
-  messages: LoadedMessage[] | undefined,
-): Turn[] {
-  const turns: Turn[] = [];
-  (messages ?? []).forEach((m, i) => {
-    if (!m.role) return;
-    const role = (
-      m.role === 'assistant' ? 'assistant' : m.role === 'user' ? 'user' : 'system'
-    ) as 'assistant' | 'user' | 'system';
-    const turnId = loadedTurnId(sessionId, i);
-    const blocks: TurnBlock[] = [];
-
-    if (Array.isArray(m.blocks) && m.blocks.length > 0) {
-      m.blocks.forEach((b, idx) => {
-        if (b.type === 'thinking' && typeof b.text === 'string' && b.text) {
-          blocks.push({ kind: 'thinking', text: b.text });
-        } else if (b.type === 'text' && typeof b.text === 'string' && b.text) {
-          blocks.push({ kind: 'text', text: b.text });
-        } else if (b.type === 'tool' && typeof b.tool === 'string' && b.tool) {
-          const isErr =
-            Boolean(b.is_error) || b.outcome === 'unknown' || b.outcome === 'not_started';
-          const totalLines = b.full_output?.total_lines;
-          blocks.push({
-            kind: 'tool',
-            call: {
-              id: `${turnId}-t${idx}`,
-              ...(b.tool_call_id ? { callId: b.tool_call_id } : {}),
-              tool: b.tool,
-              input: serializeLoadedInput(b.input),
-              result: typeof b.result === 'string' ? b.result : undefined,
-              status: isErr ? 'error' : 'done',
-              ...(typeof totalLines === 'number' ? { totalLines } : {}),
-            },
-          });
-        }
-      });
-    } else if (role === 'assistant' && typeof m.thinking === 'string' && m.thinking) {
-      blocks.push({ kind: 'thinking', text: m.thinking });
-      if (m.content) blocks.push({ kind: 'text', text: m.content });
-    }
-
-    if (!m.content && blocks.length === 0) return;
-    turns.push({
-      id: turnId,
-      role,
-      text: m.content ?? '',
-      ...(blocks.length > 0 ? { blocks } : {}),
-    });
-  });
-  return turns;
-}
-
 export interface WsEventsCtx {
   client: BackendClient;
 
@@ -152,9 +64,7 @@ export interface WsEventsCtx {
 
   // setters
   setConversationId: React.Dispatch<React.SetStateAction<string | undefined>>;
-  setStreaming: React.Dispatch<React.SetStateAction<Turn | null>>;
   setActivity: React.Dispatch<React.SetStateAction<Activity | null>>;
-  setCommitted: React.Dispatch<React.SetStateAction<Turn[]>>;
   setTokensByConv: React.Dispatch<React.SetStateAction<Record<string, { input?: number; output?: number }>>>;
   setWindowByConv: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setTokenStatsByConv: React.Dispatch<React.SetStateAction<Record<string, {
@@ -202,7 +112,9 @@ export interface WsEventsCtx {
   sessionAliasesPrintRef: React.MutableRefObject<boolean>;
   sessionAliasesRef: React.MutableRefObject<SessionAliasRow[]>;
   turn: TurnLifecycle;
-  streamingRef: React.MutableRefObject<Turn | null>;
+  transcript: TranscriptRows;
+  /** Without the alternate screen what was written stays: a page put above it would write all of it again. */
+  isInline: boolean;
   isElsewhere: (sessionId: string) => boolean;
   isDraft: (sessionId: string) => boolean;
   stored: (sessionId: string) => void;
@@ -213,7 +125,7 @@ export interface WsEventsCtx {
 }
 
 /** The `session_loaded` frame's data as the REPL reads it. */
-interface LoadedSession {
+interface LoadedSession extends TranscriptPage {
   id?: string;
   request_id?: string | null;
   run_seq?: number;
@@ -221,7 +133,6 @@ interface LoadedSession {
   /** A restarted Worker has not decided whether an interrupted turn goes on. */
   restart_undecided?: boolean;
   title?: string;
-  messages?: LoadedMessage[];
   provider_info?: { model?: string };
   settings?: {
     thinking_effort?: ThinkingEffort | null;
@@ -238,6 +149,8 @@ interface RunCheck {
   retries: number;
   resume?: string;
   notice?: string;
+  /** Its answer can hold only what changed in the turns shown. */
+  isSince?: boolean;
 }
 
 /** How long to wait before a failed read of the conversation is repeated. */
@@ -249,14 +162,6 @@ interface EndedTurn {
   executionId: string | undefined;
   marked: boolean;
 }
-
-/** The place of the row `replyId` among the hydrated `turns`, or -1. */
-function replyAt(turns: Turn[], data: LoadedSession, replyId: string | undefined): number {
-  const index = replyId ? (data.messages ?? []).findIndex((m) => m.id === replyId) : -1;
-  return index < 0 ? -1 : turns.findIndex((turn) => turn.id === loadedTurnId(data.id, index));
-}
-
-const interruptedLine = (): Turn => ({ id: `i-${Date.now()}`, role: 'system', text: REPLY_INTERRUPTED });
 
 type JobEnvelopeCtx = Pick<
   WsEventsCtx,
@@ -332,7 +237,7 @@ export function handleJobEnvelope(ev: WsEnvelope, ctx: JobEnvelopeCtx): boolean 
   return true;
 }
 
-type OperationErrorEnvelopeCtx = Pick<WsEventsCtx, 'conversationId' | 'setCommitted'>;
+type OperationErrorEnvelopeCtx = Pick<WsEventsCtx, 'conversationId' | 'pushSystem'>;
 
 /** An error about a `chat` command. It ends a message or a control command
  *  only through its identifiers, never by its conversation. */
@@ -363,10 +268,7 @@ export function handleOperationErrorEnvelope(
     : unknownAction
     ? `error: unknown action ${action}`
     : `error: action ${action} failed`;
-  ctx.setCommitted((turns) => [
-    ...turns,
-    { id: `e-${Date.now()}`, role: 'system', text },
-  ]);
+  ctx.pushSystem(text);
   return true;
 }
 
@@ -375,7 +277,11 @@ export { handleRunningTaskEnvelope };
 export function useWsEvents(ctx: WsEventsCtx) {
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
-  const reads = useRef({ reload: () => {}, retire: () => {}, cancelRefresh: () => {} });
+  const reads = useRef({
+    reload: () => {}, retire: () => {}, cancelRefresh: () => {},
+    /** Read the turns before those held; false when there are none, or the read failed. */
+    older: async (): Promise<boolean> => false,
+  });
 
   useEffect(() => {
     const { client } = ctxRef.current;
@@ -398,13 +304,16 @@ export function useWsEvents(ctx: WsEventsCtx) {
     };
     const checkRun = (
       c: WsEventsCtx, sessionId: string, notice?: string,
-      mode: RunCheck['mode'] = 'recover', retries = 0,
+      mode: RunCheck['mode'] = 'recover', retries = 0, isBack = false,
     ) => {
       if (c.turn.checkingOut || sessionId !== c.conversationId) return;
       if (mode === 'refresh' && (c.turn.waitingForView || c.holdRef.current)) mode = 'recover';
       retire();
       const requestId = randomLocalId();
-      check = { sessionId, requestId, notice, mode, retries,
+      // After a lost connection only what changed meanwhile is read.
+      const since = isBack ? c.transcript.position : undefined;
+      if (isBack) c.transcript.loseTouch();
+      check = { sessionId, requestId, notice, mode, retries, isSince: !!since,
         resume: ended?.sessionId === sessionId ? ended.executionId : undefined };
       // An initial view has no branch yet. Explicit checkout is still
       // allowed, but no queued message can run before this read returns.
@@ -415,7 +324,98 @@ export function useWsEvents(ctx: WsEventsCtx) {
         loadRetry = setTimeout(retire, HOLD_LIMIT_MS);
         loadRetry.unref?.();
       }
-      client.send({ action: 'load_session', session_id: sessionId, request_id: requestId });
+      client.send({ action: 'load_session', session_id: sessionId, request_id: requestId, history_version: 3, ...(since ? { since } : {}) });
+    };
+
+    // The page reads under way: the newest one after an update was lost, and
+    // the one before what is held.
+    let repair: string | undefined;
+    let older: { requestId: string; read: Promise<boolean>; settle: (done: boolean) => void } | undefined;
+    /** Before this no older page is asked for: the last one failed. */
+    let olderFrom = 0;
+    let wholeRead = {};
+    const forgetPages = () => {
+      repair = undefined;
+      older?.settle(false);
+      older = undefined;
+    };
+    const readNewest = (c: WsEventsCtx) => {
+      if (repair || check || !c.conversationId || client.getState() !== 'connected') return;
+      repair = randomLocalId();
+      client.send({
+        action: 'load_session', session_id: c.conversationId, request_id: repair, history_version: 3, history_latest: true,
+      });
+    };
+    reads.current.older = () => {
+      const c = ctxRef.current;
+      const before = c.transcript.before;
+      if (older) return older.read;
+      if (!before || !c.conversationId || check || Date.now() < olderFrom || client.getState() !== 'connected') return Promise.resolve(false);
+      let settle: (done: boolean) => void = () => {};
+      const read = new Promise<boolean>((resolve) => { settle = resolve; });
+      older = { requestId: randomLocalId(), read, settle };
+      client.send({
+        action: 'load_session', session_id: c.conversationId, request_id: older.requestId, history_version: 3, history_before: before,
+      });
+      return read;
+    };
+    /** Inline, older pages are read at once and shown together with the newest one. */
+    const loadShown = (c: WsEventsCtx, data: LoadedSession, own: boolean, running?: boolean) => {
+      const { transcript } = c;
+      const asked = wholeRead = {};
+      if (c.isInline) transcript.withhold(true);
+      transcript.load(data, own, running);
+      if (!c.isInline) return;
+      void (async () => {
+        while (transcript.before && await reads.current.older());
+        if (asked !== wholeRead) return;
+        const isFailed = !!transcript.before && c.conversationId === ctxRef.current.conversationId && client.getState() === 'connected';
+        transcript.withhold(false);
+        if (isFailed) c.pushSystem('The older messages could not be read.');
+      })();
+    };
+    /** The answer to a page read, or its failure. */
+    const pageAnswered = (c: WsEventsCtx, requestId: unknown, page?: TranscriptPage, canRepeat = true): boolean => {
+      if (typeof requestId !== 'string') return false;
+      if (requestId === repair) {
+        repair = undefined;
+        if (page) c.transcript.merge(page);
+        else if (canRepeat) setTimeout(() => readNewest(ctxRef.current), LOAD_RETRY_MS).unref?.();
+        return true;
+      }
+      if (requestId !== older?.requestId) return false;
+      const { settle } = older;
+      older = undefined;
+      if (page) c.transcript.prepend(page);
+      else {
+        // The turn it was asked by may be gone: the newest page says what is held.
+        olderFrom = Date.now() + LOAD_RETRY_MS;
+        if (canRepeat) readNewest(c);
+      }
+      settle(!!page);
+      return true;
+    };
+    /** Rows, updates and text of the conversation shown. */
+    const applyTranscript = (c: WsEventsCtx, ev: WsEnvelope): boolean => {
+      if (ev.type === 'session_history_page') {
+        if (ev.data.id === c.conversationId) pageAnswered(c, ev.data.request_id, ev.data);
+        return true;
+      }
+      if (ev.type === 'transcript_gap' || ev.type === 'view_closed') {
+        if (ev.data.session_id === c.conversationId) readNewest(c);
+        return true;
+      }
+      if (ev.type !== 'transcript_update') return false;
+      if (ev.data.session_id !== c.conversationId || ev.data.view !== c.conversationId) return true;
+      const { read, calls } = c.transcript.update(ev.data);
+      const call = calls.at(-1);
+      if (call && c.turn.busy) {
+        const input = typeof call.input === 'string' ? call.input : undefined;
+        c.setActivity(a => a ? { ...a, verb: `Calling ${call.tool}`, detail: input?.slice(0, 50) } : a);
+      }
+      if (read === 'page') readNewest(c);
+      else if (read && !check) checkRun(c, c.conversationId);
+      return true;
     };
 
     reads.current.retire = () => {
@@ -424,6 +424,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
       ended = undefined;
       cutOff = undefined;
       operationId = undefined;
+      forgetPages();
     };
     reads.current.reload = () => {
       const c = ctxRef.current;
@@ -496,11 +497,13 @@ export function useWsEvents(ctx: WsEventsCtx) {
         return true;
       }
       if (error?.action !== 'load_session') return false;
+      const canRepeat = error.retryable === true || error.code === 'handler_error';
+      if (pageAnswered(c, error.request_id, undefined, canRepeat)) return true;
       const asked = check;
       if (!asked?.requestId || asked.sessionId !== error.session_id || asked.sessionId !== c.conversationId
         || error.request_id !== asked.requestId) return true;
       if (asked.mode === 'refresh') { retire(); return true; }
-      if (error.retryable === true || error.code === 'handler_error') {
+      if (canRepeat) {
         retryRead(asked);
         return true;
       }
@@ -540,40 +543,34 @@ export function useWsEvents(ctx: WsEventsCtx) {
       }
     };
 
-    /** Merge text and tools only by the stored reply and execution ids. */
+    /** Show what a read says, and which turn it says is running. */
     const restoreTranscript = (c: WsEventsCtx, data: LoadedSession, asked?: RunCheck) => {
       const sessionId = data.id!;
-      const rows = hydrateLoadedMessages(sessionId, data.messages);
-      const { turn } = c;
-      const shown = c.streamingRef.current;
+      const { turn, transcript } = c;
+      const shown = transcript.streaming;
       const previousId = turn.executionId;
       const previousReply = turn.replyId ?? replyIdOf(turn.messageId);
+      const isStored = data.turns?.some((stored) => stored.rows.some((row) => row.id === (previousReply ?? shown?.id)));
       const task = data.run_task;
       operationId = undefined;
+      forgetPages();
       if (task?.execution_id) {
         const own = task.execution_id === previousId;
         if (previousId && !own) c.finishTurn();
-        const replyId = task.reply_id ?? replyIdOf(task.msg_id);
         const restored = turn.restore({
           ...task, session_id: sessionId, run_seq: data.run_seq, reply_id: task.reply_id ?? undefined,
         }, asked?.resume === task.execution_id);
         if (!restored) return;
-        if (shown && !own && replyAt(rows, data, previousReply) < 0) rows.push(closeTurn(shown), interruptedLine());
-        const at = replyAt(rows, data, replyId);
-        const stored = at < 0 ? undefined : rows.splice(at, 1)[0];
-        const reply = stored ? joinReply(stored, own ? shown : null) : own ? shown : null;
-        c.setStreaming(reply ? openTurn(reply, task.execution_id) : null);
+        loadShown(c, data, own, true);
+        if (shown && !own && !isStored) c.pushSystem(REPLY_INTERRUPTED);
         c.setActivity(runningActivity);
         ended = undefined;
       } else if (asked || data.run_active === false || task) {
-        const at = replyAt(rows, data, previousReply);
-        if (at >= 0) rows[at] = closeTurn(joinReply(rows[at]!, shown));
-        else if (shown) rows.push(closeTurn(shown));
-        const marked = (at < 0 && !!(shown || previousReply)) || (!!previousId && previousId === cutOff);
-        if (marked) rows.push(interruptedLine());
+        loadShown(c, data, false);
+        const marked = (!isStored && !!(shown || previousReply)) || (!!previousId && previousId === cutOff);
+        if (marked) c.pushSystem(REPLY_INTERRUPTED);
         ended = previousId || shown ? { sessionId, executionId: previousId, marked } : undefined;
         forgetCompaction(sessionId);
-        c.setStreaming(null);
         c.finishTurn();
         if (task || data.run_active === true) {
           // Rewind and compaction operations do not have an execution to stop.
@@ -581,9 +578,9 @@ export function useWsEvents(ctx: WsEventsCtx) {
           hold(c, sessionId, 'load');
         }
       } else {
-        c.setStreaming(null);
+        transcript.leave();
+        loadShown(c, data, false);
       }
-      c.setCommitted(rows);
       if (asked?.notice) c.pushSystem(asked.notice);
     };
 
@@ -597,7 +594,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
       if (ev.type === 'execution.command.updated') handleCommandSnapshot(ev, c);
       // Session command errors are consumed by the original request listener.
       if (isControlError(ev)) return;
-      if (handleJobEnvelope(ev, c) || checkFailed(c, ev)) {
+      if (applyTranscript(c, ev) || handleJobEnvelope(ev, c) || checkFailed(c, ev)) {
         return;
       } else if (ev.type === 'worker_capabilities') {
         const sid = c.turn.pending?.sessionId;
@@ -619,7 +616,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           cutOff = id;
           if (ended?.executionId === id && ended.sessionId === c.conversationId && !ended.marked) {
             ended.marked = true;
-            c.setCommitted(rows => [...rows, interruptedLine()]);
+            c.pushSystem(REPLY_INTERRUPTED);
           }
         }
         return;
@@ -631,7 +628,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
       } else if (ev.type === 'running_task_clear' && ev.data.session_id === c.conversationId
         && !offSelectedBranch(ev.data.branch_id, c.conversationId)
         && ((operationId && !c.turn.busy && operationId === ev.data.msg_id)
-          || (c.turn.hydrated && c.turn.clears(ev.data) && c.streamingRef.current))) {
+          || (c.turn.hydrated && c.turn.clears(ev.data) && c.transcript.streaming))) {
         checkRun(c, ev.data.session_id);
         return;
       } else if (isChatError(ev)) {
@@ -662,11 +659,12 @@ export function useWsEvents(ctx: WsEventsCtx) {
         c.stored(session_id);
         c.identifyAdmittedBranch(session_id, ev.data.admitted_branch_id);
         c.setActivity(runningActivity);
-        c.setStreaming(s => s ? { ...s, executionId: execution_id } : s);
+        if (ev.data.first_read) c.transcript.merge(ev.data.first_read as unknown as TranscriptPage);
+        else if (!c.transcript.isRead) readNewest(c);
       } else if (ev.type === 'execution.updated') {
         const execution = ev.execution;
         if (execution && c.turn.observe(execution) && terminalStatus(execution.status)) {
-          c.setStreaming(null);
+          c.transcript.close();
           c.finishTurn();
         }
       } else if (ev.type === 'chat_response') {
@@ -680,6 +678,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           checkRun(c, sid, notice, refresh ? 'refresh' : 'recover');
         })) return;
         const selected = !data.session_id || data.session_id === c.conversationId;
+        if (data.type === 'stream_event' && data.session_id === c.conversationId && !showText(data, c.transcript)) readNewest(c);
         const ownsTurn = ['result', 'error', 'local_command', 'status', 'stream_event'].includes(data.type);
         if (selected && ownsTurn && !c.turn.acceptsResponse(data)) return;
         if (selected && data.type === 'error' && c.turn.pending && !offSelectedBranch(data.branch_id, c.conversationId)) {
@@ -873,6 +872,13 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if (asked && (!asked.requestId || data.request_id !== asked.requestId)) return;
         if (!asked && (data.request_id || c.turn.waitingForView)) return;
         if (asked?.mode === 'refresh' && c.turn.busy) { retire(); return; }
+        const whole = c.transcript.whole(data);
+        const changedBranch = offSelectedBranch(data.active_branch_id ?? undefined, data.id);
+        // Another branch takes the place of what is shown, so it is read from its first page.
+        if (!whole || (changedBranch && asked?.isSince)) {
+          checkRun(c, data.id, asked?.notice, asked?.mode);
+          return;
+        }
         if (asked && typeof data.run_seq === 'number' && data.run_seq < decidedSeq) {
           checkRun(c, data.id, asked.notice, asked.mode);
           return;
@@ -891,7 +897,6 @@ export function useWsEvents(ctx: WsEventsCtx) {
           c.turn.reject('unconfirmed', reason);
           asked.notice = reason;
         }
-        const changedBranch = offSelectedBranch(data.active_branch_id ?? undefined, data.id);
         if (!changedBranch && c.turn.awaitingLocalReply) return;
         if (!c.turn.ordered(data.run_seq)) {
           if (asked) checkRun(c, data.id, asked.notice, asked.mode);
@@ -899,7 +904,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         }
         if (changedBranch) {
           c.turn.detach();
-          c.setStreaming(null);
+          c.transcript.leave();
           c.setActivity(null);
         }
         releaseCheck(c);
@@ -925,7 +930,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           c.setThinkingEffort(effort);
         }
 
-        restoreTranscript(c, data, asked);
+        restoreTranscript(c, { ...data, ...whole }, asked);
       } else if (ev.type === 'model_switched') {
         if (ev.data?.model) c.setModel(ev.data.model);
         c.pushSystem(
@@ -965,7 +970,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         const d = (ev as unknown as { data?: { session_id?: string; branch_id?: string; changed?: unknown } }).data ?? {};
         if ((!d.session_id || d.session_id === c.conversationId) && !offSelectedBranch(d.branch_id, d.session_id ?? c.conversationId)) {
           const task = changedTask(d.changed);
-          if (task) c.setStreaming((s) => (s ? { ...s, blocks: attachTodoBoard(s.blocks ?? [], task.board, task.title) } : s));
+          if (task) c.transcript.board(task.board, task.title);
         }
       } else if (ev.type === 'question.asked') {
         // runtime.ask / confirm / approval — backend paused a function
@@ -997,7 +1002,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         const action = ev.error === 'forbidden' && !ev.data ? safeOperationMetadata(ev.action) : undefined;
         const msg = action ? `not authorized: ${action}` : ev.data?.message;
         if (!msg) return;
-        c.setCommitted((m) => [...m, { id: `e-${Date.now()}`, role: 'system', text: `error: ${msg}` }]);
+        c.pushSystem(`error: ${msg}`);
         // A connection-level error cannot settle a particular execution.
       }
     });
@@ -1009,7 +1014,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         current.turn.disconnected(current.conversationId);
       }
       if (state === 'connected' && current.conversationId) {
-        checkRun(current, current.conversationId, undefined, current.turn.waitingForView ? 'recover' : 'open');
+        checkRun(current, current.conversationId, undefined, current.turn.waitingForView ? 'recover' : 'open', 0, true);
       }
     };
     const offState = client.onState(onConnection);
@@ -1035,6 +1040,14 @@ export function useWsEvents(ctx: WsEventsCtx) {
   useEffect(() => {
     if (ctx.conversationId && ctx.turn.waitingForView && !ctx.holdRef.current) reads.current.reload();
   }, [ctx.conversationId, ctx.turn]);
+  // The Worker sends the changes of a conversation until it is told not to.
+  useEffect(() => {
+    const { client } = ctxRef.current;
+    const id = ctx.conversationId;
+    return () => {
+      if (id && client.getState() === 'connected') client.send({ action: 'close_view', session_id: id, view: id });
+    };
+  }, [ctx.conversationId]);
   return reads.current;
 }
 

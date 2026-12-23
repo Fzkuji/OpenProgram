@@ -359,10 +359,7 @@ def test_a_rewind_that_restores_files_waits_for_every_branch(two_branches):
 
     h = two_branches
     server, sid = h.server, h.session_id
-    h.sessions.update_session(sid, branch_refs={
-        **h.sessions.get_session(sid)["branch_refs"],
-        h.branch_b: {**h.sessions.get_session(sid)["branch_refs"][h.branch_b], "label": {"name": "nightly"}},
-    })
+    h.sessions.set_branch_name(sid, h.sessions.get_session(sid)["branch_refs"][h.branch_b]["head_id"], "nightly")
     ack_b = _ack(_send(h, "on B", branch_id=h.branch_b))
     _wait(lambda: h.provider.gate("on B") and h.provider.entered["on B"].is_set())
 

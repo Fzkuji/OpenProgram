@@ -51,7 +51,7 @@ def test_public_spawn_creates_job_id_bound_canonical_execution(
                 "agent.tool.action.after",
                 "agent.wait.before_tool",
             ],
-            "state_schema_version": 1,
+            "state_schema_version": 2,
         }
     finally:
         fake_worker[1].set()

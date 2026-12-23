@@ -28,11 +28,15 @@ const activeControlSessions = new Set<string>();
 const hydratingWindows = new Map<string, { controller: AbortController; promise: Promise<NativeWindow | null> }>();
 const installedTargets = new WeakSet<object>();
 let connectionEpoch = 0;
+/** Conversations without a window as this connection opened them: from then
+ *  on the socket tells of one. */
+const withoutWindow = new Set<string>();
 type WindowFetcher = (url: string, init?: RequestInit) => Promise<unknown>;
 let watch: { sessionId: string; get?: WindowFetcher; epoch: number } | null = null;
 
 function advanceConnectionEpoch(): void {
   connectionEpoch++;
+  withoutWindow.clear();
   const pending = [...hydratingWindows.values()];
   hydratingWindows.clear();
   for (const { controller } of pending) controller.abort();
@@ -110,6 +114,7 @@ export async function hydrateNativeWindow(
   const force = opts?.force === true;
   const cached = useNativeWindows.getState().windows[sessionId];
   if (!force && cached?.connectionEpoch === connectionEpoch) return cached;
+  if (!force && !cached && withoutWindow.has(sessionId)) return null;
   const startEpoch = connectionEpoch;
   const branchId = viewedBranchFor(sessionId);
   const inflight = hydratingWindows.get(sessionId);
@@ -128,6 +133,7 @@ export async function hydrateNativeWindow(
       const liveUpdate = current?.connectionEpoch === startEpoch && current.sequence > beforeSeq;
       if (controller.signal.aborted || connectionEpoch !== startEpoch || liveUpdate) return current ?? null;
       if (!data || typeof data !== "object" || !data.window) {
+        withoutWindow.add(sessionId);
         if (current) {
           const windows = { ...useNativeWindows.getState().windows };
           delete windows[sessionId];
@@ -136,7 +142,8 @@ export async function hydrateNativeWindow(
         return null;
       }
       return recordNativeWindow(data.window, { sessionId, branchId });
-    } catch {
+    } catch (error) {
+      if ((error as { status?: unknown } | null)?.status === 404 && !controller.signal.aborted) withoutWindow.add(sessionId);
       return useNativeWindows.getState().windows[sessionId] ?? null;
     }
   };
@@ -158,13 +165,15 @@ function retireRead(sessionId: string): void {
 }
 
 /** The shell tracks one focused conversation. A late cleanup must not
- * cancel a subsequent watch, including one of the same conversation. */
-export function watchNativeWindowSession(sessionId: string | null, get?: WindowFetcher): () => void {
+ * cancel a subsequent watch, including one of the same conversation. `told`
+ * is false for one whose windows the socket may not tell of (another computer's). */
+export function watchNativeWindowSession(sessionId: string | null, get?: WindowFetcher, told = true): () => void {
   if (watch && watch.sessionId !== sessionId) retireRead(watch.sessionId);
   // "No window" is an answer too: from then on the socket tells of one.
   const watched = watch?.sessionId === sessionId && watch?.epoch === connectionEpoch;
   const current = sessionId ? { sessionId, get, epoch: connectionEpoch } : null;
   watch = current;
+  if (sessionId && !told) withoutWindow.delete(sessionId);
   if (sessionId && !watched) void hydrateNativeWindow(sessionId, get);
   return () => {
     if (!current || current !== watch) return;

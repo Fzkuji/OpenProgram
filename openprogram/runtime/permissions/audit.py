@@ -174,28 +174,24 @@ def read_security_audit_events(
     if shared_log.is_file():
         candidates.append(shared_log)
 
-    projects_root = base / "projects"
-    if projects_root.is_dir():
-        session_logs: list[tuple[float, Path]] = []
-        for sid, sess_dir in iter_session_dirs(projects_root):
-            if session_id and sid != session_id:
-                continue
-            log_path = sess_dir / "events.jsonl"
-            if log_path.is_file():
-                try:
-                    mtime = log_path.stat().st_mtime
-                except OSError:
-                    mtime = 0.0
-                session_logs.append((mtime, log_path))
-        session_logs.sort(key=lambda item: item[0], reverse=True)
-        candidates.extend(path for _, path in session_logs[:40])
+    session_logs: list[tuple[float, Path]] = []
+    for sid, folder in iter_session_dirs(base / "projects"):
+        if session_id and sid != session_id:
+            continue
+        log_path = folder / "events.jsonl"
+        try:
+            session_logs.append((log_path.stat().st_mtime, log_path))
+        except OSError:
+            continue    # no event of this conversation was recorded
+    session_logs.sort(key=lambda item: item[0], reverse=True)
+    candidates.extend(path for _, path in session_logs[:40])
 
     entries: list[dict] = []
     for path in candidates:
         found: list[dict] = []
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
-                # Line by line: a session's log can be tens of megabytes.
+                # Line by line: an event log holds up to five megabytes.
                 for line in handle:
                     if '"security.' not in line and '"sandbox.violation"' not in line:
                         continue

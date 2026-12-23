@@ -115,7 +115,7 @@ def capture_original_owner_input(request: Any) -> Optional[OriginalOwnerInput]:
     if not sid or not mid or not eid:
         return None
     db, store = default_db(), default_store()
-    node = next((m for m in db.get_messages(sid) if m.get("id") == mid), None)
+    node = next(iter(db.get_messages_by_id(sid, [mid])), None)
     if (not node or not original_owner(node)
             or not isinstance(node.get("content"), str)
             or len(node["content"]) > MAX_TEXT_CHARS

@@ -80,7 +80,7 @@ const settle = () => act(async () => { await new Promise(resolve => setTimeout(r
 test.afterEach(() => { for (const key of ["stopped", "workCalls", "copied", "closed", "navigated", "activityRuns", "activityEvents", "chartQueries", "commands", "taskRuns"]) delete globalThis[key]; });
 
 test("a finished program says when, how long and how it ended, with output open", async () => {
-  const ctx = context({ processes: { ...context().processes, items: [program()], detail: { process: program(), output: "hello world\n" } } });
+  const ctx = context({ processes: { ...context().processes, items: [program()], detail: { process: program(), output: { reading: 1, next: 12, open: "", length: 12, blocks: [{ at: 0, end: 12, offset: 0, text: "hello world\n" }] } } } });
   await page({ kind: "program", processId: "p1" }, ctx, async (host, click) => {
     assert.match(host.textContent, /Train it/);
     assert.match(host.textContent, /· 3s · exit code 0/);
@@ -96,7 +96,7 @@ test("a finished program says when, how long and how it ended, with output open"
 
 test("a running program can be stopped and shows Live", async () => {
   const running = program({ status: "running", ended_at: null, exit_code: null, can_stop: true, progress: { source: "marker", current: 45, total: 100, label: "samples", unit: null, state: "normal", rate: null, eta: null } });
-  const ctx = context({ processes: { ...context().processes, items: [running], detail: { process: running, output: "" } } });
+  const ctx = context({ processes: { ...context().processes, items: [running], detail: { process: running, output: { reading: 1, next: 0, open: "", length: 0, blocks: [] } } } });
   await page({ kind: "program", processId: "p1" }, ctx, async (host, click) => {
     assert.match(host.textContent, /Output · Live/);
     assert.match(host.textContent, /Progress: 45 \/ 100 samples · 45%/);

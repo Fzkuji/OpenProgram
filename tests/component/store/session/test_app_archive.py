@@ -17,7 +17,7 @@ from openprogram.state.store.session.external_import import (
     cursor,
     service,
 )
-from openprogram.state.store.session.external_import.ledger import Ledger, locked
+from tests.support.sources import entry_of, put_entry
 from openprogram.state.store.session.external_import.live import Follower
 from openprogram.state.store.session.external_import.model import (
     ANTIGRAVITY,
@@ -244,10 +244,10 @@ def test_antigravity_inbound_archived_flag_in_conversations_fts(tmp_path, store,
         claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude",
         dsh_home=tmp_path / "dsh", codex_home=tmp_path / "codex",
         antigravity_homes=[ag_home], cursor_homes=[], hermes_homes=[],
-        store=store, ledger_root=tmp_path / "ledger",
+        store=store,
     )
     follower.wake(everything=True)
-    sid1 = Ledger(tmp_path / "ledger").load().get(ANTIGRAVITY, "conv-1")["session_id"]
+    sid1 = entry_of(store, ANTIGRAVITY, "conv-1")["session_id"]
     assert not store.get_session(sid1).get("archived")
 
     # Archive conv-1 in Antigravity's FTS table
@@ -392,10 +392,10 @@ def test_cursor_inbound_is_archived_and_outbound_unsupported(tmp_path, store, mo
         claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude",
         dsh_home=tmp_path / "dsh", codex_home=tmp_path / "codex",
         antigravity_homes=[], cursor_homes=[cursor_home], hermes_homes=[],
-        store=store, ledger_root=tmp_path / "ledger",
+        store=store,
     )
     follower.wake(everything=True)
-    sid1 = Ledger(tmp_path / "ledger").load().get(CURSOR, "cur-1")["session_id"]
+    sid1 = entry_of(store, CURSOR, "cur-1")["session_id"]
     assert not store.get_session(sid1).get("archived")
 
     # Archive cur-1 in Cursor DB -> OpenProgram archives it
@@ -438,8 +438,7 @@ def test_pending_outbound_prevents_inbound_ping_pong(tmp_path, store, monkeypatc
         imported_from={"agent": ANTIGRAVITY, "source_id": "conv-pp",
                        "path": str(ag_home / "brain/conv-pp/t.jsonl"), app_removals.FLAG: True},
     )
-    ledger_root = tmp_path / "ledger"
-    Ledger(ledger_root).put(ANTIGRAVITY, "conv-pp", {"session_id": "s-pp"})
+    put_entry(store, "s-pp", ANTIGRAVITY, "conv-pp", {"turns": 1})
 
     # User unarchives in OpenProgram while Antigravity App is closed
     store.update_session("s-pp", archived=False)
@@ -453,7 +452,7 @@ def test_pending_outbound_prevents_inbound_ping_pong(tmp_path, store, monkeypatc
     app_archive.sync_session_archive("s-pp", False, store=store, antigravity_homes=[ag_home])
     assert store.get_session("s-pp")[app_archive.SYNC_FIELD]["status"] == app_archive.DEFERRED
 
-    changed = app_removals.follow(store, ledger_root, {ANTIGRAVITY: lambda _id, _e: True})
+    changed = app_removals.follow(store, {ANTIGRAVITY: lambda _id, _e: True})
     assert changed == set()
     assert store.get_session("s-pp")["archived"] is False
 
@@ -472,9 +471,8 @@ def test_one_taken_out_of_the_archive_here_is_not_archived_by_what_was_read_befo
     store.create_session("s-1", "main", title="Codex", source=CODEX, archived=False,
                          imported_from={"agent": CODEX, "source_id": "th-1"})
     store.update_session("s-1", **{app_archive.SYNC_FIELD: {"desired": False, "status": app_archive.PENDING, "tries": 0}})
-    with locked(tmp_path / "ledger") as ledger:
-        ledger.put(CODEX, "th-1", {"session_id": "s-1"})
-    writer = Writer(store, tmp_path / "ledger")
+    put_entry(store, "s-1", CODEX, "th-1", {"turns": 1})
+    writer = Writer(store)
     for _ in range(2):
         writer.removals(follower.standing())
         assert store.get_session("s-1")["archived"] is False

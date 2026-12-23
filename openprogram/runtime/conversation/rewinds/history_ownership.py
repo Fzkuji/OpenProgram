@@ -124,7 +124,7 @@ def unattributed_records(index, journal, turn_ids: list[str]) -> set[tuple[str, 
     edit calls names the file.
     """
     unclear = [
-        (turn_id, str(row["path"])) for turn_id in dict.fromkeys(turn_ids)
+        (turn_id, str(row["path"])) for turn_id in journal.with_history(turn_ids)
         for row in journal.list_mutations(turn_id)
         if row.get("operation") in {"create", "delete"} and not row.get("recorded_by")
         and row.get("recoverability", "exact") == "exact"
@@ -135,9 +135,7 @@ def unattributed_records(index, journal, turn_ids: list[str]) -> set[tuple[str, 
     turns = {turn_id for turn_id, _path in unclear}
     shell: set[str] = set()
     edits: dict[str, set[str]] = {}
-    for node in index.all_nodes():
-        if node.name not in _SHELL_TOOLS | _EDIT_TOOLS:
-            continue
+    for node in index.calls_named(_SHELL_TOOLS | _EDIT_TOOLS):
         owner, seen = node, set()
         while owner is not None and owner.id not in turns and owner.id not in seen:
             seen.add(owner.id)

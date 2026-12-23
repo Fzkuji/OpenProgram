@@ -26,15 +26,16 @@ export function ApplicationResourceView({
   const [localExportRow, setLocalExportRow] = useState<ApplicationRow | null>(null);
   const { pickFolder, folderPickerDialog } = useFolderPicker();
 
+  const listedApps = appList?.applications, builtinApps = appList?.builtin;
   const resolvedRow = useMemo(() => {
     if (exportableRow !== undefined) return exportableRow;
     if (!resource.applicationId) return null;
-    const listed = Array.isArray(appList?.applications) ? appList.applications : [];
-    const builtin = Array.isArray(appList?.builtin) ? appList.builtin : [];
+    const listed = Array.isArray(listedApps) ? listedApps : [];
+    const builtin = Array.isArray(builtinApps) ? builtinApps : [];
     const match = applicationRows(listed, builtin, locale === "zh")
       .find(row => row.id === resource.applicationId);
     return match && exportable(match) ? match : null;
-  }, [exportableRow, resource.applicationId, appList?.applications, appList?.builtin, locale]);
+  }, [exportableRow, resource.applicationId, listedApps, builtinApps, locale]);
 
   const showInstall = Boolean(resource.applicationId) && (resolvedRow !== null || (!appList?.loaded && exportableRow === undefined));
 

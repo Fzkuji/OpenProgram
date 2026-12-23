@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.component.agent.test_production_driver._support import _conversation_of
 from tests.support.thread_scope import fake_threads_started_by
 
 # The module whose run thread these tests replace.
@@ -68,7 +69,7 @@ class ScriptedAgentOwner:
                 "agent.tool.action.after",
                 "agent.wait.before_tool",
             ),
-            state_schema_version=1,
+            state_schema_version=2,
         )
 
     async def request_pause(self, handle: object, command_id: str) -> DriverAck:
@@ -246,7 +247,7 @@ def _agent_execution(
                 "agent.tool.action.after",
                 "agent.wait.before_tool",
             ),
-            state_schema_version=1,
+            state_schema_version=2,
         ),
     )
     attempts = AttemptStore(store)
@@ -400,7 +401,7 @@ def _admitted_agent_execution(tmp_path, *, execution_id: str = "exec-restart-1")
                 "agent.tool.action.after",
                 "agent.wait.before_tool",
             ),
-            state_schema_version=1,
+            state_schema_version=2,
         ),
         agent_turn_payload={
             "version": 1,
@@ -412,6 +413,8 @@ def _admitted_agent_execution(tmp_path, *, execution_id: str = "exec-restart-1")
             },
         },
     )
+    # The callers of the hooks name these ids.
+    _conversation_of(execution.session_id, "user-anchor", "assistant-anchor", "user-anchor_reply")
     attempts = AttemptStore(store)
     leased, reserved = attempts.lease(
         execution.execution_id,
@@ -427,10 +430,10 @@ def _admitted_agent_execution(tmp_path, *, execution_id: str = "exec-restart-1")
 
 
 def checkpoint_snapshot(store, execution):
-    from openprogram.runtime.execution.agent_journal import latest_pointer, load_journal
+    from openprogram.runtime.execution.turn_record import latest_place, load_turn
 
-    pointer = latest_pointer(execution.session_id, execution.execution_id)
-    return load_journal(execution.session_id, pointer).snapshot
+    place = latest_place(execution.session_id, execution.execution_id)
+    return load_turn(execution.session_id, place).snapshot
 
 
 def _real_provider_safe_point(tmp_path, *, tool_calls=True, pause=True, expose_hook=None, expected_status=None):
@@ -1098,9 +1101,9 @@ def test_returned_provider_failure_finishes_without_attention(tmp_path, stop_rea
         assert responses == ["invalid json", "{}"]
     assert control.effects.list_unresolved(execution.execution_id) == []
     # A returned provider failure is still an authoritative result. Its exact
-    # message is in the journal, while the execution remains failed.
-    from openprogram.runtime.execution.agent_journal import latest_pointer, load_journal
-    state = load_journal(execution.session_id, latest_pointer(execution.session_id, execution.execution_id))
+    # message is on record, while the execution remains failed.
+    from openprogram.runtime.execution.turn_record import latest_place, load_turn
+    state = load_turn(execution.session_id, latest_place(execution.session_id, execution.execution_id))
     message = state.last.message
     assert message["content"][0]["text"] == responses[-1]
     assert message["stop_reason"] == ("stop" if stop_reason in {"invalid", "repair"} else stop_reason)

@@ -16,11 +16,12 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from . import _fast_json
-from .model import CODEX, Candidate, ExternalSession, ToolBlock, Turn
+from .model import CODEX, Candidate, ExternalSession, ToolBlock, Turn, changed, is_control
 from .sanitize import clean_block_text, image_label, is_command
 from .timeparse import fallback_title, last_message_time, parse_timestamp
 
@@ -221,57 +222,65 @@ def summarize(path: Path, titles: Optional[dict[str, str]] = None) -> Optional[C
     )
 
 
-class CodexSession(ExternalSession):
-    rolled_back = False
+class Fold:
+    """The parse of one rollout as a fold over its records, one at a time: :func:`parse` feeds it all of
+    them, ``codex_live`` those appended since."""
 
+    def __init__(self, path: Path) -> None:
+        self.session = ExternalSession(agent=CODEX, source_id=path.stem, path=path)
+        self._turn: Optional[Turn] = None
+        #: The calls whose result has not come, each with its turn.
+        self._pending: dict[str, tuple[Turn, ToolBlock]] = {}
+        self._model = ""
+        self._turn_id: Optional[str] = None
+        #: For each message Codex counts as a turn, whether it is among those of the session.
+        self._asked: list[bool] = []
+        #: How many messages the turn ``_turn_id`` has had.
+        self._messages = 0
+        self._opening = ""
 
-def parse(path: Path, titles: Optional[dict[str, str]] = None) -> CodexSession:
-    session = CodexSession(agent=CODEX, source_id=path.stem, path=path)
-    turn: Optional[Turn] = None
-    pending: dict[str, ToolBlock] = {}
-    model = ""
-    turn_id: Optional[str] = None
-    for record in _records(path):
+    def feed(self, record: dict[str, Any]) -> None:
+        session, turn = self.session, self._turn
         kind = record.get("type")
         payload = record.get("payload") or {}
         ts = parse_timestamp(record.get("timestamp"))
         if kind == "session_meta":
             session.source_id = str(payload.get("id") or session.source_id)
             session.cwd = payload.get("cwd") or session.cwd
-            continue
+            return
         if kind == "event_msg" and payload.get("type") == "thread_rolled_back":
             count = payload.get("num_turns")
             if type(count) is int and count > 0:
-                session.rolled_back = True
-                del session.turns[-count:]
-                turn = None
-                turn_id = None
-                pending.clear()
-            continue
+                self._roll_back(count)
+            return
         if kind == "turn_context":
-            model = payload.get("model") or model
-            turn_id = payload.get("turn_id") or turn_id
-            continue
+            self._model = payload.get("model") or self._model
+            self._begin(payload.get("turn_id"))
+            return
         if kind == "event_msg" and payload.get("type") in ("task_started", "turn_started"):
-            turn_id = payload.get("turn_id") or turn_id
-            continue
+            self._begin(payload.get("turn_id"))
+            return
         if kind != "response_item":
-            continue
+            return
         item = payload.get("type")
         if item == "message" and payload.get("role") == "user":
             text, command, images = _user_text(payload.get("content"))
             if text:
-                turn = Turn(user_text=text, timestamp=ts, ended_at=ts, command=command, turn_id=turn_id,
-                            images=images)
-                pending.clear()
-                session.turns.append(turn)
-            continue
+                if session.turns and is_control(session.turns[-1]):
+                    session.turns.pop()
+                    self._asked[-1] = False
+                self._turn = Turn(user_text=text, timestamp=ts, ended_at=ts, command=command, turn_id=self._turn_id,
+                                  images=images, message_id=f"{self._turn_id}:{self._messages}" if self._turn_id else None)
+                self._messages += 1
+                self._asked.append(True)
+                session.turns.append(self._turn)
+            return
         if turn is None:
-            continue
+            return
         if ts:
             turn.ended_at = ts
-        if model:
-            turn.model = session.model = model
+        if self._model:
+            turn.model = session.model = self._model
         if item == "message" and payload.get("role") == "assistant":
             text = _output_text(payload.get("content"))
             if text.strip():
@@ -282,13 +291,46 @@ def parse(path: Path, titles: Optional[dict[str, str]] = None) -> CodexSession:
                 turn.blocks.append({"type": "thinking", "text": text})
         elif item in _TOOL_CALLS:
             tool = _tool_block(payload, ts, f"call{len(turn.blocks)}")
-            pending[tool.call_id] = tool
+            self._pending[tool.call_id] = turn, tool
             turn.blocks.append(tool)
         elif item in _TOOL_OUTPUTS:
-            tool = pending.pop(str(payload.get("call_id") or ""), None)
-            if tool is not None:
-                tool.result = _output_text(payload.get("output"))
-    session.turns = [t for t in session.turns if t.blocks or not t.command]
-    first_user = session.turns[0].user_text if session.turns else ""
-    session.title = (titles or {}).get(session.source_id) or fallback_title(first_user)
-    return session
+            found = self._pending.pop(str(payload.get("call_id") or ""), None)
+            if found is not None:
+                found[1].result = _output_text(payload.get("output"))
+                if found[0] is not turn:
+                    changed(session, found[0])
+
+    def _begin(self, turn_id: Optional[str]) -> None:
+        if turn_id and turn_id != self._turn_id:
+            self._turn_id, self._messages = turn_id, 0
+
+    def _roll_back(self, count: int) -> None:
+        session = self.session
+        session.rolled_back = True
+        taken = sum(self._asked[-count:])
+        del self._asked[-count:]
+        if taken > len(session.turns) and session.first:
+            session.first = -1      # turns that were let go are the last ones now
+        elif taken:
+            del session.turns[-taken:]
+            del session.chain[len(session.turns) + 1:]
+        self._turn = self._turn_id = None
+        self._pending.clear()
+
+    def view(self, titles: Optional[dict[str, str]] = None) -> ExternalSession:
+        """The session as read so far."""
+        session = self.session
+        if not session.first:
+            first = next((turn for turn in session.turns if not is_control(turn)), None)
+            self._opening = first.user_text if first is not None else ""
+        session.title = (titles or {}).get(session.source_id) or fallback_title(self._opening)
+        if session.turns and is_control(session.turns[-1]):
+            return replace(session, turns=session.turns[:-1])
+        return session
+
+
+def parse(path: Path, titles: Optional[dict[str, str]] = None) -> ExternalSession:
+    fold = Fold(path)
+    for record in _records(path):
+        fold.feed(record)
+    return fold.view(titles)

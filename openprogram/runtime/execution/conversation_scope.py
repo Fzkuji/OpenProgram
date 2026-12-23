@@ -52,7 +52,8 @@ _CHAIN_LIMIT = 32
 
 def sessions_above_execution(store, execution) -> list[str]:
     """The run's session and every session above it: the parent runs', and
-    the caller's of a called Job (with the caller's open runs' own chain).
+    the caller's of a called Job (with the chain of the run that called it,
+    and of the caller's open runs).
     """
     found: list[str] = []
     seen: set[str] = set()
@@ -70,12 +71,18 @@ def sessions_above_execution(store, execution) -> list[str]:
                 pending.append(store.get_execution(current.parent_execution_id))
             except Exception:  # noqa: BLE001 - the run's own session is still told
                 _log.debug("parent run unreadable", exc_info=True)
-        caller = _caller_session(store, current.execution_id)
+        caller, called_by = _caller(store, current.execution_id)
+        if called_by and called_by not in seen:
+            # It may have ended: a Job in the background goes on without it.
+            try:
+                pending.append(store.get_execution(called_by))
+            except Exception:  # noqa: BLE001
+                _log.debug("calling run unreadable", exc_info=True)
         if caller and caller not in callers_read:
             callers_read.add(caller)
             if caller not in found:
                 found.append(caller)
-            # The caller's run waits for the Job, so it is open; its own
+            # A caller that waits for the Job has an open run, whose own
             # chain leads to the conversation on screen.
             try:
                 pending.extend(store.list_nonterminal(session_id=caller))
@@ -84,12 +91,15 @@ def sessions_above_execution(store, execution) -> list[str]:
     return found
 
 
-def _caller_session(store, execution_id: str) -> str | None:
+def _caller(store, execution_id: str) -> tuple[str | None, str | None]:
+    """The session and the run a Job names as its caller."""
     try:
-        payload = store.get_job_agent_input(execution_id)
+        value = store.get_job_agent_input(execution_id)
     except Exception:  # noqa: BLE001 - not a called Job, or unreadable
-        return None
-    value = payload
-    for key in ("job_context", "caller", "session_id"):
+        return None, None
+    for key in ("job_context", "caller"):
         value = value.get(key) if isinstance(value, dict) else None
-    return value if isinstance(value, str) and value else None
+    caller = value if isinstance(value, dict) else {}
+    session_id, run = caller.get("session_id"), caller.get("execution_id")
+    return (session_id if isinstance(session_id, str) and session_id else None,
+            run if isinstance(run, str) and run else None)

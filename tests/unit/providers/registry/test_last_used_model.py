@@ -267,7 +267,7 @@ def test_session_switch_persists_picker_and_last_used(transport, store, monkeypa
     assert last_used.read_last_used_model() == ("openai", "picked")
 
 
-def test_restored_session_function_run_uses_its_agent_model(monkeypatch):
+def test_restored_session_function_run_uses_its_agent_model(monkeypatch, tmp_path):
     from openprogram.interfaces.server import server
     from openprogram.interfaces.server.routes import chat as routes_chat
 
@@ -320,17 +320,11 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch):
         lambda name, *a, **k: Tool() if name == Tool.name else None,
     )
 
-    class DB:
-        def message_exists(self, session_id, msg_id):
-            return True
+    from openprogram.state.store.session.session_store import SessionStore
 
-        def get_session(self, session_id):
-            return {"agent_id": "agent-custom", "created_at": 1}
-
-        def update_session(self, *args, **kwargs):
-            pass
-
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: DB())
+    store = SessionStore(tmp_path / "sessions")
+    store.create_session("restored-s1", "agent-custom")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
 
     captured = {}
     from openprogram.runtime.conversation import production_driver

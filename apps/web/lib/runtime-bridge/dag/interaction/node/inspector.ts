@@ -31,7 +31,7 @@ import { followCheckout } from "@/lib/runtime-bridge/session/session-load";
  
 
 import type { GNode } from "../../types";
-import { runtimeState } from "../../../state";
+import { rowToShow } from "@/lib/chat/history/row-to-show";
 import { useSessionStore } from "../../../../session-store";
 import { copyText } from "@/lib/clipboard";
 import { showToast } from "@/lib/format-utils/toast";
@@ -129,7 +129,7 @@ function _isChainTurn(node: GNode): boolean {
  *  only what you do next, because the next turn sent from a HEAD that
  *  has children is by definition a sibling of them. */
 async function _checkoutTo(id: string): Promise<boolean> {
-  const sid = runtimeState.currentSessionId;
+  const sid = useSessionStore.getState().currentSessionId;
   if (!sid) return false;
   try {
     await pendingBranchSettings(sid);
@@ -145,7 +145,7 @@ async function _checkoutTo(id: string): Promise<boolean> {
       return false;
     }
     const reply: unknown = await r.json().catch(() => null);
-    runtimeState._postCheckoutScrollTo = id;
+    rowToShow.message = id;
     followCheckout(sid, reply);
   } catch {
     showToast(translateText("Checkout failed", "checkout 失败"),

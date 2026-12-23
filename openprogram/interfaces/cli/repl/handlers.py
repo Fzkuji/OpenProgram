@@ -115,16 +115,17 @@ def _handle_slash(cmd: str, console, rt,
 
     raw = cmd[1:].strip() if cmd.startswith("/") else cmd.strip()
     if not raw:
-        return _handle_help(console)
+        return _handle_help(console, session_id)
 
-    res = invoke(cmd, session_id=session_id)
+    project = _project_folder(session_id)
+    res = invoke(cmd, session_id=session_id, project=project)
     if res.kind == "error":
         # Registry names are case-sensitive; the old REPL lowercased
         # verbs, so retry lowercased before giving up (/HELP works).
         head, _, rest = raw.partition(" ")
         if head != head.lower():
             res = invoke("/" + head.lower() + ((" " + rest) if rest else ""),
-                         session_id=session_id)
+                         session_id=session_id, project=project)
 
     if res.kind == "local":
         action = _LOCAL_ACTIONS.get(res.local_handler)
@@ -173,14 +174,21 @@ def _handle_slash(cmd: str, console, rt,
     return False
 
 
-def _handle_help(console) -> bool:
+def _project_folder(session_id: str):
+    """The conversation's project, or the folder this terminal is in."""
+    from openprogram.state.store.project.current import current_folder
+
+    return (current_folder(session_id) if session_id else None) or os.getcwd()
+
+
+def _handle_help(console, session_id: str = "") -> bool:
     """Render /help from the registry — every source, one table."""
     from rich.table import Table
     from openprogram.runtime.commands import list_all
     tbl = Table(show_header=False, box=None, padding=(0, 2))
     tbl.add_column(style="bold cyan")
     tbl.add_column(style="dim")
-    for spec in list_all():
+    for spec in list_all(project=_project_folder(session_id)):
         if not spec.user_invocable:
             continue
         hint = spec.raw.argument_hint if spec.raw else ""
@@ -295,7 +303,7 @@ def _handle_jobs(args: list[str], console, session_id: str) -> bool:
 # implementation. Uniform adapter signature:
 # ``(args, console, rt, agent, session_id) -> should_exit``.
 _LOCAL_ACTIONS = {
-    "help": lambda args, console, rt, agent, sid: _handle_help(console),
+    "help": lambda args, console, rt, agent, sid: _handle_help(console, sid),
     "quit": lambda args, console, rt, agent, sid: _handle_quit(console),
     "web": lambda args, console, rt, agent, sid: _handle_web(args, console),
     "model": lambda args, console, rt, agent, sid: _handle_model(args, console, agent),

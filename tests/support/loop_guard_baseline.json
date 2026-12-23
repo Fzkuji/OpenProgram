@@ -56,11 +56,6 @@
     "register.<locals>.save_state.<locals>.apply import": 1,
     "register.<locals>.start import": 1
   },
-  "openprogram/interfaces/server/routes/catalog/skills.py": {
-    "register.<locals>.create_skill_endpoint file": 1,
-    "register.<locals>.create_skill_endpoint folder": 1,
-    "register.<locals>.create_skill_endpoint import": 1
-  },
   "openprogram/interfaces/server/routes/chat.py": {
     "register.<locals>.post_function import": 1
   },

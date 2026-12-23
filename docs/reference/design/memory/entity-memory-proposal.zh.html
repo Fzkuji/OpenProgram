@@ -6,12 +6,12 @@
 <table class="stack" id="proposed-and-built">
 <thead><tr><th scope="col"></th><th scope="col">提案</th><th scope="col">现状</th></tr></thead>
 <tbody>
-<tr><th scope="row">会话记录</th><td>每个对话一个 Git 仓库，每轮一个提交</td><td>没有仓库。<code translate="no">&lt;state&gt;/projects/&lt;project-id&gt;/chats/&lt;session-id&gt;/main.jsonl</code>；每次写入即落盘。</td></tr>
-<tr><th scope="row">有效会话</th><td><code translate="no">meta.json</code> 存在且可解析</td><td><code translate="no">main.jsonl</code> 或 <code translate="no">agents/</code> 存在</td></tr>
-<tr><th scope="row">位置索引</th><td><code translate="no">locations.json</code></td><td>存储根下的 <code translate="no">.chats-locations.json</code>，旁边是 <code translate="no">.chats-index.json</code></td></tr>
+<tr><th scope="row">会话记录</th><td>每个对话一个 Git 仓库，每轮一个提交</td><td>没有仓库。一个 SQLite 文件 <code translate="no">&lt;state&gt;/conversations/&lt;session-id&gt;/record.sqlite</code>（<a href="../runtime/session/conversation-record.zh.html">对话记录</a>）</td></tr>
+<tr><th scope="row">有效会话</th><td><code translate="no">meta.json</code> 存在且可解析</td><td><code translate="no">record.sqlite</code> 存在，且没有标记为已删除</td></tr>
+<tr><th scope="row">位置索引</th><td><code translate="no">locations.json</code></td><td>没有：所有对话都在 <code translate="no">&lt;state&gt;/conversations/</code>，<code translate="no">catalog.sqlite</code> 是它们的列表</td></tr>
 <tr><th scope="row">Agent 文件历史</th><td>提交进用户的仓库</td><td>影子 Git，位于 <code translate="no">~/.openprogram/shadow-git/&lt;project-hash&gt;/</code>，不碰用户的 <code translate="no">.git</code>。Project-Git 自动提交已有代码，但已弃用，默认关闭。</td></tr>
 <tr><th scope="row">工作区有改动</th><td>Agent 开始前不干净就跳过</td><td>每轮开始记下已改动路径；这些改动仍在时拒绝提交，并发 <code translate="no">project_commit_skipped</code> 提示</td></tr>
-<tr><th scope="row">项目注册表、面板、聊天指示</th><td>见下文</td><td>已实现：<code translate="no">projects.json</code>、WS <code translate="no">list_projects</code> 和 <code translate="no">create_project</code>、侧栏 Projects</td></tr>
+<tr><th scope="row">项目注册表、面板、聊天指示</th><td>见下文</td><td>已实现：每个项目一个 <code translate="no">project.json</code>、WS <code translate="no">list_projects</code> 和 <code translate="no">create_project</code>、侧栏 Projects</td></tr>
 <tr><th scope="row">回放界面、会话 Git 的 WS 动作、回填</th><td>见下文</td><td>未实现</td></tr>
 </tbody>
 </table>
@@ -26,10 +26,9 @@
 │   │   │   ├── 000001-u-&lt;id&gt;.json     用户消息
 │   │   │   ├── 000002-a-&lt;id&gt;.json     助手消息
 │   │   │   └── 000003-t-&lt;id&gt;.json     工具结果，called_by = assistant
-│   │   ├── context/commits/&lt;commit_id&gt;.json   每轮的 LLM 上下文视图
 │   │   └── workdir/                   临时工作目录
 │   └── locations.json                 项目内会话到真实路径
-├── projects/projects.json             项目注册表
+├── projects/&lt;id&gt;/project.json        一个项目
 └── memory/                            抽象记忆
 
 &lt;用户工作目录&gt;/
@@ -47,7 +46,7 @@
 <tr><th scope="row">读</th><td><code translate="no">get_branch(session_id, head_id)</code> 沿 <code translate="no">parent_id</code> 得到消息列表；<code translate="no">get_nodes</code> 返回原始 <code translate="no">Call</code> 对象；<code translate="no">session_commits</code> 返回按轮的日志。</td></tr>
 <tr><th scope="row">分支、重试</th><td>DAG 重试对应 git 分支 <code translate="no">retry-&lt;assistant_id&gt;</code>；切换 DAG head 对应 git checkout。</td></tr>
 <tr><th scope="row">元数据、绑定</th><td><code translate="no">update_session(session_id, title=..., project_id=...)</code> 写 <code translate="no">meta.json</code> 和索引。绑定记在 <code translate="no">project_id</code>。</td></tr>
-<tr><th scope="row">缓存</th><td><code translate="no">SessionLog</code> 和 <code translate="no">SessionMemoryIndex</code> 的内存 LRU，上限 256（<code translate="no">OPENPROGRAM_SESSION_CACHE_CAP</code>），淘汰后从磁盘重建；每会话一把锁加一把存储锁。</td></tr>
+<tr><th scope="row">缓存</th><td>不缓存会话内容：每个问题都由会话的记录文件按索引回答，SQLite 只留少量页。</td></tr>
 <tr><th scope="row">删除</th><td><code translate="no">delete_session</code>：移出缓存，关闭运行时，删除整个目录（含 <code translate="no">.git/</code>）和位置条目。入口是侧栏菜单；Chats 页右键待加。Provenance 指针悬空，查询时跳过，虚拟层无需清理。</td></tr>
 <tr><th scope="row">垃圾回收</th><td>没有 <code translate="no">meta.json</code>：跳过。空且标题是默认值：列出。长期不活跃：不自动删除；回收空间的策略属于用户配置，不在存储层。</td></tr>
 </tbody>
@@ -81,7 +80,7 @@ tools: read, grep × 3, list
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">阶段</th><th scope="col">提案</th></tr></thead>
 <tbody>
-<tr><th scope="row">创建</th><td>绑定目录时 <code translate="no">resolve_project(path, name)</code>：复用 <code translate="no">.git/</code> 或 <code translate="no">git init</code>，登记到 <code translate="no">projects.json</code>。</td></tr>
+<tr><th scope="row">创建</th><td>绑定目录时 <code translate="no">resolve_project(path, name)</code>：复用 <code translate="no">.git/</code> 或 <code translate="no">git init</code>，写入它的 <code translate="no">project.json</code>。</td></tr>
 <tr><th scope="row">自动提交</th><td>轮末，绑定会话的 Agent 改了文件就提交，用 Agent 的 <code translate="no">user.name</code> 与用户提交区分。用户同时编辑时，开始时干净并不能证明归属，所以必须识别 Agent 自己的改动。</td></tr>
 <tr><th scope="row">读</th><td><code translate="no">ProjectGit.log(limit)</code>；溯源层用 <code translate="no">project_commits(project_id)</code>。</td></tr>
 <tr><th scope="row">解绑</th><td>只移除登记。用户的 <code translate="no">.git/</code> 保留；会话的 <code translate="no">project_id</code> 作为历史指针保留；会话仓库留在项目内。</td></tr>
@@ -125,14 +124,14 @@ tools: read, grep × 3, list
 <li>抽象记忆建在实体记忆之上，反之不成立。</li>
 </ul>
 <h3 id="project-registry">项目注册表的安全（已实现）</h3>
-<p>worker、CLI 和 Agent 子进程都写 <code translate="no">projects.json</code>。</p>
+<p>worker、CLI 和 Agent 子进程都会写项目，每个项目一个 <code translate="no">projects/&lt;id&gt;/project.json</code>。对话在自己的记录里指明项目。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情形</th><th scope="col">处理</th></tr></thead>
 <tbody>
 <tr><th scope="row">读改写</th><td>全程持有跨进程锁 <code translate="no">&lt;state&gt;/projects/.locks/.projects-registry.lock</code></td></tr>
 <tr><th scope="row">发布</th><td>写唯一的临时文件再改名；读者看到的要么是完整旧文件，要么是完整新文件</td></tr>
-<tr><th scope="row">读取出错</th><td>抛出异常，因为空结果会被写回，抹掉所有绑定</td></tr>
-<tr><th scope="row">不是 JSON 对象</th><td>移到 <code translate="no">projects.json.unreadable-&lt;time&gt;-&lt;id&gt;</code>；注册表从空开始</td></tr>
+<tr><th scope="row">读取出错</th><td>抛出异常，因为空结果会被写回，覆盖这个项目</td></tr>
+<tr><th scope="row">不是 JSON 对象</th><td>移到 <code translate="no">project.json.unreadable-&lt;time&gt;-&lt;id&gt;</code>；只缺这一个项目</td></tr>
 </tbody>
 </table>
 
@@ -151,7 +150,7 @@ tools: read, grep × 3, list
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">对象</th><th scope="col">关系</th></tr></thead>
 <tbody>
-<tr><th scope="row">提交链</th><td>不冲突。DAG 节点镜像为 Git 提交，是实际发生的历史。ContextCommit 链是 LLM 看到的，派生且可重算，不进 Git；需要时可单独导出。</td></tr>
+<tr><th scope="row">提交链</th><td>不冲突。DAG 节点镜像为 Git 提交，是实际发生的历史。LLM 看到的内容不进 Git：需要时从对话的记录里拼出来。</td></tr>
 <tr><th scope="row">抽象记忆</th><td>实体记忆是其唯一来源。蒸馏读取 Session-Git 节点和 Project-Git 提交，写入时间线和图。每条记忆带一个指回的 <code translate="no">Provenance</code>；见 <a href="virtual-memory.zh.html">虚拟记忆</a>。</td></tr>
 <tr><th scope="row">外部工具</th><td>本提案暴露 Git 日志和差异历史。与其他工具的功能对比须先核实，才能影响实现。</td></tr>
 </tbody>

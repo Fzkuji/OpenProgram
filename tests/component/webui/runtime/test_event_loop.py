@@ -133,8 +133,8 @@ def test_a_wait_and_a_call_from_another_thread_are_not_put_off():
 
     async def scenario() -> float:
         done = loop.create_future()
-        threading.Timer(0.05, lambda: loop.call_soon_threadsafe(done.set_result, time.perf_counter())).start()
         began, used = time.perf_counter(), time.thread_time()
+        threading.Timer(0.05, lambda: loop.call_soon_threadsafe(done.set_result, time.perf_counter())).start()
         await done
         assert time.perf_counter() - began >= 0.04
         return time.thread_time() - used

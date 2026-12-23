@@ -16,7 +16,7 @@ from openprogram.runtime.agent.durable_steps import (
     invoke,
     subprocess_function_execution,
 )
-from openprogram.runtime.execution.function_log import function_log_at
+from openprogram.runtime.execution.function_steps import FunctionSteps, place_of
 
 
 # Durable functions are retained as source, so they live at module level.
@@ -59,10 +59,13 @@ def asks(x):
     return step("ask", _ask, x)
 
 
+def _place(tmp_path):
+    return place_of(tmp_path, "talk", "run")
+
+
 def _durable(tmp_path, fn, *args, key="call"):
-    """Run ``fn`` as a durable function on a function log in ``tmp_path``."""
-    with subprocess_function_execution(tmp_path / "function.log", execution_id="run",
-                                       attempt_id="attempt", generation=0, call_key=key,
+    """Run ``fn`` as a durable function whose steps are in a record in ``tmp_path``."""
+    with subprocess_function_execution(_place(tmp_path), attempt_id="attempt", generation=0, call_key=key,
                                        policy="use_latest"):
         return invoke(fn, fn.__name__, args, {})
 
@@ -71,8 +74,8 @@ def test_a_step_may_use_what_the_standard_library_has_as_extension_modules(tmp_p
     result = _durable(tmp_path, digests, "e\u0301")
     assert result == sha256("\u00e9".encode()).hexdigest()
     # The run retains them: a resumed one finds the same modules again.
-    with subprocess_function_execution(tmp_path / "function.log", execution_id="run", attempt_id="next",
-                                       generation=1, call_key="call", policy="keep_original"):
+    with subprocess_function_execution(_place(tmp_path), attempt_id="next", generation=1, call_key="call",
+                                       policy="keep_original"):
         assert invoke(digests, "digests", ("e\u0301",), {}) == result
 
 
@@ -117,8 +120,8 @@ def test_in_a_durable_run_the_same_checks_hold(tmp_path):
     # A result: the step has run, so the run suspends with its outcome open.
     with pytest.raises(FunctionSuspended, match=r"Step 'pair': its result is a tuple.*reconciling"):
         _durable(tmp_path, returns_pair, 2, key="result")
-    log = function_log_at(tmp_path / "function.log")
-    assert [(item.identity["step"], item.status) for item in log.unresolved()] == [("pair", "dispatched")]
+    steps = FunctionSteps(_place(tmp_path))
+    assert [(item.identity["step"], item.status) for item in steps.unresolved()] == [("pair", "dispatched")]
 
 
 def test_workflow_and_parallel_are_exported_and_checked_outside_a_run():
@@ -167,7 +170,7 @@ def test_a_cancel_that_a_step_finds_ends_the_agent_call_around_it(tmp_path, monk
 
     def work() -> str:
         """Work."""
-        function_log_at(tmp_path / "function.log").request("cancel", 0)
+        FunctionSteps(_place(tmp_path)).request("cancel", 0)
         return str(step("double", double, 2))
 
     def call(x):

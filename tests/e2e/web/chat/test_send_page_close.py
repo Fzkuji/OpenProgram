@@ -24,7 +24,6 @@ import {useComposerAttachments} from './components/chat/composer/attach/use-comp
 import {applyReadToView} from './lib/chat/transcript/apply-read';
 import {enqueueMessage, queueFor, useSendQueue} from './lib/chat/send/send-queue';
 import {useSessionStore} from './lib/session-store';
-import {runtimeState} from './lib/runtime-bridge/state';
 
 const SID = 'chat-1';
 window.frames_ = [];
@@ -38,7 +37,7 @@ window.WebSocket = class extends EventTarget {
 window.fetch = async () => Response.json({});
 useSessionStore.getState().upsertConversation({id: SID, title: 'chat'});
 useSessionStore.getState().setCurrentConv(SID);
-runtimeState.currentSessionId = SID;
+useSessionStore.setState({ currentSessionId: SID });
 const slash = {runCommand: () => null, close() {}};
 window.sent = () => window.frames_.filter(frame => frame.action === 'chat');
 window.queue = () => queueFor(SID).map(row => ({text: row.text, id: row.request?.requestId,

@@ -3,9 +3,9 @@
  *
  * A delete is immediate: the selection goes to the server
  * (``delete_nodes``), the store splices the successors onto the nearest
- * surviving predecessor and keeps the removed files in a trash journal,
+ * surviving predecessor and keeps the removed nodes for a day,
  * and every client reloads the session. ⌘Z — or the "Undo" on the
- * canvas action bar — sends the journal's id back
+ * canvas action bar — sends the operation's id back
  * (``restore_deleted_nodes``). The undo stack is per session and lives
  * as long as the page.
  *
@@ -17,8 +17,9 @@
  * attach/merge machinery) are left out; the store refuses them anyway.
  */
 
+import { useSessionStore } from "@/lib/session-store";
 import { translateText } from "@/lib/i18n";
-import { getSocket, runtimeState } from "../../../state";
+import { getSocket } from "@/lib/net/ws/socket";
 import type { GNode } from "../../types";
 import { _lastGraph, _lastThreadModel } from "../../store/globals";
 import { isSpawnRoot } from "../../passes/thread-nodes";
@@ -33,7 +34,7 @@ let _lastTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** The action bar's "Deleted N nodes · Undo" line, while it applies. */
 export function lastDeletion(): { count: number } | null {
-  if (!_last || _last.sessionId !== runtimeState.currentSessionId) return null;
+  if (!_last || _last.sessionId !== useSessionStore.getState().currentSessionId) return null;
   return { count: _last.count };
 }
 
@@ -42,7 +43,7 @@ export function deletionPending(): boolean {
 }
 
 export function canUndoDeletion(): boolean {
-  const sid = runtimeState.currentSessionId;
+  const sid = useSessionStore.getState().currentSessionId;
   return !!sid && !!_undo[sid]?.length;
 }
 
@@ -101,6 +102,20 @@ function send(payload: Record<string, unknown>): boolean {
   return true;
 }
 
+/** Say which other conversations still hold what was deleted here. */
+function toastCopies(copies: unknown): void {
+  const titles = (Array.isArray(copies) ? copies : [])
+    .map((c: { session_id?: string; title?: string }) => c.title || c.session_id || "")
+    .filter(Boolean);
+  if (!titles.length) return;
+  void import("@/lib/format-utils/toast").then(({ showToast }) => {
+    showToast(translateText(
+      `Copies of the deleted messages remain in: ${titles.join(", ")}`,
+      `已删除消息的副本仍在以下对话中：${titles.join("、")}`,
+    ));
+  });
+}
+
 function toastError(en: string, zh: string): void {
   void import("@/lib/format-utils/toast").then(({ showToast }) => {
     showToast(translateText(en, zh), { tone: "error" });
@@ -109,7 +124,7 @@ function toastError(en: string, zh: string): void {
 
 /** Delete what is selected. */
 export function deleteSelection(): void {
-  const sid = runtimeState.currentSessionId;
+  const sid = useSessionStore.getState().currentSessionId;
   if (!sid || _pending) return;
   const { ids, skipped } = deletionTargets(selectedIds());
   if (!ids.length) {
@@ -128,7 +143,7 @@ export function deleteSelection(): void {
 
 /** Undo the latest delete in this session. */
 export function undoDeletion(): void {
-  const sid = runtimeState.currentSessionId;
+  const sid = useSessionStore.getState().currentSessionId;
   if (!sid || _pending) return;
   const opId = _undo[sid]?.[_undo[sid].length - 1];
   if (!opId) return;
@@ -154,15 +169,16 @@ function onFrame(type: string, d: Record<string, unknown>): void {
   if (type === "nodes_deleted") {
     if (d.ok && opId) {
       (_undo[sid] = _undo[sid] || []).push(opId);
-      if (sid === runtimeState.currentSessionId) clearSelection();
+      if (sid === useSessionStore.getState().currentSessionId) clearSelection();
       showLast(sid, opId, Number(d.deleted) || 0);
+      toastCopies(d.copies);
     } else {
       const err = String(d.error || "unknown error");
       toastError(`Delete failed: ${err}`, `删除失败：${err}`);
     }
   } else if (type === "nodes_restored") {
     const stack = _undo[sid] || [];
-    // Undone, or no longer undoable (trash expired): either way it is
+    // Undone, or no longer undoable (a day has passed): either way it is
     // off the stack, so the next ⌘Z reaches the delete before it.
     const i = stack.lastIndexOf(opId);
     if (i >= 0) stack.splice(i, 1);

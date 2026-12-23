@@ -11,7 +11,7 @@ def record_call(
     store: Any, req: Any, reply_id: str, tool_call_id: str, *,
     name: str, sent: Any, result: str, programs: Mapping[str, str],
     is_error: bool, outcome: str | None, status: str | None = None,
-    details: dict | None = None, media: list | None = None,
+    details: dict | None = None, media: list | None = None, node_id: str | None = None, made: Any = None,
 ) -> None:
     """Put the end of one of the reply's calls on record. Every later request sends it from there.
 
@@ -23,7 +23,9 @@ def record_call(
     tools that run a Program, with the ``expose`` of each: the turn's
     Programs, and ``program``, whose call is a call of the one it names. A
     Program declared ``hidden`` leaves no record. The first end of a call is
-    the one that stays.
+    the one that stays. ``made`` is the call as the model made it, where
+    ``sent``, what it ran with, is something else. ``node_id`` names the node
+    where one reply has several calls with the same id.
     """
     from openprogram.state.memory.policy import stamp
     from openprogram.state.store import SessionNodeWriter
@@ -39,9 +41,9 @@ def record_call(
         own = _own_record(store, req.session_id, reply_id, tool_call_id)
         if own is not None:
             store.merge_node(req.session_id, own, lambda node: None if call_as_read(node) is not None else {
-                "metadata": {**model_side(node, name=name, input=sent, result=result), **end}})
+                "metadata": {**model_side(node, name=name, input=sent if made is None else made, result=result), **end}})
             return
-    node_id = f"{reply_id}_t_{tool_call_id}"
+    node_id = node_id or f"{reply_id}_t_{tool_call_id}"
     if store.message_exists(req.session_id, node_id):
         return
     SessionNodeWriter(store, req.session_id).append(Call(
@@ -59,20 +61,6 @@ def record_call(
             **({"status": status} if status else {}),
         },
     ))
-
-
-def record_interrupted(store: Any, req: Any, reply_id: str, continuation: Any, programs: Mapping[str, str]) -> None:
-    """Put the answer of the call a crash cut off on record, when the turn goes on by telling the model so."""
-    answer = getattr(continuation, "interrupted_result", None)
-    if answer is None:
-        return
-    sent = next((part.arguments for part in continuation.assistant_message.content
-                 if part.type == "toolCall" and part.id == answer.tool_call_id), {})
-    record_call(
-        store, req, reply_id, answer.tool_call_id,
-        name=answer.tool_name, sent=sent, result=answer.content[0].text,
-        programs=programs, is_error=True, outcome="interrupted", status="interrupted",
-    )
 
 
 def _own_record(store: Any, session_id: str, reply_id: str, tool_call_id: str) -> str | None:

@@ -263,9 +263,9 @@ def _await_reply(ws, wanted: set[str], request_id: str | None = None) -> dict:
 
 def _context_after(ws, loaded: dict, took: float) -> float | None:
     """Seconds from asking for the conversation until its context count is shown: the frame
-    itself when it carries the breakdown, else the ``context_stats`` the worker sends after it."""
+    itself when it carries the count, else the ``context_stats`` the worker sends after it."""
     stats = (loaded.get("data") or {}).get("context_stats")
-    if isinstance(stats, dict) and isinstance(stats.get("breakdown"), dict):
+    if isinstance(stats, dict) and "total_used" in stats:
         return took
     sent = time.monotonic() - took
     deadline = time.monotonic() + ACTION_TIMEOUT
@@ -274,7 +274,7 @@ def _context_after(ws, loaded: dict, took: float) -> float | None:
             message = json.loads(ws.recv(timeout=max(0.1, deadline - time.monotonic())))
             data = message.get("data")
             if (message.get("type") == "chat_response" and isinstance(data, dict)
-                    and data.get("type") == "context_stats" and isinstance(data.get("breakdown"), dict)):
+                    and data.get("type") == "context_stats"):
                 return round(time.monotonic() - sent, 3)
     except TimeoutError:
         return None

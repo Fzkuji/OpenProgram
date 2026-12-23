@@ -498,20 +498,6 @@ def _run_async(coro):
         return pool.submit(ctx.run, asyncio.run, coro).result()
 
 
-def _guess_mime(path: str) -> str:
-    """Minimal mime guess for image blocks."""
-    low = path.lower()
-    if low.endswith(".png"):
-        return "image/png"
-    if low.endswith(".jpg") or low.endswith(".jpeg"):
-        return "image/jpeg"
-    if low.endswith(".gif"):
-        return "image/gif"
-    if low.endswith(".webp"):
-        return "image/webp"
-    return "image/png"
-
-
 def _build_pi_context(content: list[dict]):
     """
     Convert OpenProgram's ``content: list[dict]`` into a pi-ai Context
@@ -519,6 +505,7 @@ def _build_pi_context(content: list[dict]):
     (drawn from any block with ``role == "system"``).
     """
     import base64
+    import mimetypes
     import time as _time
     from openprogram.models.providers import (
         Context,
@@ -526,6 +513,7 @@ def _build_pi_context(content: list[dict]):
         TextContent,
         ImageContent,
     )
+    from openprogram.models.providers.shared.image_scaling import fit_attachment
     from openprogram.models.providers.types import VideoContent, AudioContent
 
     system_text = None
@@ -553,7 +541,7 @@ def _build_pi_context(content: list[dict]):
                 return None
             with open(path, "rb") as f:
                 data = base64.b64encode(f.read()).decode()
-            mime = mime or _guess_mime(path) or default_mime
+            mime = mime or mimetypes.guess_type(path)[0]
         return data, (mime or default_mime)
 
     for block in content:
@@ -578,7 +566,8 @@ def _build_pi_context(content: list[dict]):
             loaded = _load_media(block, _media_defaults["image"])
             if loaded is None:
                 continue
-            data, mime = loaded
+            sent, note = fit_attachment({"data": loaded[0], "media_type": loaded[1]})
+            data, mime = sent["data"], sent["media_type"]
             parts.append(
                 ImageContent(
                     type="image",
@@ -587,6 +576,8 @@ def _build_pi_context(content: list[dict]):
                     cache_control=block.get("cache_control"),
                 )
             )
+            if note:
+                parts.append(TextContent(type="text", text=f"[{note}]"))
         elif btype == "video":
             loaded = _load_media(block, _media_defaults["video"])
             if loaded is None:

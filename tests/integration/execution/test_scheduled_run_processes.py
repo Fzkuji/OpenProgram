@@ -100,17 +100,25 @@ def worker_lock():
     return lock
 
 
-def session_directory():
-    from openprogram.runtime.execution import default_store
-    return default_store().tables.log.function_log_directory(SESSION).parent
+def run_rows(table):
+    """Every row of ``table`` the conversation's record holds, whichever process wrote it."""
+    from openprogram.runtime.context.session_database import default_db
+    from tests.support.run_rows import read_run_rows
+    return read_run_rows(default_db(), SESSION, table)
 
 
-def run_rows(path):
-    from openprogram.state.store.session.files.session_log import RUN_ROWS_RECORD, read_log_file
-    if not path.exists():
-        return []
-    return [line for record in read_log_file(path) if record.get("type") == RUN_ROWS_RECORD
-            for line in record["data"]["rows"]]
+def rows_written_here():
+    """The tables and keys of the rows of runs this process writes from now on."""
+    from openprogram.state.store.record.run_rows import RunWrite
+
+    written, put = set(), RunWrite.put
+
+    def noted(write, table, key, value, **options):
+        put(write, table, key, value, **options)
+        written.add((table, key))
+
+    RunWrite.put = noted
+    return written
 
 
 def hold_a_turn(folder, ready):
@@ -126,9 +134,13 @@ def hold_a_turn(folder, ready):
         event_effects._apply_ending = lambda *_a, **_k: os.kill(os.getpid(), 9)
 
     def work(*, request, cancel_event):
-        from openprogram.runtime.execution.agent_journal import AgentJournal
-        AgentJournal(SESSION, admission.execution_id).record_decision(
-            {"role": "assistant", "content": [{"type": "text", "text": "looked"}]}, action_id="first", turn={})
+        from openprogram.runtime.execution.turn_record import TurnRecord
+        from openprogram.runtime.context.session_database import default_db
+        from tests.support.turn_records import add_reply
+        add_reply(default_db(), SESSION, {"user_message_id": "u", "assistant_message_id": "a"})
+        TurnRecord(SESSION, admission.execution_id).record_decision(
+            {"role": "assistant", "content": [{"type": "text", "text": "looked"}]}, action_id="first",
+            turn={"user_message_id": "u", "assistant_message_id": "a", "base_history_head_id": "u"})
         ready.send(admission.execution_id)
         while not release.exists():
             time.sleep(0.02)
@@ -168,9 +180,10 @@ def killed_after_its_commit(folder):
 
 def what_the_conversation_shows(store, execution_id):
     from openprogram.runtime.context.session_database import default_db
+    from tests.support.run_rows import read_at_a_start
     return {"status": store.get_execution(execution_id).status.value, "owed": store.ending_owed(execution_id),
             "reply": default_db().get_node(SESSION, "a").metadata["status"],
-            "marked": SESSION in store.tables.log.active_sessions()}
+            "marked": read_at_a_start(store.tables.records, SESSION)}
 
 
 def worker_takes_up_a_cut_off_ending(folder):
@@ -179,10 +192,8 @@ def worker_takes_up_a_cut_off_ending(folder):
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import default_control_service, default_store
     from openprogram.runtime.scheduler import time_limits
-    from openprogram.state.store.session.files.session_log import claim_main_writer
 
     lock = worker_lock()
-    claim_main_writer()
     new_session(folder)
     default_db().append_message(SESSION, {"id": "u", "role": "user", "content": "check"})
     default_db().append_message(SESSION, {"id": "a", "role": "assistant", "content": "", "status": "running",
@@ -190,7 +201,6 @@ def worker_takes_up_a_cut_off_ending(folder):
     killed_after_its_commit(folder)
     process, execution_id = start_holder(folder)
     store = default_store()
-    store.tables.forget_session(SESSION)
     store.tables.ensure_session(SESSION)
     if sys.argv[3] == "watch":
         default_control_service().recover_startup()
@@ -246,6 +256,7 @@ def sub_agent(folder):
     from openprogram.runtime.permissions.authority import local_owner_authority
 
     lock = worker_lock()
+    written_here = rows_written_here()
     new_session(folder)
     runner = get_runner()
     process_runner._link_registration_modules = lambda: ["fake_model"]
@@ -263,17 +274,16 @@ def sub_agent(folder):
     relay.join(30)
     jobs = runner.list_jobs(SESSION, limit=10)
     store = default_store()
-    directory = session_directory()
-    child_rows = [line for path in (directory / "agents").glob("*.jsonl") for line in run_rows(path)]
+    of_worker = [key for table, key in written_here if table == "job_admissions"]
     print(json.dumps({
         "alive": alive,
         "run_log": next((Path(folder) / "logs").glob("*.log")).read_text(),
         "jobs": [{"status": job.status.value, "result": job.result_text} for job in jobs],
         "job_modes": [store.get_job_agent_input(job.id)["turn_request"]["permission_mode"] for job in jobs],
         "conversation_mode": worker._conversation_settings(SESSION)[0],
-        "child_job_rows": [line for line in child_rows if line.get("t") == "job_admissions"],
-        "worker_job_rows": len([line for line in run_rows(directory / "main.jsonl") if line.get("t") == "job_admissions"]),
-        "child_turns": len([line for line in child_rows if line.get("t") == "executions"]),
+        "child_job_rows": len(run_rows("job_admissions")) - len(of_worker),
+        "worker_job_rows": len(of_worker),
+        "child_turns": len(run_rows("executions")) - len([key for table, key in written_here if table == "executions"]),
         "unfinished": [row.status.value for row in store.list_nonterminal(session_id=SESSION)],
     }))
     lock.release()
@@ -285,11 +295,11 @@ def restart_leaves_turn(folder):
     from openprogram.runtime.jobs import get_runner
 
     lock = worker_lock()
+    written_here = rows_written_here()
     new_session(folder)
     runner = get_runner()
     process, execution_id = start_holder(folder)
     store = default_store()
-    store.tables.forget_session(SESSION)
     store.tables.ensure_session(SESSION)
     loaded = store.get_execution(execution_id)
     prepare_shutdown(runner)
@@ -297,16 +307,14 @@ def restart_leaves_turn(folder):
     recovered = default_control_service().recover_startup()
     after_startup = store.get_execution(execution_id)
     finish(folder, process)
-    main_rows = run_rows(session_directory() / "main.jsonl")
-    store.tables.take_up_other_process_turns(SESSION)
+    store.tables.ensure_session(SESSION)
     print(json.dumps({
         "pausable": loaded.capabilities.pause,
         "loaded": loaded.status.value,
         "after_shutdown": after_shutdown.status.value,
         "after_startup": after_startup.status.value,
         "recovered": [item.execution.execution_id for item in recovered],
-        "worker_wrote_turn": [line for line in main_rows if line.get("t") == "executions"
-                              and line["r"]["execution_id"] == execution_id],
+        "worker_wrote_turn": ("executions", execution_id) in written_here,
         "after_child": store.get_execution(execution_id).status.value,
     }))
     lock.release()
@@ -320,7 +328,6 @@ def new_worker_follows_a_surviving_turn(folder):
     new_session(folder)
     process, execution_id = start_holder(folder)
     store = default_store()
-    store.tables.forget_session(SESSION)
     store.tables.ensure_session(SESSION)
     default_control_service().recover_startup()
     at_start = store.get_execution(execution_id).status.value
@@ -332,64 +339,29 @@ def new_worker_follows_a_surviving_turn(folder):
     lock.release()
 
 
-def leave_written_over(folder):
-    """What the Worker used to do: pause a turn from a copy older than its end."""
+def pauses_an_ended_turn(folder):
+    """The Worker asks for a pause from a copy of the turn that is older than its end."""
     from openprogram.runtime.execution import default_control_service, default_store
-    from openprogram.state.store.session.files.session_log import RUN_ROWS_RECORD
+    from openprogram.runtime.execution.store import ExecutionConflict
 
     lock = worker_lock()
     new_session(folder)
     process, execution_id = start_holder(folder)
     store = default_store()
-    store.tables.forget_session(SESSION)
     store.tables.ensure_session(SESSION)
     stale = store.get_execution(execution_id)
     finish(folder, process)
-    asyncio.run(default_control_service().request_pause(
-        command_id=f"worker-restart:pause:{stale.current_attempt_id}", execution_id=execution_id,
-        expected_version=stale.status_version, actor={"surface": "worker-restart"},
-    ))
-    print(json.dumps({"execution_id": execution_id, "status": store.get_execution(execution_id).status.value}))
-    lock.release()
-
-
-def recover_written_over(folder):
-    import logging
-    from openprogram.runtime.execution import default_control_service, default_store
-
-    failures = []
-
-    class Failures(logging.Handler):
-        def emit(self, record):
-            if record.levelno >= logging.ERROR:
-                failures.append(record.getMessage())
-
-    logging.getLogger("openprogram.runtime.execution").addHandler(Failures())
-    lock = worker_lock()
-    execution_id = sys.argv[3]
-    store = default_store()
-    store.tables.ensure_session(SESSION)
-    before = store.get_execution(execution_id)
-    default_control_service().recover_startup()
-    after = store.get_execution(execution_id)
-    owed = store.ending_owed(execution_id) == after.status_version
-    commands = [row["status"] for row in store.tables.handle.rows("commands", execution_id=execution_id)]
-    second = default_control_service().recover_startup()
-    from openprogram.runtime.execution.event_effects import ExecutionEventEffects
-    ExecutionEventEffects(store).catch_up()  # Startup settles the ending it took from the log.
-    print(json.dumps({
-        "before": before.status.value,
-        "after": after.status.value,
-        "owed": owed,
-        "reason": after.reason_code,
-        "owner": dict(after.owner_lease),
-        "commands": commands,
-        "failures": failures,
-        "second_pass": len(second),
-        "unfinished": len(store.list_nonterminal(session_id=SESSION)),
-        "active": SESSION in store.tables.log.active_sessions(),
-        "released": store.tables.forget_finished_sessions(-1, now=time.time() + 3600),
-    }))
+    try:
+        asyncio.run(default_control_service().request_pause(
+            command_id=f"worker-restart:pause:{stale.current_attempt_id}", execution_id=execution_id,
+            expected_version=stale.status_version, actor={"surface": "worker-restart"},
+        ))
+        refused = False
+    except ExecutionConflict:
+        refused = True
+    print(json.dumps({"seen": stale.status.value, "refused": refused,
+                      "status": store.get_execution(execution_id).status.value,
+                      "recorded": [row["status"] for row in run_rows("executions")]}))
     lock.release()
 
 
@@ -449,7 +421,6 @@ def worker_continues_a_scheduled_run(folder):
     process.kill()
     process.join(30)
     store = default_store()
-    store.tables.forget_session(SESSION)
     store.tables.ensure_session(SESSION)
     default_control_service().recover_startup()
     paused = store.get_execution(execution_id)
@@ -617,7 +588,7 @@ if __name__ == "__main__":
     {"sub_agent": sub_agent, "worker_dies": worker_dies, "restart_leaves_turn": restart_leaves_turn,
      "new_worker_follows_a_surviving_turn": new_worker_follows_a_surviving_turn,
      "worker_takes_up_a_cut_off_ending": worker_takes_up_a_cut_off_ending,
-     "leave_written_over": leave_written_over, "recover_written_over": recover_written_over,
+     "pauses_an_ended_turn": pauses_an_ended_turn,
      "worker_continues_a_scheduled_run": worker_continues_a_scheduled_run,
      "stop_from_the_worker": stop_from_the_worker, "kill_the_process": kill_the_process,
      "report_in_its_own_conversation": report_in_its_own_conversation}[sys.argv[1]](sys.argv[2])
@@ -650,7 +621,7 @@ def test_a_scheduled_tasks_sub_agent_runs_in_the_worker(tmp_path):
     assert report["jobs"] == [{"status": "completed", "result": "the screen is clear"}]
     assert "sub-agent said: the screen is clear" in report["run_log"]
     # The Job was admitted where it could be claimed; the turn stayed its process's own.
-    assert report["child_job_rows"] == [] and report["worker_job_rows"] > 0
+    assert report["child_job_rows"] == 0 and report["worker_job_rows"] > 0
     assert report["child_turns"] > 0
     assert report["job_modes"] == [report["conversation_mode"]]
     # The Worker read back how the run ended.
@@ -661,7 +632,7 @@ def test_a_restart_leaves_a_turn_another_process_owns(tmp_path):
     report = _run(tmp_path, "restart_leaves_turn")
     assert report["pausable"] and report["loaded"] == "running"
     assert report["after_shutdown"] == "running" and report["after_startup"] == "running"
-    assert report["recovered"] == [] and report["worker_wrote_turn"] == []
+    assert report["recovered"] == [] and not report["worker_wrote_turn"]
     assert report["after_child"] == "completed"
 
 
@@ -673,18 +644,13 @@ def test_a_new_worker_sees_how_a_surviving_turn_ended(tmp_path):
 @pytest.mark.parametrize("found_by", ["watch", "relay"])
 def test_the_worker_applies_an_ending_its_process_was_killed_before_applying(tmp_path, found_by):
     report = _run(tmp_path, "worker_takes_up_a_cut_off_ending", found_by)
-    assert report == {"before": "running",
+    assert report == {"before": "completed",  # The reply ended with the execution.
                       "after": {"status": "completed", "owed": None, "reply": "completed", "marked": False}}
 
 
-def test_a_turn_written_over_after_it_ended_recovers_its_ending(tmp_path):
-    written = _run(tmp_path, "leave_written_over")
-    assert written["status"] == "pausing"
-    report = _run(tmp_path, "recover_written_over", written["execution_id"])
-    assert report["before"] == "pausing" and report["failures"] == []
-    assert report["after"] == "completed" and report["owner"] == {} and report["owed"]
-    assert report["commands"] == ["rejected"] and report["second_pass"] == 0
-    assert report["unfinished"] == 0 and not report["active"] and report["released"] == 1
+def test_a_turn_that_ended_elsewhere_is_not_paused_from_an_older_copy(tmp_path):
+    assert _run(tmp_path, "pauses_an_ended_turn") == {
+        "seen": "running", "refused": True, "status": "completed", "recorded": ["completed"]}
 
 
 @pytest.mark.slow

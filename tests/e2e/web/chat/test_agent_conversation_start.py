@@ -15,7 +15,7 @@ import {useSessionStore} from './lib/session-store';
 import {useCenterTabs} from './lib/tabs/center-tabs-store';
 import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
 import {applyChatWsMessage} from './lib/net/ws/chat-stream';
-import {setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 import {setNavigate} from './lib/nav/navigate';
 import {readSessionDraftState} from './lib/chat/send/session-draft-persistence';
 const makeAgent=(id,model,effort)=>({id,name:id+' agent',description:'Saved',default:false,

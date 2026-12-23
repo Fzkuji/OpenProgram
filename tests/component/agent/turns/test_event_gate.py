@@ -30,6 +30,8 @@ from openprogram.runtime.events import (
 )
 from openprogram.runtime.events import bus as eb
 
+from tests.support.conversations import keep_conversation
+
 
 def _python_command(source: str, *args: object) -> str:
     argv = [sys.executable, "-c", source, *(str(arg) for arg in args)]
@@ -239,9 +241,7 @@ def test_event_log_falls_back_when_session_dir_missing(_home):
 
 
 def test_event_log_routes_to_existing_session_dir(_home):
-    sess = _home / ".openprogram" / "projects" / "default" / "chats" / "s1"
-    sess.mkdir(parents=True)
-    (sess / "main.jsonl").touch()  # a session, not a bare folder
+    sess = keep_conversation(_home / ".openprogram", "s1")
     bus = create_event_bus()
     bus.log_events = True
     bus.emit(make_event("turn.end", "system", {}, {"session": "s1"}))
@@ -249,9 +249,7 @@ def test_event_log_routes_to_existing_session_dir(_home):
 
 
 def test_observed_gate_event_logs_once_after_verdict(_home):
-    session = _home / ".openprogram" / "projects" / "default" / "chats" / "s1"
-    session.mkdir(parents=True)
-    (session / "main.jsonl").touch()
+    session = keep_conversation(_home / ".openprogram", "s1")
     bus = create_event_bus()
     bus.log_events = True
     observed = []

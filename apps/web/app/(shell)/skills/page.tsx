@@ -17,7 +17,15 @@ export default function Page() {
   const pathname = usePathname() || "";
   const m = pathname.match(/^\/skills\/(.+?)\/?$/);
   if (m) {
-    return <SkillDetailPage name={m[1].split("/").map(decodeURIComponent).join("/")} />;
+    // A project's skill names its project: /skills/<name>?project_id=…&source=project
+    const query = new URLSearchParams(window.location.search);
+    return (
+      <SkillDetailPage
+        name={m[1].split("/").map(decodeURIComponent).join("/")}
+        projectId={query.get("project_id") ?? ""}
+        source={query.get("source") ?? ""}
+      />
+    );
   }
   return <CapabilitiesPage />;
 }

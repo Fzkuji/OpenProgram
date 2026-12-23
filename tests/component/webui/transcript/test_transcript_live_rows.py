@@ -10,7 +10,7 @@ import pytest
 from openprogram.interfaces.server import ws_delivery
 from openprogram.interfaces.server.transcript import publisher, turn_index
 from openprogram.runtime.conversation.run_control.turns import begin_turn, end_turn
-from openprogram.state.store.session.files import session_log
+from openprogram.state.store.session import change_notices
 from tests.support.transcript.live_server import RecordingSocket, live_chat
 from tests.support.transcript.old_shapes import Rows
 
@@ -129,11 +129,11 @@ def _publish_one_drain(chat, write) -> None:
     live = publisher.current()
     collector = publisher.TranscriptPublisher(live._send)
     collector._sessions[chat.session_id] = {chat.session_id}
-    session_log.set_record_observer(collector.notice)
+    change_notices.set_record_observer(collector.notice)
     try:
         write(collector)
     finally:
-        session_log.set_record_observer(live.notice)
+        change_notices.set_record_observer(live.notice)
     collector._wait_and_drain()
     live._publish_session(chat.session_id, collector._dirty.pop(chat.session_id))
 
@@ -192,6 +192,42 @@ def test_a_steer_and_its_reparent_in_one_drain_go_out_placed_and_once(chat):
     _publish_one_drain(chat, write)
     sent = [c for c in _changes(chat) if c["kind"] == "row_upsert" and c["row"]["id"] == "steer"]
     assert len(sent) == 1 and sent[0]["row"]["steeringReplyId"] == reply
+
+
+def test_a_new_message_patched_before_the_head_moves_is_still_a_new_turn(chat):
+    """It is stored in one step, then patched and made the head in the next one."""
+    user, reply = _open_reply(chat)
+    chat.sessions.update_node(chat.session_id, reply, status="done", output="the answer")
+    chat.wait_published()
+    chat.timeline.clear()
+    message = {"id": "next", "role": "user", "content": "one more", "predecessor": reply}
+    chat.sessions.append_message(chat.session_id, message, advance_head=False)
+    chat.wait_published()
+    assert not _changes(chat)
+
+    def write(_collector):
+        chat.sessions.update_node(chat.session_id, "next", usage={"input": 3})
+        chat.sessions.set_head(chat.session_id, "next")
+
+    _publish_one_drain(chat, write)
+    assert [(c["kind"], c["turn"]["id"], c["afterTurnId"]) for c in _changes(chat)] == [("turn_upsert", "next", user)]
+
+
+def test_nothing_is_said_of_a_steer_before_the_steer_itself(chat):
+    """The reply gained something in the drain that saw the steer without its
+    reparent. A holder that is told of a row it does not have reads again."""
+    user, reply = _open_reply(chat)
+
+    def write(_collector):
+        chat.rows.add("steer", "user", "change course", chain=False, predecessor=user, steering=True)
+        chat.sessions.update_node(chat.session_id, reply, usage={"input": 3})
+
+    _publish_one_drain(chat, write)
+    chat.sessions.update_node(chat.session_id, reply, predecessor="steer")
+    changes = _changes(chat)
+    first = next(c for c in changes if "steer" in (c.get("rowId"), c.get("row", {}).get("id")))
+    assert first["kind"] == "row_upsert"
+    assert not [c for c in changes if (c.get("fields") or {}).get("nextSiblingId") == "steer"]
 
 
 def test_a_steer_waiting_for_its_block_moves_no_block_already_sent(chat):

@@ -21,66 +21,13 @@ import {
 import { api, type GoalControls } from "@/lib/net/api";
 import { SessionDebugger } from "@/components/right-sidebar/debugger/session-debugger";
 import { HttpError } from "@/lib/net/fetch-client";
-import { runtimeState } from "@/lib/runtime-bridge/state";
-import { updateSessionGoal } from "@/lib/runtime-bridge/actions/goal-state";
+import { updateSessionGoal, useSessionGoal, type GoalState } from "@/lib/chat/goal-state";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { formatElapsed } from "@/lib/format-utils/elapsed";
 import { revealTask, taskBlockElement } from "@/lib/chat/transcript/use-row-tasks";
 
 import styles from "./goal-chip.module.css";
-
-export interface GoalState {
-  end_records?: { anchor_id: string | null; goal: GoalState }[];
-  execution_mode?: string;
-  schema_version?: number;
-  goal_id?: string;
-  run_id?: string;
-  execution_id?: string;
-  stop_requested?: boolean;
-  revision?: number;
-  version?: number;
-  text?: string;
-  status?: string;
-  phase?: string;
-  budget?: {
-    max_tokens?: number | null;
-    max_elapsed_s?: number | null;
-    max_cost_usd?: number | null;
-  };
-  usage?: {
-    accounting_pending?: boolean;
-    tokens_known?: boolean;
-    total_tokens?: number;
-    cost_usd?: number;
-    cost_known?: boolean;
-    unknown_token_requests?: number;
-    unknown_cost_requests?: number;
-    active_elapsed_s?: number;
-    active_time_known?: boolean;
-  };
-  checklist?: { text: string; done: boolean }[] | null;
-  /** The Goal's latest task: its current step and counted steps. Dropped
-   *  steps are not in the total; absent while the Goal has no steps. */
-  progress?: {
-    task?: string;
-    title?: string;
-    step?: string | null;
-    /** The place of the step in progress among the counted steps. */
-    on?: number | null;
-    done?: number;
-    total?: number;
-    anchor?: string;
-  } | null;
-  last_reason?: string;
-  recoverable?: boolean;
-  pause_reason?: string;
-  /** A persistent Goal's wall-clock end (epoch seconds); rests count toward it. */
-  deadline_at?: number | null;
-  persistent?: boolean;
-  /** The rest the Goal is taking (phase `resting`): no turn runs until `until`. */
-  rest?: { since?: number; until?: number; reason?: string } | null;
-}
 
 /** The clock, read again every 20 s while `ticking`: a rest's and a deadline's time left. */
 function useNow(ticking: boolean): number {
@@ -157,52 +104,6 @@ function inChatView(element: HTMLElement): boolean {
   const top = area?.top ?? 0;
   const bottom = area?.bottom ?? window.innerHeight;
   return rect.bottom > top && rect.top < bottom;
-}
-
-function readGoalFromRuntime(sid: string | null): GoalState | null {
-  if (!sid) return null;
-  const conv = runtimeState.conversations[sid] as { goal?: GoalState | null } | undefined;
-  return conv?.goal ?? null;
-}
-
-export function useSessionGoal(sessionId: string | null): GoalState | null {
-  const [snapshot, setSnapshot] = useState(() => ({ sessionId, goal: readGoalFromRuntime(sessionId) }));
-  useEffect(() => {
-    const goal = readGoalFromRuntime(sessionId);
-    setSnapshot((prev) =>
-      (prev.sessionId === sessionId && prev.goal === goal) || (prev.goal === null && goal === null)
-        ? prev
-        : { sessionId, goal },
-    );
-  }, [sessionId]);
-  useEffect(() => {
-    const onGoalState = (event: Event) => {
-      const detail = (event as CustomEvent).detail as { session_id?: string; goal?: GoalState | null } | undefined;
-      if (detail?.session_id === sessionId) {
-        const nextGoal = detail.goal ?? null;
-        setSnapshot((prev) =>
-          (prev.sessionId === sessionId && prev.goal === nextGoal) || (prev.goal === null && nextGoal === null)
-            ? prev
-            : { sessionId, goal: nextGoal },
-        );
-      }
-    };
-    const onWsMessage = (event: Event) => {
-      const detail = (event as CustomEvent).detail as
-        | { type?: string; data?: { session_id?: string; goal?: GoalState } }
-        | undefined;
-      if (detail?.type === "goal_update" && detail.data?.session_id) {
-        updateSessionGoal(detail.data.session_id, detail.data.goal ?? null);
-      }
-    };
-    window.addEventListener("op:goal-state", onGoalState);
-    window.addEventListener("op:ws-message", onWsMessage);
-    return () => {
-      window.removeEventListener("op:goal-state", onGoalState);
-      window.removeEventListener("op:ws-message", onWsMessage);
-    };
-  }, [sessionId]);
-  return snapshot.sessionId === sessionId ? snapshot.goal : readGoalFromRuntime(sessionId);
 }
 
 function useGoalDraft<T>(source: T, revision: number) {

@@ -6,15 +6,11 @@ import threading
 from typing import Any
 
 from openprogram.host._platform import json_codec
-from openprogram.interfaces.server.replay_buffer import (
-    BroadcastTopicIndex,
-    CrossWorkerBroadcastBridge,
-)
+from openprogram.interfaces.server.replay_buffer import CrossWorkerBroadcastBridge
 
 from .. import server as state
 
 _log = logging.getLogger(__name__)
-_TOPIC_INDEX = BroadcastTopicIndex()
 _BRIDGE_LOCK = threading.Lock()
 _REMOTE_BRIDGE: CrossWorkerBroadcastBridge | None = None
 
@@ -61,16 +57,6 @@ def uninstall_cross_worker_broadcast_bridge() -> None:
         _REMOTE_BRIDGE = None
     if bridge is not None:
         bridge.stop(timeout_s=1.0)
-
-
-def get_broadcast_topic_index() -> BroadcastTopicIndex:
-    """Return process-wide WebSocket broadcast topic index."""
-    return _TOPIC_INDEX
-
-
-def reset_broadcast_topic_index() -> None:
-    """Reset process-wide WebSocket broadcast topic index (test isolation)."""
-    _TOPIC_INDEX.clear()
 
 
 def _resolve_frame_workspace(envelope: Any, session_id: str | None) -> str | None:
@@ -278,15 +264,12 @@ def _deliver_prepared_to_local_ws(
     with state._ws_lock:
         if not state._ws_connections:
             return
-        conns = _TOPIC_INDEX.candidates(list(state._ws_connections), session_id)
+        conns = list(state._ws_connections)
     envelope = getattr(prepared, "envelope", None)
     for ws in conns:
         if ws is exclude:
             continue
         if not _ws_allows_broadcast(ws, envelope, session_id, workspace_id):
-            continue
-        accepts = getattr(ws, "accepts_session", None)
-        if callable(accepts) and not accepts(session_id):
             continue
         if principal_id is not None:
             try:

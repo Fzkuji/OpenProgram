@@ -5,7 +5,7 @@ whose tool has an OpenProgram counterpart is written as that tool, so its
 card reads as OpenProgram's would: a command with its output, an edit with
 its diff, a checklist. Claude Code's are named while its transcript is read
 (``claude_code.TOOL_NAMES``); DeepSeek Harness's already carry OpenProgram's
-names. The rest are named here as a turn is written (``writer``):
+names. The rest are named here as a turn is written (``shown``):
 
 =============  ===================================================  ==========
 OpenProgram    Antigravity · Cursor · Hermes · Codex                 Arguments
@@ -235,21 +235,6 @@ def _named(agent: str, block: ToolBlock) -> Optional[tuple[str, Args]]:
     name, convert = found
     converted = convert(args)
     return (name, converted) if converted is not None else None
-
-
-def name_tools(session: ExternalSession) -> ExternalSession:
-    """Each call of ``session`` with an OpenProgram counterpart as that tool, in place."""
-    if session.agent not in _SAME:
-        return session
-    for turn in session.turns:
-        for block in turn.blocks:
-            if not isinstance(block, ToolBlock):
-                continue
-            named = _named(session.agent, block)
-            if named is not None:
-                block.name, block.arguments = named
-            block.result = _result_text(block.result)
-    return session
 
 
 def named_call(agent: str, name: str, arguments: Any, result: Optional[str] = None) -> tuple[str, Any, Optional[str]]:

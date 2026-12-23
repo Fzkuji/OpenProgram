@@ -3,15 +3,15 @@
  *  A view's cursor is the revision of its last full read, advanced by each
  *  update applied here. An update that does not follow the cursor means the
  *  view missed something, and it reads once at the anchor. */
-import { applyTranscriptChanges, viewHoldsTurn, type UpdateEffect } from "@/lib/chat/transcript/apply-transcript-update";
+import { applyTranscriptChanges, viewHoldsTurn, type UpdateEffect } from "@/lib/chat/transcript/model/apply-transcript-update";
 import { isSubAgentChatKey } from "@/lib/chat/transcript/sub-agent-keys";
 import { reloadSubAgentTranscript, subAgentCursor, advanceSubAgentCursor, forgetSubAgentCursor, subAgentViews } from "@/lib/chat/transcript/sub-agent-transcripts";
-import type { TranscriptChange } from "@/lib/chat/transcript/wire-types.generated";
-import { staleHistoryRead, useSessionHistory, updateSessionHistory } from "@/lib/chat/history/session-history";
+import type { TranscriptChange } from "@/lib/chat/transcript/model/wire-types.generated";
+import { noteBehind, staleHistoryRead, useSessionHistory, updateSessionHistory } from "@/lib/chat/history/session-history";
 import { flushTextFrames, onTextFrameGap } from "@/lib/net/ws/text-frames";
 import { applyReadToView } from "@/lib/chat/transcript/apply-read";
 import { selectedSendBranch, settleDelivered } from "@/lib/chat/send/send-queue";
-import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
+import type { TurnWindow, WireTurn } from "@/lib/chat/transcript/model/history-window";
 import { selectServerRows, useSessionStore } from "@/lib/session-store";
 import { dropHistoryWindow, historyWindowOf, isViewShown, retrySessionHistory, seedWholeRead, trimGrownWindow } from "./session-history-loader";
 import { exclusiveSessionRead, requestSessionLoad, sessionReadBusy } from "./session-load";
@@ -21,6 +21,7 @@ interface UpdateFrame {
   view: string;
   previous: number;
   revision: number;
+  stamp: string;
   changes: TranscriptChange[];
 }
 
@@ -64,10 +65,11 @@ export function applyTranscriptUpdate(frame: UpdateFrame): void {
   if (cursor === undefined || frame.revision <= cursor) return;
   const stale = frame.changes.find((change) => change.kind === "window_stale");
   if (stale) {
+    noteBehind(view);
     runEffect(view, { kind: stale.reason === "branch" ? "read_latest" : "read_anchor" });
     return;
   }
-  if (frame.previous !== cursor) { readAtAnchor(view); return; }
+  if (frame.previous !== cursor) { noteBehind(view); readAtAnchor(view); return; }
   flushTextFrames();
   const store = useSessionStore.getState();
   const historyWindow = isSubAgent ? undefined : historyWindowOf(view);
@@ -87,14 +89,18 @@ export function applyTranscriptUpdate(frame: UpdateFrame): void {
       historyWindow.noteTurns(result.addedTurns, result.turnsPastWindow);
       trimGrownWindow(view);
     }
-    updateSessionHistory(view, page.generation, { ...historyWindow?.history, revision: frame.revision });
+    // What is still to be read counts as not received, also when later changes are.
+    const isBehind = page.isBehind || result.effects.some((effect) => effect.kind === "read_turn");
+    updateSessionHistory(view, page.generation, {
+      ...historyWindow?.history, revision: frame.revision, stamp: isBehind ? page.stamp : frame.stamp, isBehind,
+    });
   }
   for (const effect of result.effects) runEffect(view, effect);
 }
 
 /** The socket lost updates for this session: every view of it reads once. */
 export function repairSessionViews(sessionId: string): void {
-  if (useSessionHistory.getState().pages[sessionId]) readAtAnchor(sessionId);
+  if (useSessionHistory.getState().pages[sessionId]) { noteBehind(sessionId); readAtAnchor(sessionId); }
   for (const view of subAgentViews(sessionId)) readAtAnchor(view);
 }
 

@@ -1,30 +1,29 @@
-"""Session storage — one append-only log per conversation.
+"""Conversations — one record each, asked and written through ``SessionStore``.
 
-Group ① of ``store/`` (see ``store/README.md``). The original job of the
-package: persist the conversation DAG as each session's log and serve
-the ``SessionStore`` query API over it.
+Group ① of ``store/`` (see ``store/README.md``). The record itself is
+``store/record``, the list and the search are ``store/catalog``; this package
+says what the product stores in them.
 
 Modules:
-  * ``session_store``    — SessionStore: the public 22-method API + the
-                           process-wide ``default_store()`` singleton.
-  * ``session_log``      — SessionLog: one session's append-only records.
-  * ``memory_index``     — SessionMemoryIndex: in-memory DAG index.
+  * ``session_store``    — SessionStore: the public API and the process-wide
+                           ``default_store()`` singleton.
+  * ``conversation``     — Conversation: the nodes and fields of one record,
+                           read when something asks.
+  * ``record_form``, ``record_nodes`` — what a node looks like in the record,
+                           reading and writing.
   * ``node_store``       — NodeStore: what Agent and Context may ask of one
                            session's nodes.
-  * ``session_node_writer``  — SessionNodeWriter: the NodeStore over a
-                           session's log.
-  * ``_msg_adapter``     — message-dict ⇄ Call-node translation.
-  * ``search``           — cross-session message search (the SQLite index).
+  * ``session_node_writer``  — SessionNodeWriter: the NodeStore over a record.
+  * ``_message_adapter`` — message-dict ⇄ Call-node translation.
+  * ``reading/search``   — cross-session message search.
 
 Importable straight from this sub-package, e.g.
 ``from openprogram.state.store.session import SessionStore``.
 """
-from .files.session_log import SessionLog
-from .memory_index import SessionMemoryIndex
 from .node_store import NodeStore
 from .session_node_writer import SessionNodeWriter
 # Provenance read-layer — the LLM-free seam memory maps from (cheap to
-# import: only pulls in the node schema, already loaded by memory_index).
+# import: only pulls in the node schema, already loaded).
 from .reading.provenance import (
     Provenance,
     iter_nodes_since,
@@ -48,8 +47,6 @@ def __getattr__(name):
 
 __all__ = [
     "NodeStore",
-    "SessionLog",
-    "SessionMemoryIndex",
     "SessionNodeWriter",
     "SessionStore",
     "default_store",

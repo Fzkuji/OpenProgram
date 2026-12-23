@@ -152,6 +152,9 @@ def strip_markers(text: str) -> str:
     return text
 
 
+#: A file a conversation keeps: ``files/<sha256>.<ext>``. The store is above this module, so its shape is said here.
+_KEPT_FILE = re.compile(r"[/\\]files[/\\][0-9a-f]{64}(?:\.[^/\\]+)?$")
+
 _IMAGE_EXTS = frozenset({
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "avif",
 })
@@ -164,7 +167,7 @@ def _is_uploaded_image_marker(match: re.Match, path: str, preview_path: str | No
         ext = ext_of(match.group(1))
     if ext not in _IMAGE_EXTS:
         return False
-    return preview_path is not None or "attachments" in Path(path).parts
+    return preview_path is not None or _KEPT_FILE.search(path) is not None
 
 
 def format_for_outside(text: str, *, strip_images: bool = False) -> str:

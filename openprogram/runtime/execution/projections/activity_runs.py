@@ -1,6 +1,6 @@
 """A branch's runs and what one run did, for Activity's second level.
 
-Pure derivation over the session's in-memory index, and over executions,
+Pure derivation over the nodes of the conversation, and over executions,
 attempts and sub-agent jobs the caller gives look-ups for. A run is one model
 reply on the branch, or an execution that has no reply on it. Listing costs
 the page, however long the branch is (``branch_lines``); events are read when

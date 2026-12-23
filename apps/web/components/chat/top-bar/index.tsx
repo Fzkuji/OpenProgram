@@ -10,11 +10,8 @@
  *     binding → the composer's channel chip (ChannelMenu popover) and
  *     the "+" menu's Channel submenu (environment-row/chips/)
  *
- * `LegacyTopbarBridge` (rendered unconditionally by AppShell) seeds the
- * zustand store from the current runtime state on mount; from then on
- * the runtime-bridge updaters push into it directly via
- * `lib/tabs/top-bar-sync.ts`. Dropdowns still delegate to the submodules here
- * (project-menu / agent-selector / permission-menu / channel-menu).
+ * Dropdowns delegate to the submodules here (project-menu /
+ * agent-selector / permission-menu / channel-menu).
  * 分支入口只剩右栏 History 的 BranchesPanel（原 BranchBadge chip 已删，
  * 与列表重复）。
  */
@@ -24,7 +21,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { useSessionStore } from "@/lib/session-store";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { api } from "@/lib/net/api";
 import { useTranslation } from "@/lib/i18n";
 
@@ -44,7 +40,6 @@ import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { useBoundChat } from "./bound-chat";
 import { useHarness } from "./menus/harness-menu";
 import { gatewayModel, harnessProvider, listedModel } from "@/lib/models/harnesses";
-import { pushAgentSettings, pushBranchInfo, pushStatusBadge } from "@/lib/tabs/top-bar-sync";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -53,22 +48,6 @@ export { WorkingDirChips } from "./chips/working-dir-chips";
 export { PermissionBadge } from "./menus/permission-menu";
 export { AgentConfigBadge } from "./menus/agent-config-menu";
 export { HarnessBadge } from "./menus/harness-menu";
-
-/**
- * Headless bridge — seeds the store from the current runtime state on
- * mount so the chips render something before the first WS event. From
- * then on the runtime-bridge updaters push on their own
- * (`updateAgentBadges` / `refreshBranchBadge` / `updateStatus` /
- * `updateSendBtn` / `setStatusDotHealth`).
- */
-export function LegacyTopbarBridge() {
-  useEffect(() => {
-    pushAgentSettings();
-    pushBranchInfo();
-    pushStatusBadge();
-  }, []);
-  return null;
-}
 
 /* ---- Chips --------------------------------------------------------- */
 
@@ -213,7 +192,6 @@ export function AgentBadge({
     if (locked) return;
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
     }
     setOpen(next);
   }

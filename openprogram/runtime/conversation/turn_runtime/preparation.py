@@ -242,7 +242,7 @@ def prepare_turn(
     policy_history = list(history)
     if req.spawn_caller:
         caller_session = req.spawned_from_session or req.session_id
-        caller_rows = [row for row in db.get_messages(caller_session) if row.get("id") == req.spawn_caller]
+        caller_rows = db.get_messages_by_id(caller_session, [req.spawn_caller])
         policy_history.extend(caller_rows or [{"memory_policy": {}}])
     bind_history(req, policy_history)
 

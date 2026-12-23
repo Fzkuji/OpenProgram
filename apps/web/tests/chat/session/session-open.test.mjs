@@ -17,7 +17,7 @@ class Transport extends window.EventTarget {
 }
 globalThis.WebSocket = Transport;
 const { createElement: h, Profiler } = await import("react");
-const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../../lib/net/ws/socket.ts");
 const { requestSessionLoad, acceptSessionLoad, disposeSessionLoads } = await import("../../../lib/runtime-bridge/session/session-load.ts");
 const { loadSessionData } = await import("../../../lib/runtime-bridge/session/conversations.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
@@ -229,24 +229,25 @@ test("refreshing the History registry also refreshes mounted file readers once p
     await view.act(async () => {
       forgetProjectLists();
       const history = readHistoryProjects();
+      await Promise.resolve(); // the registry takes the projects the mounted readers ask for
       projectReply(socket, "/registry");
       assert.equal((await history)[0].path, "/registry");
     });
-    assert.deepEqual(keys(), ["inactive", "active", "", "active"]);
-    assert.equal(view.container.textContent, "unknownunknown");
+    assert.deepEqual(keys(), ["inactive", "active", "active"]);
+    assert.equal(view.container.textContent, "/registry/registry");
     const stale = socket.sent.at(-1);
     await view.act(async () => {
       window.dispatchEvent(new Event("project-changed"));
       forgetProjectLists();
     });
-    assert.deepEqual(keys(), ["inactive", "active", "", "active", "active"]);
+    assert.deepEqual(keys(), ["inactive", "active", "active", "active"]);
     await view.act(async () => projectReply(socket, "/relocated"));
     await view.act(async () => socket.answer("projects_list", { ...stale, projects: [] }));
     assert.equal(view.container.textContent, "/relocated/relocated");
   } finally { await view.unmount(); }
   forgetProjectLists();
   await Promise.resolve();
-  assert.equal(keys().length, 5);
+  assert.equal(keys().length, 4);
 });
 
 test("a disconnected file reader waits for the new connection and shares its first project read", async t => {

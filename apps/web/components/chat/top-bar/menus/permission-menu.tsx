@@ -23,7 +23,6 @@ import { useEffect, useRef, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 
 import { type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { SolarIcon } from "@/components/solar-icons";
@@ -71,7 +70,6 @@ export function PermissionBadge() {
   function onOpenChange(next: boolean) {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
       refresh();
     }
     setOpen(next);

@@ -99,6 +99,15 @@ if (typeof window !== "undefined") {
   window.addEventListener("op:browser-connection", onBrowserConnection);
 }
 
+/** The projects as a conversation's list has them, or is about to; it names
+ *  that conversation's own project besides, which the plain list does not. */
+async function plainList<T extends { session_id?: string | null }>(): Promise<T | null> {
+  const [of, entry] = [...answers].find(([key, one]) => key && (one.fresh || one.pending)) ?? [];
+  const list = entry && await listSessionProjects<T & { projects?: unknown }>(of).catch(() => null);
+  if (!list || !Array.isArray(list.projects)) return null;
+  return { ...list, session_id: null, current_project_id: null };
+}
+
 export function listSessionProjects<T extends { session_id?: string | null }>(
   sessionId: string | null | undefined,
 ): Promise<T | null> {
@@ -110,14 +119,18 @@ export function listSessionProjects<T extends { session_id?: string | null }>(
   // Same-session reads across a change have identical session_id. Only
   // the direct response to this request may replace the snapshot.
   const controller = new AbortController();
-  const promise = wsRequest<T>(
+  const ask = () => wsRequest<T>(
     "list_projects",
     { session_id: key },
     "projects_list",
     (data) => (data.session_id || "") === key,
     undefined,
     { requestId: true, signal: controller.signal },
-  ).then((reply) => {
+  );
+  // A page opening asks for both lists in one moment: the plain one then
+  // takes the projects of the conversation's.
+  const answer = key ? ask() : Promise.resolve().then(() => plainList<T>()).then((found) => found ?? ask());
+  const promise = answer.then((reply) => {
     if (entry.pending?.controller !== controller) return null;
     delete entry.pending;
     if (!reply) {

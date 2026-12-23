@@ -157,9 +157,9 @@ operations = {'summarize': summarize}
             assert current['status'] == expected, current
             if expected == 'completed':
                 assert current['result'] == 'fixture summary'
-                from openprogram.state.store.session.files.session_log import SessionLog
-                session = tmp_path / '.openprogram' / 'programs' / '.runtime' / 'runs' / 'default' / 'chats' / run_id
-                assert SessionLog(session).list_history(), 'model calls must retain their framework trace'
+                from openprogram.state.store.session.session_store import SessionStore
+                runs = SessionStore(tmp_path / '.openprogram' / 'programs' / '.runtime' / 'runs', read_only=True)
+                assert runs.get_messages(run_id), 'model calls must retain their framework trace'
             else:
                 assert 'fixture model failure' in current['error']
 

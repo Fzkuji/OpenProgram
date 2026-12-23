@@ -30,9 +30,10 @@ A bound project's git repo is created on first use. Every
 project's chats, memory and settings live in ``<state>/projects/<id>/``
 (see :mod:`.layout`).
 
-Registry: ``<state>/projects/projects.json`` maps ``project_id`` →
-metadata (name, path, sessions, status). The registry is the index;
-the git repos are the truth.
+Registry: ``<state>/projects/<id>/project.json`` holds the metadata of one
+project (name, path, status; see :mod:`.registry`). Which project a
+conversation belongs to is a field of the conversation; the catalog answers
+which conversations a project has (:func:`conversation_ids`).
 
 Cross-platform: all git calls go through ``git -C <path> ...`` via
 subprocess (no cwd dependence).
@@ -55,10 +56,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
-from openprogram.host._platform.filesystem import replace_file, sync_directory
+from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
 from openprogram.state.facts import host as host_facts
 from openprogram.state.store.project import layout as project_layout
+from openprogram.state.store.project import registry
+from openprogram.state.store.project.registry import ProjectStoreError
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
@@ -75,25 +78,15 @@ MAX_LOGO_BYTES = 8 * 1024 * 1024
 _log = logging.getLogger(__name__)
 
 
-class ProjectStoreError(RuntimeError):
-    """Raised on unrecoverable git / registry failure."""
-
-
 # paths
 
 
 def projects_dir() -> Path:
-    """``<state>/projects/`` — holds the registry + the default repo."""
+    """``<state>/projects/``, with one folder for each project."""
     from openprogram.state.paths import get_state_dir
     d = Path(get_state_dir()) / "projects"
     d.mkdir(parents=True, exist_ok=True)
     return d
-
-
-def _registry_path() -> Path:
-    # A lookup must not create the folder: only a write does.
-    from openprogram.state.paths import get_state_dir
-    return Path(get_state_dir()) / "projects" / "projects.json"
 
 
 # Project record
@@ -105,14 +98,12 @@ class Project:
 
     ``path`` is the absolute path to the git repo backing this project:
     the default project's home-dir repo, or the user's real working
-    directory. ``session_ids`` is a reverse index (which conversations
-    happened in this project).
+    directory.
     """
     id: str
     name: str
     path: str
     is_default: bool = False
-    session_ids: list[str] = field(default_factory=list)
     status: str = "active"          # active | paused | done
     created_at: float = field(default_factory=time.time)
     icon: str = ""
@@ -127,7 +118,6 @@ class Project:
     volume_id: str = ""
     location_revision: int = 0
     location_state: str = "available"
-    migration_error: str = ""
     machine_id: str = LOCAL_MACHINE_ID
 
     def to_dict(self) -> dict:
@@ -140,7 +130,6 @@ class Project:
             name=d.get("name", d["id"]),
             path=d.get("path", ""),
             is_default=bool(d.get("is_default", False)),
-            session_ids=list(d.get("session_ids", []) or []),
             status=d.get("status", "active"),
             hidden=bool(d.get("hidden", False)),
             created_at=float(d.get("created_at", time.time())),
@@ -155,7 +144,6 @@ class Project:
             volume_id=d.get("volume_id", ""),
             location_revision=int(d.get("location_revision") or 0),
             location_state=d.get("location_state", "available") or "available",
-            migration_error=d.get("migration_error", "") or "",
             machine_id=str(d.get("machine_id") or "").strip() or LOCAL_MACHINE_ID,
         )
 
@@ -176,10 +164,6 @@ def folder_is_here(project) -> bool:
         return True
     machine = host_facts.machine(machine_id)
     return machine is not None and not machine.remote_files
-
-
-def _row_folder_is_here(row: dict) -> bool:
-    return folder_is_here(Project.from_dict({"id": row.get("id") or "", **row}))
 
 
 # ProjectGit: the git wrapper for a project's working directory
@@ -462,180 +446,7 @@ class ProjectGit:
         return cp.stdout
 
 
-# Registry (projects.json)
-
-_reg_lock = threading.RLock()
-_reg_state = threading.local()
 _worktree_lock = threading.Lock()
-
-
-@contextmanager
-def _registry_transaction():
-    """Hold the registry for one read-modify-write.
-
-    The worker, the CLI and agent subprocesses all write ``projects.json``,
-    so a thread lock alone lets one process overwrite another's change. The
-    outermost entry in a thread also takes the cross-process file lock;
-    nested entries (``resolve_project`` calling ``_upsert``) reuse it.
-    """
-    with _reg_lock:
-        depth = getattr(_reg_state, "depth", 0)
-        if depth:
-            _reg_state.depth = depth + 1
-            try:
-                yield
-            finally:
-                _reg_state.depth = depth
-            return
-        from openprogram.state.store.session.files.session_lock import registry_file_lock
-        with registry_file_lock(projects_dir(), "projects-registry"):
-            _reg_state.depth = 1
-            try:
-                yield
-            finally:
-                _reg_state.depth = 0
-
-
-def _load_registry_file(p: Path) -> Optional[dict]:
-    """Parse the registry file; ``None`` when it is not a JSON object."""
-    try:
-        text = p.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    except OSError as exc:
-        raise ProjectStoreError(f"cannot read project registry {p}: {exc}") from exc
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        data = None
-    return data if isinstance(data, dict) else None
-
-
-def _read_registry() -> dict[str, dict]:
-    """Read the registry; never report an unreadable one as empty.
-
-    An empty result is written back by the next change, which would erase
-    every project and session binding. A read error therefore raises, and
-    a file that is not a JSON object is moved aside for recovery first.
-    """
-    p = _registry_path()
-    data = _load_registry_file(p)
-    if data is not None:
-        return data
-    with _registry_transaction():
-        # Read again under the lock: the file seen above may already have
-        # been replaced by a writer, and a good registry is never set aside.
-        data = _load_registry_file(p)
-        if data is not None:
-            return data
-        kept = p.with_name(f"{p.name}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}")
-        try:
-            replace_file(p, kept)
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            raise ProjectStoreError(f"cannot set aside unreadable project registry {p}: {exc}") from exc
-        else:
-            _log.error("project registry %s was not a JSON object; kept it as %s", p, kept)
-    return {}
-
-
-# One parsed registry per published file, for lookups that change nothing.
-_snapshot_lock = threading.Lock()
-_snapshot: Optional[tuple[Path, tuple, int, dict, dict[str, str]]] = None
-# A file changed again within this long of being read can keep the same
-# size and timestamp on a file system with coarse timestamps, so a file
-# that young is read again instead of trusted.
-_SNAPSHOT_SETTLE_NS = 1_000_000_000
-
-
-def _file_identity(stat: os.stat_result) -> tuple:
-    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-
-
-def published_identity() -> Optional[tuple]:
-    """What tells the registry as it is now from every other one published at
-    its path, or None while the file is too young to be told apart."""
-    p = _registry_path()
-    try:
-        identity = _file_identity(os.stat(p))
-    except FileNotFoundError:
-        return (str(p), None)
-    except OSError:
-        return None
-    if identity[3] + _SNAPSHOT_SETTLE_NS >= time.time_ns():
-        return None
-    return (str(p), identity)
-
-
-def _build_session_index(data: dict[str, dict]) -> dict[str, str]:
-    index: dict[str, str] = {}
-    for pid, d in data.items():
-        if not isinstance(d, dict):
-            continue
-        for sid in (d.get("session_ids") or []):
-            if sid not in index:
-                index[sid] = pid
-    return index
-
-
-def _registry_snapshot_with_index() -> tuple[dict[str, dict], dict[str, str]]:
-    """The registry and ``session_id -> project_id`` map as last published."""
-    global _snapshot
-    p = _registry_path()
-    try:
-        identity = _file_identity(os.stat(p))
-    except FileNotFoundError:
-        return {}, {}
-    except OSError as exc:
-        raise ProjectStoreError(f"cannot read project registry {p}: {exc}") from exc
-    held = _snapshot
-    if (held is not None and held[0] == p and held[1] == identity
-            and identity[3] + _SNAPSHOT_SETTLE_NS < held[2]):
-        return held[3], held[4]
-    # The identity is taken before the read. If a writer publishes in
-    # between, the newer content is kept under the older identity, which the
-    # next lookup no longer finds on disk and so reads again.
-    read_at = time.time_ns()
-    data = _load_registry_file(p)
-    if data is None:
-        data = _read_registry()
-        return data, _build_session_index(data)
-    index = _build_session_index(data)
-    with _snapshot_lock:
-        _snapshot = (p, identity, read_at, data, index)
-    return data, index
-
-
-def _registry_snapshot() -> dict[str, dict]:
-    """The registry as last published, for a lookup that changes nothing.
-
-    Every writer publishes the whole file by rename, so the path always
-    names one complete registry and a reader needs neither the thread lock
-    nor the cross-process file lock: it sees the state before a concurrent
-    change or the state after it. The parsed file is kept until a different
-    file is published. The result is shared; callers must not modify it.
-    """
-    return _registry_snapshot_with_index()[0]
-
-
-def _write_registry(reg: dict[str, dict]) -> None:
-    """Publish the whole registry by rename so a reader never sees half of it."""
-    global _snapshot
-    p = _registry_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            output.write(json.dumps(reg, indent=2, ensure_ascii=False, default=str))
-            output.flush()
-            os.fsync(output.fileno())
-        replace_file(temporary, p)
-        sync_directory(p.parent)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-        with _snapshot_lock:
-            _snapshot = None
 
 
 def _new_project_id() -> str:
@@ -671,11 +482,11 @@ def ensure_footprint_ignored(project_path: str | Path) -> None:
 
 
 def list_projects() -> list[Project]:
-    return [Project.from_dict(d) for d in _registry_snapshot().values()]
+    return [Project.from_dict(d) for d in registry.rows().values()]
 
 
 def get_project(project_id: str) -> Optional[Project]:
-    d = _registry_snapshot().get(project_id)
+    d = registry.row(project_id)
     return Project.from_dict(d) if d else None
 
 
@@ -685,14 +496,13 @@ def _upsert(project: Project, *, capture_identity: bool = False, replace_identit
     Metadata edits and ordinary registry maintenance must not restamp
     folder identity onto a replacement folder at the same path.
     """
-    with _registry_transaction():
-        reg = _read_registry()
+    with registry.changing():
         if capture_identity and not project.is_default and project.path and folder_is_here(project):
             from .identity import capture_directory_identity, read_marker
             marker = read_marker(project.path)
             if marker and not replace_identity and any(
                     row.get("id") != project.id and row.get("directory_identity") == marker
-                    for row in reg.values()):
+                    for row in registry.rows().values()):
                 raise ProjectStoreError("destination identity belongs to another project")
             try:
                 captured = capture_directory_identity(project.path, replace=replace_identity)
@@ -702,16 +512,14 @@ def _upsert(project: Project, *, capture_identity: bool = False, replace_identit
             project.directory_identity = captured["directory_identity"]
             project.native_bookmark = captured["native_bookmark"]
             project.volume_id = captured["volume_id"]
-        reg[project.id] = project.to_dict()
-        _write_registry(reg)
+        registry.save(project.to_dict())
     return project
 
 
 def upgrade_project_identity(project_id: str, *, expected_path: str | None = None) -> Optional[Project]:
     """Upgrade an existing local project's directory identity in place inside the registry transaction."""
-    with _registry_transaction():
-        reg = _read_registry()
-        row = reg.get(project_id)
+    with registry.changing():
+        row = registry.row(project_id)
         if row is None:
             return None
         project = Project.from_dict(row)
@@ -723,7 +531,7 @@ def upgrade_project_identity(project_id: str, *, expected_path: str | None = Non
         marker = read_marker(project.path)
         if marker and any(
                 other.get("id") != project.id and other.get("directory_identity") == marker
-                for other in reg.values() if isinstance(other, dict)):
+                for other in registry.rows().values()):
             raise ProjectStoreError("destination identity belongs to another project")
         try:
             captured = capture_directory_identity(project.path, replace=False)
@@ -733,22 +541,17 @@ def upgrade_project_identity(project_id: str, *, expected_path: str | None = Non
         project.directory_identity = captured["directory_identity"]
         project.native_bookmark = captured["native_bookmark"]
         project.volume_id = captured["volume_id"]
-        reg[project.id] = project.to_dict()
-        _write_registry(reg)
+        registry.save(project.to_dict())
         return project
 
 
-def set_location_state(project_id: str, state: str, error: str = "") -> Optional[Project]:
-    with _registry_transaction():
-        reg = _read_registry()
-        row = reg.get(project_id)
+def set_location_state(project_id: str, state: str) -> Optional[Project]:
+    with registry.changing():
+        row = registry.row(project_id)
         if row is None:
             return None
-        row["location_state"] = state
-        if error or state != "error":
-            row["migration_error"] = error
-        reg[project_id] = row
-        _write_registry(reg)
+        row = {**row, "location_state": state}
+        registry.save(row)
         return Project.from_dict(row)
 
 
@@ -770,11 +573,11 @@ def update_project(project_id: str, patch: dict) -> Project:
         if not isinstance(folders, list) or len(folders) > 32:
             raise ValueError("source_folders must be a list of at most 32 directories")
         values["source_folders"] = _normalized_folders(get_project(project_id), folders)
-    with _registry_transaction():
-        registry = _read_registry()
-        if project_id not in registry:
+    with registry.changing():
+        row = registry.row(project_id)
+        if row is None:
             raise ValueError("unknown project")
-        project = Project.from_dict(registry[project_id])
+        project = Project.from_dict(row)
         for key, value in values.items():
             setattr(project, key, value)
         if "name" in values:
@@ -788,13 +591,12 @@ def update_project(project_id: str, patch: dict) -> Project:
             p for p in project.source_folders
             if p != project.path and p != canonical_project_path
         ]
-        registry[project_id] = project.to_dict()
-        _write_registry(registry)
+        registry.save(project.to_dict())
         return project
 
 
 def set_project_logo(project_id: str, data: bytes, mime: str) -> Project:
-    """Persist an image file as ``project_id``'s logo and update its registry entry."""
+    """Persist an image file as ``project_id``'s logo and name it in ``project.json``."""
     if not isinstance(project_id, str) or not project_id:
         raise ValueError("project_id is required")
     filename = project_layout.LOGO_FILENAMES.get(mime)
@@ -808,9 +610,9 @@ def set_project_logo(project_id: str, data: bytes, mime: str) -> Project:
 
     version = hashlib.sha256(raw).hexdigest()[:12]
     folder = projects_dir() / project_id
-    with _registry_transaction():
-        registry = _read_registry()
-        if project_id not in registry:
+    with registry.changing():
+        row = registry.row(project_id)
+        if row is None:
             raise ValueError("unknown project")
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / filename
@@ -826,11 +628,10 @@ def set_project_logo(project_id: str, data: bytes, mime: str) -> Project:
         for old_name in project_layout.LOGO_MIME_BY_NAME:
             if old_name != filename:
                 (folder / old_name).unlink(missing_ok=True)
-        project = Project.from_dict(registry[project_id])
+        project = Project.from_dict(row)
         project.logo_file = filename
         project.logo_version = version
-        registry[project_id] = project.to_dict()
-        _write_registry(registry)
+        registry.save(project.to_dict())
         return project
 
 
@@ -839,17 +640,16 @@ def clear_project_logo(project_id: str) -> Project:
     if not isinstance(project_id, str) or not project_id:
         raise ValueError("project_id is required")
     folder = projects_dir() / project_id
-    with _registry_transaction():
-        registry = _read_registry()
-        if project_id not in registry:
+    with registry.changing():
+        row = registry.row(project_id)
+        if row is None:
             raise ValueError("unknown project")
         for old_name in project_layout.LOGO_MIME_BY_NAME:
             (folder / old_name).unlink(missing_ok=True)
-        project = Project.from_dict(registry[project_id])
+        project = Project.from_dict(row)
         project.logo_file = ""
         project.logo_version = ""
-        registry[project_id] = project.to_dict()
-        _write_registry(registry)
+        registry.save(project.to_dict())
         return project
 
 
@@ -995,15 +795,13 @@ def get_default_project() -> Project:
     existing = get_project(DEFAULT_PROJECT_ID)
     if existing is not None and existing.path:
         return existing
-    with _registry_transaction():
-        reg = _read_registry()
-        row = reg.get(DEFAULT_PROJECT_ID)
-        if isinstance(row, dict):
+    with registry.changing():
+        row = registry.row(DEFAULT_PROJECT_ID)
+        if row is not None:
             current = Project.from_dict(row)
             if not current.path:
                 current.path = str(home)
-                reg[DEFAULT_PROJECT_ID] = current.to_dict()
-                _write_registry(reg)
+                registry.save(current.to_dict())
             return current
         proj = Project(
             id=DEFAULT_PROJECT_ID,
@@ -1011,8 +809,7 @@ def get_default_project() -> Project:
             path=str(home),     # display/scope only — is_default guards git
             is_default=True,
         )
-        reg[DEFAULT_PROJECT_ID] = proj.to_dict()
-        _write_registry(reg)
+        registry.save(proj.to_dict())
         return proj
 
 
@@ -1053,9 +850,8 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
         reattach_enclosing_project(resolved_p)
     except Exception:  # noqa: BLE001 - reattaching is a courtesy, opening must not fail
         _log.debug("enclosing project lookup failed for %s", p, exc_info=True)
-    # The path/token decision and publication are one registry transaction.
-    # Session relocation runs after releasing it so readers remain available.
-    with _registry_transaction():
+    # Inside the lock, so that two processes do not make two projects of one folder.
+    with registry.changing():
         existing = next((project for project in _here_projects()
                          if Path(project.path).expanduser().resolve() == resolved_p), None)
         if existing is not None:
@@ -1140,7 +936,7 @@ def _resolve_remote_project(machine, path: str, name: str | None) -> Project:
         raise ProjectStoreError(str(exc)) from None
     if folder is None:
         raise ProjectStoreError(f"not a folder on {machine.name}: {path}")
-    with _registry_transaction():
+    with registry.changing():
         existing = next((project for project in list_projects()
                          if not project.is_default and project.machine_id == machine.id
                          and project.path == folder), None)
@@ -1156,15 +952,13 @@ def _resolve_remote_project(machine, path: str, name: str | None) -> Project:
 
 def _reopened(project_id: str, name: str | None) -> Project:
     """Show a removed project again, under ``name`` when one is given."""
-    with _registry_transaction():
-        reg = _read_registry()
-        if project_id not in reg:
+    with registry.changing():
+        row = registry.row(project_id)
+        if row is None:
             raise ValueError("unknown project")
-        reg[project_id]["hidden"] = False
-        if name and name.strip():
-            reg[project_id]["name"] = name.strip()[:200]
-        _write_registry(reg)
-        return Project.from_dict(reg[project_id])
+        row = {**row, "hidden": False, **({"name": name.strip()[:200]} if name and name.strip() else {})}
+        registry.save(row)
+        return Project.from_dict(row)
 
 
 def _fold_into(stale: Project, owner: Project) -> Project:
@@ -1179,14 +973,12 @@ def _fold_into(stale: Project, owner: Project) -> Project:
         raise ProjectStoreError("destination belongs to another project")
     if stale.path and Path(stale.path).expanduser().is_dir():
         raise ProjectStoreError(f"this folder is already the project “{owner.name}”")
-    if stale.session_ids:
+    if conversation_ids(stale.id):
         raise ProjectStoreError(
             f"this folder is already the project “{owner.name}”; "
             "the missing project keeps its conversations until its own folder is found")
-    with _registry_transaction():
-        reg = _read_registry()
-        reg.pop(stale.id, None)
-        _write_registry(reg)
+    with registry.changing():
+        registry.remove(stale.id)
     return owner
 
 
@@ -1200,7 +992,7 @@ def relocate_project(
     replace_identity: bool = False,
     follow_siblings: bool = True,
 ) -> Project:
-    """Point an existing project at a new directory, keeping its id."""
+    """Point an existing project at a new directory, keeping its id. Its conversations name the project, not the folder."""
     from .identity import captured_identity_matches
 
     p = Path(new_path).expanduser()
@@ -1209,7 +1001,7 @@ def relocate_project(
         raise ProjectStoreError("a project on another machine keeps its folder; open the new folder as a project")
     if not p.is_dir():
         raise ProjectStoreError(f"not a directory: {new_path}")
-    with _registry_transaction():
+    with registry.changing():
         proj = get_project(project_id)
         if proj is None:
             raise ProjectStoreError(f"unknown project: {project_id}")
@@ -1248,23 +1040,12 @@ def relocate_project(
         proj.source_folders = remapped
         proj.path = str(resolved_p)
         proj.location_revision = int(proj.location_revision or 0) + 1
-        proj.location_state = "migrating"
-        proj.migration_error = ""
+        proj.location_state = "available"
         capture = replace_identity or matches or not require_identity
         moved = _upsert(proj, capture_identity=capture)
-    try:
-        from openprogram.state.store.session.session_store import default_store
-        default_store().relocate_project_sessions(
-            moved.session_ids, p, project_id=moved.id, old_path=old_path)
-    except Exception as e:  # noqa: BLE001
-        _log.warning("session locations NOT rewritten for %s: %s",
-                     project_id, e)
-        set_location_state(project_id, "pending", error=str(e))
-        raise ProjectStoreError(f"project location repair pending: {e}") from e
-    current = set_location_state(project_id, "available")
     if follow_siblings and old_path:
         follow_sibling_moves(old_path, str(p.resolve()), moved_id=project_id)
-    return current or moved
+    return moved
 
 
 def _missing(project: Project) -> bool:
@@ -1347,110 +1128,63 @@ def reattach_enclosing_project(path: str | Path) -> str | None:
     return None
 
 
-def bind_session(session_id: str, project_id: str) -> None:
-    """Record that ``session_id`` happened in ``project_id`` (reverse
-    index on the project record). Atomically removes ``session_id`` from
-    any other project so every session belongs to at most one project.
-    Idempotent.
-    """
+def _conversations() -> Path:
+    from openprogram.state.store.current import current_store
+    return Path(current_store().conversations_path)
+
+
+def _named_by(session_id: str) -> Optional[str]:
+    """The project a conversation names, read from its record alone."""
+    from openprogram.state.store.record.database import StoreError
+    from openprogram.state.store.record.reading import item
+    from openprogram.state.store.record.record import folder_name, visit
     if not session_id:
-        return
-    with _registry_transaction():
-        reg = _read_registry()
-        if project_id not in reg:
-            return
-        changed = False
-        for pid, d in reg.items():
-            if not isinstance(d, dict):
-                continue
-            sids = list(d.get("session_ids", []) or [])
-            if pid == project_id:
-                if session_id not in sids:
-                    sids.append(session_id)
-                    d["session_ids"] = sids
-                    changed = True
-            elif session_id in sids:
-                sids.remove(session_id)
-                d["session_ids"] = sids
-                changed = True
-        if changed:
-            _write_registry(reg)
-
-
-def unbind_session(session_id: str, project_id: Optional[str] = None) -> None:
-    """从项目的反向索引里移除一个 session（删会话时调用，配对 bind_session）。
-    project_id=None → 从所有项目移除（不必知道它归哪个项目）。"""
-    with _registry_transaction():
-        reg = _read_registry()
-        changed = False
-        for pid, d in reg.items():
-            if project_id is not None and pid != project_id:
-                continue
-            sids = list(d.get("session_ids", []) or [])
-            if session_id in sids:
-                sids.remove(session_id)
-                d["session_ids"] = sids
-                changed = True
-        if changed:
-            _write_registry(reg)
-
-
-def prune_sessions(alive_ids: set[str]) -> int:
-    """把所有项目 session_ids 里不在 alive_ids 的孤立记录清掉，返回清理条数。
-    修 882-bug：session_ids 曾只增不减，累积了大量已删会话的死引用。
-
-    Runs behind a reply. It looks at the published registry first, without
-    the registry lock, and checks a folder only for a project that holds a
-    dead reference; the lock is taken only when there is something to
-    remove, so a pass that finds nothing never makes a turn wait.
-    """
-    stale: set[str] = set()
-    for project_id, d in _registry_snapshot().items():
-        if all(s in alive_ids for s in d.get("session_ids") or ()):
-            continue
-        # Missing project storage is unavailable, not evidence of deleted sessions.
-        if (not d.get("is_default") and d.get("path") and _row_folder_is_here(d)
-                and not Path(d["path"]).expanduser().is_dir()):
-            continue
-        stale.add(project_id)
-    if not stale:
-        return 0
-    removed = 0
-    with _registry_transaction():
-        reg = _read_registry()
-        changed = False
-        for project_id in stale:
-            d = reg.get(project_id)
-            if d is None:
-                continue
-            sids = list(d.get("session_ids", []) or [])
-            kept = [s for s in sids if s in alive_ids]
-            if len(kept) != len(sids):
-                removed += len(sids) - len(kept)
-                d["session_ids"] = kept
-                changed = True
-        if changed:
-            _write_registry(reg)
-    return removed
+        return None
+    try:
+        found = visit(_conversations() / folder_name(session_id), lambda db: item(db, "field", "project"))
+    except (OSError, StoreError, ValueError):
+        return None
+    return found if isinstance(found, str) and found else None
 
 
 def project_for_session(session_id: str) -> Optional[Project]:
-    """Reverse lookup: which project owns this session, if any."""
-    data, index = _registry_snapshot_with_index()
-    pid = index.get(session_id)
-    if pid is None:
+    """The project this conversation belongs to, or None: it names none, or one that is not there any more."""
+    project_id = _named_by(session_id)
+    return get_project(project_id) if project_id else None
+
+
+def _catalog():
+    """The list of the conversations, or None before the first one."""
+    from openprogram.state.store.catalog import open_catalog
+    root = _conversations()
+    if not root.is_dir():
         return None
-    d = data.get(pid)
-    return Project.from_dict(d) if isinstance(d, dict) else None
+    catalog = open_catalog(root)
+    if catalog.compared is None:
+        catalog.compare()       # the file was just made
+    return catalog
 
 
-def project_name_for_session(session_id: str) -> Optional[str]:
-    """The name of the project that owns this session, without building the
-    project (whose record lists every session it has); None for a session in
-    no project or in the default one."""
-    data, index = _registry_snapshot_with_index()
-    owner = data.get(index.get(session_id) or "")
-    return None if owner is None or owner.get("is_default") else owner.get("name")
+def conversations_by_project() -> dict[str, list[str]]:
+    """The ids of the conversations of every project, newest activity first, the archived ones too.
+
+    One that names no project, or one that is gone, is a conversation of the
+    home project.
+    """
+    owned: dict[str, list[str]] = {project_id: [] for project_id in registry.rows()}
+    catalog = _catalog()
+    for id, project_id in (catalog.owners() if catalog is not None else {}).items():
+        owned.setdefault(project_id if project_id in owned else DEFAULT_PROJECT_ID, []).append(id)
+    return owned
+
+
+def conversation_ids(project_id: str) -> list[str]:
+    """The ids of the conversations of one project (:func:`conversations_by_project`)."""
+    if project_id == DEFAULT_PROJECT_ID:
+        return conversations_by_project().get(project_id, [])
+    catalog = _catalog()
+    return [] if catalog is None else [
+        found.id for found in catalog.conversations(project=project_id, archived=None, limit=None)]
 
 
 __all__ = [
@@ -1465,15 +1199,13 @@ __all__ = [
     "get_project",
     "get_default_project",
     "resolve_project",
-    "bind_session",
+    "conversation_ids",
+    "conversations_by_project",
     "relocate_project",
     "follow_sibling_moves",
     "reattach_enclosing_project",
     "set_location_state",
-    "unbind_session",
-    "prune_sessions",
     "project_for_session",
-    "project_name_for_session",
     "load_project_settings",
     "save_project_settings",
     "ensure_footprint_ignored",
@@ -1482,15 +1214,15 @@ __all__ = [
 
 def set_project_hidden(project_id: str, hidden: bool) -> Project:
     """Remove/restore a navigation entry; keep paths and session ownership."""
-    with _registry_transaction():
-        reg = _read_registry()
-        if not isinstance(project_id, str) or project_id not in reg:
+    with registry.changing():
+        row = registry.row(project_id)
+        if row is None:
             raise ValueError("unknown project")
-        if hidden and reg[project_id].get("is_default"):
+        if hidden and row.get("is_default"):
             raise ValueError("the default project cannot be removed")
-        reg[project_id]["hidden"] = hidden
-        _write_registry(reg)
-        return Project.from_dict(reg[project_id])
+        row = {**row, "hidden": hidden}
+        registry.save(row)
+        return Project.from_dict(row)
 
 
 def create_project_worktree(project_id: str, path: str, branch: str, *, progress=None,

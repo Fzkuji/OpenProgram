@@ -2,9 +2,10 @@
 import json
 
 from openprogram.interfaces.server.websocket_actions.session import glance
+from tests.support.conversations import HeldStore
 
 
-class Store:
+class Store(HeldStore):
     def __init__(self, rows, calls):
         self.rows, self.calls = {r["id"]: r for r in rows}, calls
 
@@ -18,7 +19,7 @@ class Store:
         return self.calls
 
     def get_nodes(self, _session):
-        return [type("Node", (), {"id": i, "is_user": lambda self, r=r: r["role"] == "user"})() for i, r in self.rows.items()]
+        return [{"id": id, "role": "user" if row["role"] == "user" else "llm"} for id, row in self.rows.items()]
 
 
 def call(name, status, at, **arguments):

@@ -24,21 +24,19 @@ def test_same_process_lock_probe_reports_the_holder(tmp_path, monkeypatch) -> No
     assert is_held_by(os.getpid()) is False
 
 
-def test_asking_who_holds_the_lock_does_not_touch_the_log_writer(tmp_path, monkeypatch) -> None:
-    """A probe of a free lock once took and gave back the main-log claim, so
-    a process that asked wrote its next lines to a file of its own."""
+def test_asking_who_holds_the_lock_makes_nobody_the_worker(tmp_path, monkeypatch) -> None:
     from openprogram.host.worker import lock as worker_lock
-    from openprogram.state.store.session.files import session_log
 
-    monkeypatch.setattr(worker_lock, "lock_path", lambda: tmp_path / "worker.lock")
-    for claimed in (True, False):
-        (session_log.claim_main_writer if claimed else session_log.release_main_writer)()
-        assert worker_lock.is_held_by(os.getpid()) is False
-        assert session_log.is_main_writer() is claimed
-        assert worker_lock.held_in_this_process(tmp_path / "worker.lock") is False
-    assert (tmp_path / "worker.lock").read_text() == "", "a probe writes no PID"
+    path = tmp_path / "worker.lock"
+    monkeypatch.setattr(worker_lock, "lock_path", lambda: path)
+    assert worker_lock.is_held_by(os.getpid()) is False
+    assert worker_lock.held_in_this_process(path) is False
+    assert path.read_text() == "", "a probe writes no PID"
 
     held = worker_lock.WorkerLock()
-    assert held.try_acquire() and session_log.is_main_writer()
+    assert held.try_acquire() and worker_lock.held_in_this_process(path)
+    monkeypatch.setattr(worker_lock.os, "getpid", lambda: -1)      # a child forked meanwhile
+    assert not worker_lock.held_in_this_process(path)
+    monkeypatch.undo()
     held.release()
-    assert not session_log.is_main_writer()
+    assert not worker_lock.held_in_this_process(path)

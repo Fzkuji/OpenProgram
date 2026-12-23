@@ -62,7 +62,7 @@ class _Counter:
         })]
         self.is_ready = True
 
-    async def call_tool(self, name, args):
+    async def call_tool(self, name, args, *, on_progress=None):
         return CallToolResult(content=[TextContent(type="text", text='{"count": 3}')],
                               structuredContent={"count": args.get("start")})
 
@@ -139,7 +139,7 @@ def test_the_view_stays_on_its_block_after_the_turn_and_on_reload(
     assert stored["mcp_app"]["html"] == VIEW
     assert stored["mcp_app"]["tool_result"]["structuredContent"] == {"count": 3}
     assert (stored["task"], stored["step"]) == ("T1", "2"), "grouped under the task step"
-    assert all("mcp_app" not in call for call in extra["tool_calls"])
+    assert all("mcp_app" not in call for call in extra.get("tool_calls", ()))
 
     # Read back: the drawn block has the view.
     [drawn_reply] = [row for row in _read_back(tmp_db, "c1") if row.get("role") == "assistant" and row.get("blocks")]
@@ -175,3 +175,35 @@ def test_a_tool_without_a_view_stores_no_view(
     reply = next(row for row in tmp_db.get_messages("c2") if row.get("role") == "assistant")
     extra = reply["extra"] if isinstance(reply["extra"], dict) else json.loads(reply["extra"])
     assert [b for b in extra["blocks"] if b.get("type") == "tool" and "mcp_app" in b] == []
+
+
+def test_an_always_loaded_server_s_instructions_reach_the_model_and_another_s_do_not(
+    tmp_db, captured, collector, fresh_registry, monkeypatch,
+) -> None:
+    from openprogram.extensions.mcp.adapter import register_remote_tool
+
+    names = []
+    for server, always_load in (("chosen", True), ("other", False)):
+        client = _Counter()
+        client.config = SimpleNamespace(name=server, always_load=always_load)
+        client.instructions = f"Count with {server} from one."
+        names.append(register_remote_tool(client, client.tools[0]))
+    monkeypatch.setattr(D, "_load_agent_profile", lambda agent_id: {
+        "id": agent_id, "system_prompt": "you are helpful", "tools": ["tool_search", *names]})
+    prompts = []
+
+    async def _fn(model, context, options):
+        prompts.append(context.system_prompt)
+        yield EventStart(partial=_build_partial(""))
+        yield EventDone(reason="stop", message=_build_final_text("done"))
+
+    with patch.object(D, "_run_loop_blocking", _patched_run_loop(_fn)):
+        for text in ("go", "again"):
+            result = D.process_user_turn(
+                _owner_turn(session_id="c3", user_text=text, agent_id="main", source="web", permission_mode="bypass"),
+                on_event=collector,
+            )
+            assert result.failed is False
+    assert "Count with chosen from one." in prompts[0]
+    assert "Count with other" not in prompts[0]
+    assert prompts[1] == prompts[0], "the cached prefix stays"

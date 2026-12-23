@@ -62,8 +62,8 @@
 <tr><th scope="row">停止后离开</th><td>命令等的是回合结束时设置的事件，而不是它的线程：在 Python 3.12 上，信号打断 <code translate="no">Thread.join</code> 会把仍在运行的线程标成已结束。等待结束时仍未停下的回合，它在等的命令先被停掉，因为每个命令都在比进程活得久的监管进程下运行；然后进程不走解释器的退出流程直接离开</td></tr>
 <tr><th scope="row">后续信号</th><td>只有第一个信号会被抛出，它的处理函数把之后的接住。停止期间记下的信号在文件写好后让进程离开，解释器等线程时来的立即离开。这两种离开都先停掉本轮的命令：这一轮已经结束，但负责停命令的线程可能还没走到那一步，立即离开会把它一起结束。从退出回调起一律忽略，所以退出码保持第一个信号的值（SIGTERM 为 143）</td></tr>
 <tr><th scope="row">证据</th><td><code translate="no">--transcript-file</code> 按存储的样子写出这一轮，每条记录一行 JSON：每次模型请求的时间和 token，推理、回复文字、带完整参数的工具调用，以及每个工具结果和时间；不脱敏。它在主机上转成 Harbor 的 <code translate="no">trajectory.json</code>（ATIF），每次请求一步，供 <code translate="no">harbor view</code> 查看</td></tr>
-<tr><th scope="row">被直接杀掉</th><td>进程被直接杀掉时两个文件都不会写出；它的转录从状态重建（见“重建”），状态副本里有带本轮日志记录的会话日志，和记着每次请求 token 的用量账本</td></tr>
-<tr><th scope="row">工具结果</th><td>每个结果取自会话日志里本轮的日志记录；日志记录里没有的才退回存储里 4,000 字符的预览，<code translate="no">complete</code> 为 false</td></tr>
+<tr><th scope="row">被直接杀掉</th><td>进程被直接杀掉时两个文件都不会写出；它的转录从状态重建（见“重建”），状态副本里有对话的记录，和记着每次请求 token 的用量账本</td></tr>
+<tr><th scope="row">工具结果</th><td>每个结果取自对话记录里的本轮；其中没有的才退回存储里 4,000 字符的预览，<code translate="no">complete</code> 为 false</td></tr>
 <tr><th scope="row">结果大小</th><td>输出就是模型读到的结果：最多为模型的工具输出权重（默认 10,000，CJK 字符算 1，其他字符算 0.25）或其窗口的 30%，全文存进文件，模型用 <code translate="no">read</code> 翻页读取；shell 工具对很长的输出只留结尾，并说明丢掉了多少字节</td></tr>
 <tr><th scope="row">网络</th><td>上报 Harbor 登记的服务商公共 API 主机，白名单任务据此放行</td></tr>
 </tbody>
@@ -118,7 +118,7 @@
 <h2 id="not-done">不做的事</h2>
 <ul>
 <li><strong>agent 内不设费用上限</strong>（<code translate="no">--max-budget-usd</code>）：一道题因为钱花完而失败，是这个上限造成的结果，不是 harness 的。Codex 没有，FrontierHarness 只限墙钟时间；Harbor 对 Claude Code 和 mini-SWE-agent 的上限默认也不设。花费在 agent 外面由启动器的账本和 SIGINT 控制。</li>
-<li><strong>不另写一份实时转录</strong>：日志记录和账本本来就逐条写入；转录从它们派生，只生成一次，在退出时或事后。</li>
+<li><strong>不另写一份实时转录</strong>：对话记录和账本本来就逐条写入；转录从它们派生，只生成一次，在退出时或事后。</li>
 </ul>
 <p class="note">oracle 冒烟、单任务和全量在本地 Docker 与 Runta 上的命令：<a href="https://github.com/Fzkuji/OpenProgram/blob/main/scripts/benchmarks/harbor_agent/README.md"><code translate="no">scripts/benchmarks/harbor_agent/README.md</code></a>.</p>
 

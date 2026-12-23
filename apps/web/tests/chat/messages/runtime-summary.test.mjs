@@ -146,7 +146,7 @@ const card = (async () => {
   const { createElement } = await import("react");
   const { RuntimeBlock } = await import("../../../components/chat/messages/runtime/runtime-block.tsx");
   const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-  const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+  const { setSocket } = await import("../../../lib/net/ws/socket.ts");
   const { settleFunctionRetry } = await import("../../../lib/runtime-bridge/actions/function-retry.ts");
   return { createElement, render, RuntimeBlock, useSessionStore, setSocket, settleFunctionRetry };
 })();

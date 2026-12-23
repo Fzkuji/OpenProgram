@@ -498,6 +498,24 @@ def extract_content_parts(
     return "\n".join(parts), attachments
 
 
+def _fit_images(attachments: list[dict[str, Any]], param: str) -> list[str]:
+    """Put each inline image of ``attachments`` in the size the model sees, and
+    say of a scaled one what its size was."""
+    from openprogram.models.providers.shared.image_scaling import Unreadable, fit_attachment
+
+    notes = []
+    for index, attachment in enumerate(attachments):
+        if attachment["type"] != "image":
+            continue
+        try:
+            attachments[index], note = fit_attachment(attachment)
+        except Unreadable as exc:
+            raise OpenAIError(400, f"image cannot be read: {exc}", param=param) from exc
+        if note:
+            notes.append(f"[{note}]")
+    return notes
+
+
 def content_text(content: Any, param: str) -> str:
     """The text of one message's ``content``: a string or a list of content parts."""
     text, _ = extract_content_parts(content, param)
@@ -535,6 +553,8 @@ def turn_input_parts(
         else:
             raise OpenAIError(400, "the last user message has no text",
                               param=f"messages[{len(messages) - 1}].content")
+    # Only the last message's images are sent; the client sends the earlier ones each time.
+    last = "\n".join([last, *_fit_images(last_atts, f"messages[{len(messages) - 1}].content")])
     earlier = [(r, t) for r, t, _a in rendered[:-1] if t.strip()]
     if continuing or not earlier:
         return last, last_atts

@@ -11,7 +11,7 @@
 </ol>
 
 <h2 id="frontend-state-consolidation">Frontend state consolidation</h2>
-<p>Two state paths exist beside the store: untyped <code translate="no">window.dispatchEvent</code> events, and <code translate="no">apps/web/lib/net/ws/use-ws.ts</code> rebroadcasting store frames as CustomEvents (<code translate="no">op:dag-nodes</code>, <code translate="no">op:execution-update</code>, <code translate="no">op:job-status</code> and others). Review them together, along with module-level <code translate="no">runtimeState</code>.</p>
+<p>Two state paths exist beside the store: untyped <code translate="no">window.dispatchEvent</code> events, and <code translate="no">apps/web/lib/net/ws/frames/</code> rebroadcasting frames as CustomEvents (<code translate="no">op:dag-nodes</code>, <code translate="no">op:execution-update</code>, <code translate="no">op:job-status</code> and others). Review them together.</p>
 
 <h2 id="repository-structure">Repository structure</h2>
 <p>Intended layering: core (<code translate="no">openprogram/</code>) at the bottom; the Server (<code translate="no">openprogram/interfaces/server</code>) and CLI (<code translate="no">openprogram/interfaces/cli</code>) depend on it, never the reverse.</p>
@@ -36,7 +36,7 @@
 <thead><tr><th scope="col">Area</th><th scope="col">Behavior to verify</th><th scope="col">Source or entry</th></tr></thead>
 <tbody>
 <tr><th scope="row">Command delivery</th><td>A closed WebSocket neither counts as success nor clears the draft</td><td><code translate="no">wsSend</code>, composer submit</td></tr>
-<tr><th scope="row">Compaction</th><td>Busy, suggested, completed, failed and no-op are visible; reactive events get UI feedback</td><td><code translate="no">loop_runner.py</code>, <code translate="no">models/providers/failures/overflow.py</code>, <code translate="no">chat-handlers.ts</code></td></tr>
+<tr><th scope="row">Compaction</th><td>Busy, suggested, completed, failed and no-op are visible; reactive events get UI feedback</td><td><code translate="no">loop_runner.py</code>, <code translate="no">models/providers/failures/overflow.py</code>, <code translate="no">frames/context.ts</code></td></tr>
 <tr><th scope="row">Context history</th><td>Compaction keeps old turns and the DAG head; summary expansion verified visibly</td><td>Context details, transcript</td></tr>
 <tr><th scope="row">Overlapping controls</th><td>Jump-to-latest and slash menu usable where they are; observe, not inferred from z-index</td><td>Chat UI</td></tr>
 <tr><th scope="row">Attachments</th><td>Unsupported or oversized files give explicit feedback</td><td><code translate="no">image-attach.ts</code></td></tr>

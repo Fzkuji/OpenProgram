@@ -6,7 +6,6 @@ turn-end bookkeeping, each sub-step independently guarded so a failure
 never breaks the turn:
 
   6.   session head_id / last_prompt_tokens / model
-  6.1  context-commit backfill (assistant output + tool sub-calls)
   6.4  feed real provider usage back into the context engine
   6.5  auto-title on the first text turn
   6.5a sort the turn's message into a topic, in the background
@@ -335,88 +334,6 @@ def finalize_turn(
             _log.warning("branch token count not recorded for session %s",
                          req.session_id, exc_info=True)
 
-    # 6.1. Backfill the latest context commit's placeholder item with the
-    # final assistant output. The turn-start context commit saw the assistant
-    # row as a placeholder (output=""), so the Context panel would
-    # otherwise show "(empty)" for every assistant turn. We patch the
-    # already-saved context commit in place — keeps the per-turn commit_id
-    # stable and avoids ballooning the timeline with a duplicate.
-    try:
-        from openprogram.state.store.session.context_commit.store import (
-            load_commit_for_head,
-            save_commit,
-        )
-        from openprogram.state.store.session.context_commit.types import ContextItem
-        _final_text = assistant_msg.get("content") or ""
-        # Look up the commit on THIS branch (load_commit_for_head walks
-        # the DAG ancestry from assistant_msg_id); the legacy
-        # load_latest_commit returns whichever commit was saved last
-        # session-wide, which is wrong when N agents are running
-        # concurrently on different branches.
-        _commit = load_commit_for_head(db, req.session_id, assistant_msg_id)
-        if _commit is not None:
-            _patched = False
-            _assistant_idx = -1
-            for _i, _item in enumerate(_commit.items):
-                if _item.source_node_id == assistant_msg_id:
-                    if _final_text and _item.rendered != _final_text:
-                        _item.rendered = _final_text
-                        # tokens were estimated from "" at turn-start;
-                        # recompute against the final text.
-                        _item.tokens = max(4, len(_final_text) // 4)
-                    _assistant_idx = _i
-                    _patched = True
-                    break
-            # Also splice in tool sub-calls written during the LLM loop
-            # (caller=assistant_msg_id). The turn's context was built
-            # before any tool node existed, so it has no tool items — the Context panel was showing a fake
-            # "user → assistant" pair instead of the real "user →
-            # assistant_with_tool_calls → tool_result(s)" sequence.
-            if _assistant_idx >= 0:
-                _all = db.get_messages(req.session_id) or []
-                _subs = [m for m in _all if (m.get("caller") or "") == assistant_msg_id]
-                _subs.sort(key=lambda x: x.get("seq") or 0)
-                _existing_ids = {it.source_node_id for it in _commit.items}
-                _to_insert: list[ContextItem] = []
-                for _sub in _subs:
-                    _sid = _sub.get("id")
-                    if not _sid or _sid in _existing_ids:
-                        continue
-                    _content = _sub.get("content") or ""
-                    if not isinstance(_content, str):
-                        import json as _json
-                        try:
-                            _content = _json.dumps(_content, ensure_ascii=False, default=str)
-                        except Exception:
-                            _content = str(_content)
-                    _to_insert.append(ContextItem(
-                        source_node_id=_sid,
-                        role="tool",
-                        state="full",
-                        locked=False,
-                        rendered=_content,
-                        tokens=max(4, len(_content) // 4),
-                        state_set_at=_commit.id,
-                        reason="new",
-                    ))
-                if _to_insert:
-                    _commit.items = (
-                        _commit.items[: _assistant_idx + 1]
-                        + _to_insert
-                        + _commit.items[_assistant_idx + 1 :]
-                    )
-                    _commit.total_tokens = sum(
-                        i.tokens for i in _commit.items if i.state != "summarized"
-                    )
-                    _patched = True
-            if _patched:
-                save_commit(db, _commit)
-    except Exception:
-        # ContextCommit backfill is best-effort: the conversation persists
-        # regardless, and the next turn will rebuild the chain.
-        _log.debug("context-commit backfill skipped for session %s",
-                   req.session_id, exc_info=True)
-
     # 6.4. Feed real provider usage back into the context engine so
     # subsequent prepare() calls budget against true numbers instead of
     # our estimate. The engine is re-resolved here (cheap registry
@@ -574,8 +491,8 @@ def finalize_error_turn(
 
     An error node is a legitimate terminal node: it stays on the branch as
     head. The success-path steps that
-    depend on a completed assistant reply (context-commit backfill, usage
-    feedback, auto-title) are meaningless here and skipped; the steps that
+    depend on a completed assistant reply (usage feedback,
+    auto-title) are meaningless here and skipped; the steps that
     keep the record whole — project commit, shadow git, snapshot eviction —
     all run. A retry then forks from this node's predecessor and
     the failed line stays visible without entering the retry's context.

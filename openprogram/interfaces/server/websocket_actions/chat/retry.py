@@ -15,18 +15,18 @@ def _retry_call_node(session_id: str, node_id: str, func_name: str):
         return None
     from openprogram.runtime.context.session_database import default_db
     try:
-        nodes = default_db().get_nodes(session_id)
+        nodes = default_db().graph(session_id).nodes
+        node = nodes.get(node_id)
+        caller = nodes.get(node.caller) if node is not None and node.caller else None
     except Exception:
         return None
-    code_ids = {n.id for n in nodes if n.is_code()}
-    return next((
-        node for node in nodes
-        if node.id == node_id
+    return node if (
+        node is not None
         and node.is_code()
         and node.name == func_name
         and isinstance(node.input, dict)
-        and node.caller not in code_ids
-    ), None)
+        and not (caller is not None and caller.is_code())
+    ) else None
 
 
 def _call_predecessor(node) -> str:

@@ -14,7 +14,7 @@ globalThis.WebSocket = { OPEN: 1 };
 globalThis.fetch = window.fetch = async () => new Response("{}", { status: 200 });
 
 const { createElement } = await import("react");
-const { setSocket } = await import("../../../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../../../lib/net/ws/socket.ts");
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
 const { useSendQueue, forgetQueuedSends } = await import("../../../../lib/chat/send/send-queue.ts");
 const { settleSendsOnDisconnect } = await import("../../../../lib/net/ws/unacked-sends.ts");

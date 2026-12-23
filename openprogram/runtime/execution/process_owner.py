@@ -2,10 +2,11 @@
 
 One process per profile holds ``worker.lock`` and runs that profile's Jobs and
 chat turns. A scheduled task runs its turn in a child process of its own, and
-an interface started on its own (ACP, MCP) runs the turns it admits, so a turn
-can belong to a process other than the lock holder. Such a process writes its
-pid and start time into the lease; the lock holder's turns need neither, since
-a new lock holder means the old one no longer runs anything.
+an interface started on its own (ACP, MCP) runs the turns it admits. Every
+process writes the rows of its turns itself, with its pid and start time in the
+lease, so any other one can tell whether it still runs. The Worker's leases say
+that they are the Worker's: who holds the lock next knows that the one before
+runs no turn any more, even while that process has not quite ended.
 """
 import os
 import uuid
@@ -33,16 +34,16 @@ def _this_start_token() -> str | None:
 
 
 def identified_process():
-    """This process, named so that another process can tell whether it still runs."""
+    """This process, named so that another one can tell whether it still runs."""
     return {"instance": _this_instance(), "pid": os.getpid(), "started": _this_start_token()}
 
 
 def current_process_owner():
-    from openprogram.state.store.session.files.session_log import is_main_writer
+    from openprogram.host.worker import lock
 
-    owner = {"instance": _this_instance()}
-    if not is_main_writer():
-        owner.update(pid=os.getpid(), started=_this_start_token())
+    owner = identified_process()
+    if lock.this_process_is_the_worker():
+        owner["worker"] = True
     return owner
 
 
@@ -58,6 +59,11 @@ def process_owner_may_be_alive(lease):
         return False
     if owner.get("instance") == _this_instance():
         return True
+    if owner.get("worker"):
+        from openprogram.host.worker import lock
+
+        if lock.this_process_is_the_worker():
+            return False
     pid, started = owner.get("pid"), owner.get("started")
     if not isinstance(pid, int) or not started or pid == os.getpid():
         return False

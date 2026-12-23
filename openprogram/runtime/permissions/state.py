@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from openprogram.runtime.permissions.modes import VALID_PERMISSION, normalize_permission, resolve_mode
 
@@ -18,8 +18,8 @@ class PermissionUpdateError(ValueError):
         super().__init__(code)
 
 
-#: Each session's settings as read inside ``one_reading``; None outside of it.
-_rows: ContextVar[dict[str, dict] | None] = ContextVar("openprogram_permission_rows", default=None)
+#: What was read inside ``one_reading``: each session's settings, and what ``read_once`` made. None outside of it.
+_rows: ContextVar[dict[Any, Any] | None] = ContextVar("openprogram_permission_rows", default=None)
 
 
 @contextmanager
@@ -27,13 +27,27 @@ def one_reading() -> Iterator[None]:
     """Inside, a session's settings are read once, so its mode and its rules are of one moment.
 
     Only around code that decides at once: a change made meanwhile counts
-    from the next reading, so nothing in the block may wait or keep it.
+    from the next reading, so nothing in the block may wait or keep it. A
+    reading inside another one is part of it.
     """
+    if _rows.get() is not None:
+        yield
+        return
     token = _rows.set({})
     try:
         yield
     finally:
         _rows.reset(token)
+
+
+def read_once(key: Any, make: Callable[[], Any]) -> Any:
+    """``make()``, or inside ``one_reading`` what it gave for this ``key`` before."""
+    rows = _rows.get()
+    if rows is None:
+        return make()
+    if key not in rows:
+        rows[key] = make()
+    return rows[key]
 
 
 def session_row(session_id: str) -> dict[str, Any]:

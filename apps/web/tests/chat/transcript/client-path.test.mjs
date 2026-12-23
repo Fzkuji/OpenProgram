@@ -18,14 +18,16 @@ const { selectRow, useSessionStore } = await import("../../../lib/session-store/
 const { applyChatWsMessage, appendLocalUserTurn } = await import("../../../lib/net/ws/chat-stream.ts");
 const { flushTextFrames } = await import("../../../lib/net/ws/text-frames.ts");
 const { applyTranscriptUpdate, applyFirstRead } = await import("../../../lib/runtime-bridge/session/transcript-updates.ts");
-const { handleExecutionCommandUpdated, handleChatResponse, wsHandleChatAck } = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+const { handleExecutionCommandUpdated } = await import("../../../lib/net/ws/frames/executions.ts");
+const { handleChatResponse, wsHandleChatAck } = await import("../../../lib/net/ws/frames/chat.ts");
 const { applyReadToView } = await import("../../../lib/chat/transcript/apply-read.ts");
-const { stopOverlay } = await import("../../../lib/chat/transcript/apply-transcript-update.ts");
+const { stopOverlay } = await import("../../../lib/chat/transcript/model/apply-transcript-update.ts");
 const { beginHistoryConnection, useSessionHistory } = await import("../../../lib/chat/history/session-history.ts");
 const { setPendingUserText, clearPendingUserText } = await import("../../../lib/chat/send/pending-user-text.ts");
 const { useSendQueue } = await import("../../../lib/chat/send/send-queue.ts");
 const { settleSendsOnDisconnect } = await import("../../../lib/net/ws/unacked-sends.ts");
-const { runtimeState } = await import("../../../lib/runtime-bridge/state.ts");
+const { executionStops } = await import("../../../lib/chat/run/stop-records.ts");
+const { setSocket } = await import("../../../lib/net/ws/socket.ts");
 
 const SID = "S";
 const store = () => useSessionStore.getState();
@@ -57,7 +59,7 @@ beforeEach(() => {
   revision = 10;
   clearPendingUserText(SID);
   store().clearConversations?.();
-  runtimeState.currentSessionId = SID;
+  useSessionStore.setState({ currentSessionId: SID });
   useSessionHistory.setState({ pages: {} });
   applyFirstRead(SID, { turns: [{ id: "u0", rows: [user0] }], window: window0 });
 });
@@ -192,10 +194,10 @@ test("published text lands by offset, twice changes nothing, and a lost frame as
   textFrame("u1_reply", 2, "llo");
   assert.equal(row("u1_reply").content, "hello");
   const sent = [];
-  runtimeState.ws = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)), addEventListener() {}, removeEventListener() {} };
+  setSocket({ readyState: 1, send: (raw) => sent.push(JSON.parse(raw)), addEventListener() {}, removeEventListener() {} });
   textFrame("u1_reply", 40, "late");
   textFrame("u1_reply", 44, "later");
-  runtimeState.ws = null;
+  setSocket(null);
   assert.equal(row("u1_reply").content, "hello");
   assert.equal(sent.filter((frame) => frame.action === "load_session").length, 1);
 });
@@ -239,7 +241,7 @@ test("a rejected Stop clears its overlay, the row returns to running and later t
   assert.equal(row("u1_reply").status, "cancelled");
   textFrame("u1_reply", 0, "dropped");
   assert.equal(row("u1_reply").content, "");
-  runtimeState._optimisticCancels.C1 = { sessionId: SID, task: { session_id: SID, msg_id: "u1", execution_id: "e1" }, messageId: "u1_reply" };
+  executionStops.C1 = { sessionId: SID, task: { session_id: SID, msg_id: "u1", execution_id: "e1" }, messageId: "u1_reply" };
   handleExecutionCommandUpdated({ command: { command_id: "C1", execution_id: "e1", status: "rejected", latest_snapshot: { execution_id: "e1", session_id: SID, status: "running", status_version: 2 } } });
   assert.equal(row("u1_reply").status, "running");
   textFrame("u1_reply", 0, "back");

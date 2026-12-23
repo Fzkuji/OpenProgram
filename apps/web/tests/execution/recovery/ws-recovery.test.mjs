@@ -2,35 +2,43 @@
  * side effects, keeping cursor, recovery and update ordering code real. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { decideExecutionUpdateOrder } from '../../../lib/net/execution/execution-update-order.ts';
 
 const hookURL = new URL('../../../lib/net/ws/use-ws.ts', import.meta.url).href;
 const exportsByModule = new Map();
-const source = readFileSync(new URL(hookURL), 'utf8');
+// The hook and the frame handlers it hands every frame to stay real; what they import is stubbed.
+const framesURL = new URL('./frames/', hookURL).href;
+const ownFile = url => url===hookURL || url?.startsWith(framesURL);
+const source = [new URL(hookURL), ...readdirSync(new URL(framesURL)).map(name => new URL(name, framesURL))].map(url => readFileSync(url, 'utf8')).join('\n');
 for (const match of source.matchAll(/import\s+(?!type\b)\{([^}]+)\}\s+from\s+["']([^"']+)["']/g)) {
   exportsByModule.set(match[2], [...(exportsByModule.get(match[2])??[]), ...match[1].split(',').map(s=>s.trim()).filter(s=>s && !s.startsWith('type ')).map(s=>s.split(/\s+as\s+/)[0])]);
 }
-exportsByModule.set('@/lib/chat/send/send-queue', ['useSendQueue','reconcileAfterSessionLoad']);
+exportsByModule.set('@/lib/chat/send/send-queue', ['useSendQueue', ...(exportsByModule.get('@/lib/chat/send/send-queue')??[])]);
 // Lazily imported by frame handlers; stubbed like the static imports.
 exportsByModule.set('@/lib/desktop/attention', ['reportExecutionStatus','reportAttention','reportNotifiesDesktop']);
 exportsByModule.set('@/lib/chat/conversation-work', ['notifyConversationWorkChanged']);
 exportsByModule.set('@/lib/chat/transcript/task-blocks', ['useTaskStore']);
-const real = new Set(['@/lib/net/loopback-host','@/lib/runtime-bridge/session/session-load','../execution/execution-recovery','./history-fragments','../execution/execution-message-recovery','@/lib/net/execution/execution-cursor']);
+const real = new Set(['@/lib/net/loopback-host','@/lib/runtime-bridge/session/session-load','@/lib/net/execution/execution-recovery','@/lib/net/ws/history-fragments','@/lib/net/execution/execution-message-recovery','@/lib/net/execution/execution-cursor']);
 const hooks=registerHooks({resolve(specifier, context, next) {
   // Recovery has no unsaved composer settings; keep the production read owner.
   if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/agents/branch-settings') return {url:'data:text/javascript,export const pendingBranchSettings=()=>undefined;export const adoptCheckedOutBranch=()=>{};',shortCircuit:true};
   if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/net/ws/text-frames') return {url:'data:text/javascript,export const flushTextFrames=()=>{};',shortCircuit:true};
+  // No view was read here before: every read is a whole one.
+  if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/chat/history/session-history') return {url:'data:text/javascript,export const positionHeld=()=>undefined;export const forgetPosition=()=>{};',shortCircuit:true};
+  if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/chat/send/send-queue') return {url:'data:text/javascript,export const selectedSendBranch=()=>undefined;',shortCircuit:true};
+  if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/chat/transcript/model/resume') return {url:'data:text/javascript,export const wholeTurns=turns=>turns;',shortCircuit:true};
+  if(specifier==='@/lib/net/ws/shown-conversations') return {url:'data:text/javascript,export const showing=(_socket,frame)=>frame;',shortCircuit:true};
   if(specifier==='@/lib/net/startup-ready') return {url:new URL('../../../lib/net/startup-ready.ts',import.meta.url).href,shortCircuit:true};
   if(specifier==='@/lib/net/ws/session-load') return {url:new URL('../../../lib/net/ws/session-load.ts',import.meta.url).href,shortCircuit:true};
-  if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && (specifier==='../state'||specifier==='@/lib/session-store')) return {url:'data:text/javascript,'+encodeURIComponent(specifier==='../state'?'export const runtimeState=globalThis.__wsFixture.exports.runtimeState; export const getSocket=()=>runtimeState.ws;':'export const useSessionStore=globalThis.__wsFixture.exports.useSessionStore;'),shortCircuit:true};
-  if(context.parentURL===hookURL && real.has(specifier)) {
-    const url=specifier.startsWith('@/')?new URL(`../../../${specifier.slice(2)}.ts`,import.meta.url).href:new URL(`${specifier}.ts`,hookURL).href;
-    return {url,shortCircuit:true};
+  if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && (specifier==='@/lib/net/ws/socket'||specifier==='@/lib/session-store')) return {url:'data:text/javascript,'+encodeURIComponent(specifier==='@/lib/net/ws/socket'?'export const getSocket=()=>globalThis.__wsFixture.exports.getSocket();':'export const useSessionStore=globalThis.__wsFixture.exports.useSessionStore;export const selectServerRows=()=>()=>({});'),shortCircuit:true};
+  if(ownFile(context.parentURL) && (real.has(specifier) || specifier.startsWith('.'))) {
+    const path=specifier==='./frames'?'./frames/index':specifier;
+    return {url:path.startsWith('@/')?new URL(`../../../${path.slice(2)}.ts`,import.meta.url).href:new URL(`${path}.ts`,context.parentURL).href,shortCircuit:true};
   }
-  if(context.parentURL===hookURL && exportsByModule.has(specifier)) {
-    const names=exportsByModule.get(specifier);
+  if(ownFile(context.parentURL) && exportsByModule.has(specifier)) {
+    const names=[...new Set(exportsByModule.get(specifier))];
     return {url:'data:text/javascript,'+encodeURIComponent(names.map(n=>`export const ${n}=globalThis.__wsFixture.exports[${JSON.stringify(n)}] ?? (()=>undefined);`).join('\n')),shortCircuit:true};
   }
   return next(specifier,context);
@@ -38,17 +46,16 @@ const hooks=registerHooks({resolve(specifier, context, next) {
 const jobs = new Map();let timerId=0;
 const realSetTimeout=globalThis.setTimeout, realClearTimeout=globalThis.clearTimeout;
 const realSetInterval=globalThis.setInterval, realClearInterval=globalThis.clearInterval;
-const state={currentSessionId:'s',_optimisticCancels:{},conversations:{}};
 const orders={};
-const store={messageOrder:{},setTranscriptReadStatus(){},runningTasks:{},rowsByView:{},pendingDecisions:[],composerSettingsBySession:{},
+const store={currentSessionId:'s',executionUpdateOrders:{},conversations:{},heads:{},setCurrentConv(){},messageOrder:{},setTranscriptReadStatus(){},runningTasks:{},rowsByView:{},pendingDecisions:[],composerSettingsBySession:{},
   acceptExecutionUpdate(id,seq,status,sid,ids){const d=decideExecutionUpdateOrder(orders[id],seq,status,sid,ids);if(d.next)orders[id]=d.next;return d.accepted;},
   setRunningTaskFor(sid,task){store.runningTasks[sid]=task;},setAdditionalWorkingDirs(){},setComposerSettings(){},dequeueDecision(){},enqueueDecision(){},
 };
-let mobile=null;let cleanup;const loaded=[];const connections=[];
+let mobile=null;let held=null;let cleanup;const loaded=[];const connections=[];
 const attentionRequests=[];let inDesktopApp=false;
 globalThis.__wsFixture={exports:{
-  useEffect:fn=>{cleanup=fn();}, runtimeState:state, setSocket:s=>{state.ws=s;},
-  useSessionStore:{getState:()=>store}, useSendQueue:{getState:()=>({queues:{}})},
+  useEffect:fn=>{cleanup=fn();}, setSocket:s=>{held=s;}, getSocket:()=>held,
+  useSessionStore:{getState:()=>store}, asOneWrite:work=>work(), useSendQueue:{getState:()=>({queues:{}})},
   waitForOwnerAuthBootstrap:async()=>{},loadProgramsMeta:async()=>{},
   restoreCachedSessionList:async()=>null,mobileBridge:()=>mobile,
   loadSessionData:d=>loaded.push(d.id), getQueryClient:()=>null,
@@ -56,7 +63,7 @@ globalThis.__wsFixture={exports:{
   reportAttention:event=>{attentionRequests.push(event);return inDesktopApp;},reportNotifiesDesktop:frame=>frame.notify_desktop,
 }};
 const values=new Map([['openprogram.runtime.execution-cursors.v1',JSON.stringify(Array.from({length:20},(_,i)=>({execution_id:`old-${i}`,next_sequence:2,snapshot_status_version:1})))]]);
-globalThis.window=new EventTarget();window.sessionStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
+globalThis.window=new EventTarget();window.location={pathname:'/s/s'};window.sessionStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
 globalThis.location={protocol:'http:',host:'test.invalid'};
 globalThis.document={visibilityState:'visible'};
 globalThis.fetch=async()=>({status:200,ok:true,json:async()=>({questions:[]})});

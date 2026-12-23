@@ -59,11 +59,11 @@
 <tr><th scope="row"><code translate="no">types.py</code></th><td><code translate="no">TurnResult</code>、事件回调类型。<code translate="no">TurnRequest</code> 在 <code translate="no">openprogram.runtime.agent.turns.request</code>。</td></tr>
 <tr><th scope="row"><code translate="no">preparation.py</code></th><td>解析历史与前驱，预取记忆，处理用户消息。代码预取仅使用已绑定的项目或本轮工作树，并跳过本轮无法免审批读取的文件。</td></tr>
 <tr><th scope="row"><code translate="no">turn_context.py</code></th><td>GraphStore、DAG 运行时、轮次 id、worktree 工作目录、延迟工具；项目自动提交基线</td></tr>
-<tr><th scope="row"><code translate="no">text_batch.py</code></th><td>把 30 毫秒内的文字增量合成一帧、一次日志写入</td></tr>
+<tr><th scope="row"><code translate="no">text_batch.py</code></th><td>把 30 毫秒内的文字增量合成一帧、一次写入</td></tr>
 <tr><th scope="row"><code translate="no">stream_tap.py</code></th><td>结果流过时持久化每个完成的工具行</td></tr>
 <tr><th scope="row"><code translate="no">loop_runner.py</code></th><td>构建 <code translate="no">AgentContext</code>，压缩历史，运行 <code translate="no">agent_loop</code>，读取其事件流。使用外部引擎时，将回合及其续执行信息和执行上下文交给引擎。</td></tr>
 <tr><th scope="row"><code translate="no">persistence.py</code></th><td>保存助手回复。外部引擎只保留实际报告的 token 数。回合已停止或采用外部引擎时，跳过额外的 token 计数请求。</td></tr>
-<tr><th scope="row"><code translate="no">finalize.py</code></th><td>上下文提交回填、用量反馈、自动标题、会话和项目提交</td></tr>
+<tr><th scope="row"><code translate="no">finalize.py</code></th><td>用量反馈、自动标题、会话和项目提交</td></tr>
 <tr><th scope="row"><code translate="no">error_path.py</code></th><td>失败轮次路径</td></tr>
 <tr><th scope="row"><code translate="no">turn_writer.py</code></th><td><code translate="no">TurnWriter</code>，移动会话头指针的唯一对象</td></tr>
 <tr><th scope="row"><code translate="no">titles.py</code></th><td>默认和自动标题，<code translate="no">trigger_compaction</code></td></tr>
@@ -106,7 +106,7 @@
 <thead><tr><th scope="col">读的一方</th><th scope="col">文字从哪来</th></tr></thead>
 <tbody>
 <tr><th scope="row">结果帧、存下来的行、<code translate="no">final_text</code></th><td><code translate="no">loop_runner</code> 把每次响应的块、送达的 steer 和停止时保留的文字依次交给同一个 <code translate="no">ReplyText</code>。</td></tr>
-<tr><th scope="row">流式中的行</th><td><code translate="no">stream_tap</code> 读自己的块。分隔符算在追加的 <code translate="no">output_tail</code> 里，所以日志只往文字后面加，冷读折叠出来的和运行中的行一样。</td></tr>
+<tr><th scope="row">流式中的行</th><td><code translate="no">stream_tap</code> 读自己的块。分隔符算在追加的 <code translate="no">output_tail</code> 里，所以每次写入只往文字后面加，保存的行与运行中的行内容相同。</td></tr>
 <tr><th scope="row">自己累加增量的客户端</th><td>开启一段文字的那个文字帧带 <code translate="no">separator</code>；<code translate="no">stream_text</code> 把它放在增量前面。页面、渠道、OpenAI 兼容接口的流、<code translate="no">--print</code> 的分段消息和 ACP 都用它。</td></tr>
 <tr><th scope="row">暂停后继续的回复</th><td>还是同一行。<code translate="no">loop_runner</code> 用暂停前显示过的整段轨迹给 <code translate="no">ReplyText</code> 打底，所以文字是这条回复的每一段，暂停后的第一段前面只有一个空行。</td></tr>
 <tr><th scope="row">对话记录的行</th><td>没有 <code translate="no">content</code> 的行和失败的行，读各块的 <code translate="no">reply_text</code>。</td></tr>
@@ -148,7 +148,7 @@
 <ul>
 <li>较重的 provider 和上下文导入留在函数体内。</li>
 <li>拆分不改变轮次生命周期、错误分类、持久化结构和事件载荷，也不给阻塞路径引入 async。</li>
-<li>完成轮次的提交摘要取提示第一个非空行（去空白），最多 60 字符；为空时用 <code translate="no">turn</code>。成功、错误和影子文件提交共用此规则。失败的会话提交保持未确认。</li>
+<li>完成轮次的提交摘要取提示第一个非空行（去空白），最多 60 字符；为空时用 <code translate="no">turn</code>。成功、错误和影子文件提交共用此规则。</li>
 </ul>
 </details>
 

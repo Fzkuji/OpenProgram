@@ -6,7 +6,7 @@ notifications. None of it is the user's words, and replaying it would
 show up as a wall of tags in the chat and as stale instructions to the
 model, so it is removed before a turn is built.
 
-:func:`remove_secrets` then strips credential-shaped values from what is
+:func:`remove_secret_values` then strips credential-shaped values from what is
 left — a key pasted into a prompt, a token echoed by ``cat .env`` — so
 an import never copies a credential into OpenProgram's own store, where
 later turns would replay it to whichever model runs them.
@@ -14,8 +14,6 @@ later turns would replay it to whichever model runs them.
 from __future__ import annotations
 
 import re
-import threading
-from collections import OrderedDict
 from typing import Any, Callable
 
 from openprogram.state.secrets.removal import SECRET_FIELD_NAMES, remove_secrets as _remove_secret_text
@@ -259,81 +257,6 @@ def remove_secret_values(value: Any, clean: Callable[[str], str] = _without_secr
     if isinstance(value, list):
         return [remove_secret_values(v, clean) for v in value]
     return value
-
-
-class _LastCleaned:
-    """Each string of a followed conversation's last turns, with what cleaning it left.
-
-    A turn is cleaned again each time its app adds to it, and a long one holds
-    thousands of calls that stand as they were: only the strings that are new are
-    searched. What the last cleaning met is all that is kept, and of the
-    conversations cleaned lately only."""
-
-    def __init__(self, conversations: int = 8) -> None:
-        self._kept: OrderedDict[tuple[str, str], dict[str, str]] = OrderedDict()
-        self._limit = conversations
-        self._lock = threading.Lock()
-
-    def cleaner(self, key: tuple[str, str]) -> Callable[[str], str]:
-        met: dict[str, str] = {}
-        with self._lock:
-            before = self._kept.pop(key, {})
-            self._kept[key] = met
-            while len(self._kept) > self._limit:
-                self._kept.popitem(last=False)
-
-        def clean(text: str) -> str:
-            cleaned = met.get(text)
-            if cleaned is None:
-                cleaned = before.get(text)
-                if cleaned is None:
-                    cleaned = _without_secrets(text)
-                met[text] = cleaned
-            return cleaned
-        return clean
-
-
-_last_cleaned = _LastCleaned()
-
-
-def remove_secrets(session: Any, *, start: int = 0) -> Any:
-    """Redact credentials in a parsed session, in place.
-
-    Covers the title, every user message, reply and thinking text, and
-    each tool call's arguments and result. When ``start`` is non-zero,
-    earlier turns are skipped so live appends avoid re-scanning unchanged
-    history, and of the rest only what the last such cleaning did not meet is
-    searched (:class:`_LastCleaned`). A turn keeps the fingerprint of its text as read, so whether
-    a source grew or was rewound is judged on the transcript itself; the
-    reply digest is taken after redaction, so a turn written with a secret
-    in it is rewritten clean.
-    """
-    from openprogram.state.authority import unwrap_owner_input
-    from .model import ToolBlock
-    from .timeparse import fallback_title
-
-    offset = max(0, start)
-    clean = _last_cleaned.cleaner((session.agent, session.source_id)) if offset else _without_secrets
-    for turn in session.turns[offset:]:
-        turn.source_fingerprint = turn.fingerprint()
-        # A message OpenProgram once sent in its speaker envelope shows as typed.
-        turn.user_text = remove_secret_values(unwrap_owner_input(turn.user_text), clean)
-        for block in turn.blocks:
-            if isinstance(block, ToolBlock):
-                block.arguments = remove_secret_values(block.arguments, clean)
-                if block.result is not None:
-                    block.result = remove_secret_values(block.result, clean)
-            elif isinstance(block.get("text"), str):
-                block["text"] = remove_secret_values(block["text"], clean)
-        turn.redacted = True
-    title = session.title or ""
-    if title.lstrip().startswith(ENVELOPE_TITLE) and session.turns:
-        first_text = session.turns[0].user_text
-        if offset > 0:
-            first_text = remove_secret_values(unwrap_owner_input(first_text))
-        title = fallback_title(first_text)  # named after an envelope
-    session.title = remove_secret_values(title)
-    return session
 
 
 #: How a title taken from a message sent in OpenProgram's speaker envelope begins.

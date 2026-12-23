@@ -31,6 +31,7 @@ from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state.audit_chain import AuditChainStore
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
 from openprogram.state.secrets.removal import redact_pii_and_secrets
+from tests.support.conversations import keep_conversation
 from openprogram.state.trace_context import (
     bind_trace_context,
     current_traceparent,
@@ -165,9 +166,10 @@ def test_workspace_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
     proj_dir.mkdir(parents=True)
     (proj_dir / "notes.txt").write_text("sensitive", encoding="utf-8")
 
-    sess_dir = tmp_path / "sessions" / "sess-purge"
-    sess_dir.mkdir(parents=True)
-    (sess_dir / "session.json").write_text(json.dumps({"workspace_id": "ws-purge"}), encoding="utf-8")
+    # Two conversations; only one of them names the workspace.
+    sess_dir = keep_conversation(tmp_path, "sess-purge")
+    keep_conversation(tmp_path, "sess-purge", project_id="ws-purge")
+    other_dir = keep_conversation(tmp_path, "sess-other")
 
     wh_store = WebhookStore(tmp_path / "webhooks" / "webhooks.db", state_dir=tmp_path)
     wh_store.create_subscription("https://93.184.216.34/hook", workspace_id="ws-purge")
@@ -181,7 +183,8 @@ def test_workspace_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
     dry = purge_workspace_data("ws-purge", state_dir=tmp_path, dry_run=True)
     assert dry["usage_events_anonymized"] == 1
     assert dry["subscriptions_deleted"] == 1
-    assert proj_dir.exists()
+    assert dry["sessions_deleted"] == 1
+    assert proj_dir.exists() and sess_dir.exists()
 
     # 2) REST route POST /api/workspaces/{workspace_id}/purge enforces admin/owner role
     app = FastAPI()
@@ -219,7 +222,7 @@ def test_workspace_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
 
     asyncio.run(_call_purge())
     assert not proj_dir.exists()
-    assert not sess_dir.exists()
+    assert not sess_dir.exists() and other_dir.exists()
 
     conn = sqlite3.connect(str(tmp_path / "usage.db"))
     rows = conn.execute("SELECT workspace_id, principal_id FROM usage_events").fetchall()

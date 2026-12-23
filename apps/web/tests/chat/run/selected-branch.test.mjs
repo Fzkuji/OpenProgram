@@ -12,7 +12,7 @@ globalThis.WebSocket = { OPEN: 1 };
 
 const { offSelectedBranch } = await import("../../../lib/chat/run/selected-branch.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-const { wsHandleChatResponse } = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+const { wsHandleChatResponse } = await import("../../../lib/net/ws/frames/chat.ts");
 
 test("a frame is off the selection only when both branches are known and differ", () => {
   assert.equal(offSelectedBranch("branch_a", "branch_b"), true);

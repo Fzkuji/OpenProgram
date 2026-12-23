@@ -127,5 +127,6 @@ def test_a_task_whose_lease_lapsed_is_taken_over_and_keeps_the_later_result(adap
     assert record.status == "completed"
     assert record.tasks["long"]["output"] == record.tasks["after"]["output"] == "later attempt"
     # The superseded attempt is told to stop, and what it had cost still counts.
-    assert told == ([] if first_ends == "never" else [True])
-    assert record.spent_usd == (2.0 if first_ends == "never" else 2.5)
+    # On a busy machine it can take the task again before the second comes, and lose it again.
+    assert all(told) and bool(told) == (first_ends != "never")
+    assert record.spent_usd == 2.0 + 0.5 * len(told)

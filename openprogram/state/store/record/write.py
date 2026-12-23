@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING, Any, Callable, Final
 
 from . import reading
 from .database import Purged, Transaction
-from .files import IN_FILE, Kept, Packed
+from .files import IN_FILE, Files, Kept, Named, Packed
 from .nodes import NewPart, Operation
 from .packing import BRIEF, dumps, loads, pack, plain, unpack, whole_pairs
-from .schema import COLUMNS, ENDED, FEATURES, OPEN, OUTPUT, PRINTED, ROLES, SIDES
+from .schema import COLUMNS, ENDED, FEATURES, HELD, OPEN, OUTPUT, PRINTED, ROLES, SIDES
 
 if TYPE_CHECKING:
     from .record import Record
@@ -73,10 +73,12 @@ class Write(Transaction):
         created = now() if created is None else created
         if ended is None and status not in OPEN:
             ended = created
+        cell, names = self._attrs(attrs)
         cursor = self.sql(_INSERT["node"], (
             None, id, role, kind, plain(name), predecessor, caller, depth, created, ended, status, None, self.stamp,
-            plain(brief and brief[:BRIEF]), pack(dumps(attrs)) if attrs else None))
+            plain(brief and brief[:BRIEF]), cell))
         assert cursor.lastrowid is not None
+        self._take_files(cursor.lastrowid, names)
         self._stamped.add(cursor.lastrowid)
         return cursor.lastrowid
 
@@ -85,6 +87,10 @@ class Write(Transaction):
         if row is None or (row[1] == "purged" and not purged_too):
             raise self._missing(node)
         return row[0]
+
+    def require_content(self, node: int) -> None:
+        """``Purged`` when what this node held was purged: nothing made from it may be written any more."""
+        self._depth_of(node, purged_too=False)
 
     def _missing(self, node: int) -> Exception:
         row = self.sql("SELECT id FROM node WHERE n=?", (node,)).fetchone()
@@ -106,7 +112,10 @@ class Write(Transaction):
         if status is not None:
             self._check_status(status)
             fields["status"] = status
-            fields["ended"] = None if status in OPEN else now() if ended is None else ended
+            if status not in OPEN:
+                fields["ended"] = now() if ended is None else ended
+            elif self.sql("SELECT 1 FROM node WHERE n=? AND ended IS NOT NULL", (node,)).fetchone():
+                fields["ended"] = None      # only then: a column that is named has its index written again
         elif ended is not None:
             fields["ended"] = ended
         if name is not None:
@@ -116,9 +125,11 @@ class Write(Transaction):
         if hidden is not None:
             fields["hidden"] = self.stamp if hidden else None
         if attrs:
-            fields["attrs"] = self._merged("node", "n=?", (node,), attrs)
+            fields["attrs"], dropped = self._merged("node", "n=?", (node,), attrs, node)
         self._change("node", fields, "n=?", (node,))
         self._stamped.add(node)
+        if attrs and dropped:
+            self._release(node)
 
     def _change(self, table: str, fields: dict[str, Any], where: str, key: tuple[Any, ...]) -> None:
         if table == "node":
@@ -127,11 +138,23 @@ class Write(Transaction):
         if not self.sql(f"UPDATE {table} SET {columns} WHERE {where}", (*fields.values(), *key)).rowcount:
             raise self._missing(key[0]) if table == "node" else LookupError(f"{table} {key} is not in this record")
 
-    def _merged(self, table: str, where: str, key: tuple[Any, ...], attrs: Mapping[str, Any]) -> str | bytes | None:
+    def _attrs(self, attrs: Mapping[str, Any] | None) -> tuple[str | bytes | None, tuple[Named, ...]]:
+        """The cell of these attributes, and the files of this conversation they name."""
+        if not attrs:
+            return None, ()
+        text, names = self.database.files.portable(dumps(attrs), attached=True)
+        return pack(text), names
+
+    def _merged(self, table: str, where: str, key: tuple[Any, ...], attrs: Mapping[str, Any],
+                node: int) -> tuple[str | bytes | None, bool]:
+        """The cell with these attributes put in, and whether it names a file no longer that it named before."""
         row = self.sql(f"SELECT attrs FROM {table} WHERE {where}", key).fetchone()
-        old = loads(unpack(row[0])) if row is not None and row[0] is not None else {}
+        text = unpack(row[0]) if row is not None and row[0] is not None else ""
+        old = loads(text) if text else {}
         merged = {name: value for name, value in {**old, **attrs}.items() if value is not None}
-        return pack(dumps(merged)) if merged else None
+        cell, names = self._attrs(merged)
+        self._take_files(node, names)
+        return cell, not self.database.files.named_in(text) <= {name.stored for name in names}
 
     @staticmethod
     def _check_status(status: str) -> None:
@@ -183,10 +206,12 @@ class Write(Transaction):
 
     def _add_part(self, node: int, type: str, form: str | None, ref: int | None, cell: Any,
                   attrs: Mapping[str, Any] | None) -> int:
+        about, names = self._attrs(attrs)
+        self._take_files(node, names)
         idx = self.sql(
             "INSERT INTO part(node, idx, type, form, ref, text, attrs) "
             "SELECT ?1, coalesce(max(idx) + 1, 0), ?2, ?3, ?4, ?5, ?6 FROM part WHERE node=?1 RETURNING idx",
-            (node, type, form, ref, cell, pack(dumps(attrs)) if attrs else None)).fetchall()[0][0]
+            (node, type, form, ref, cell, about)).fetchall()[0][0]
         self._touched.add(node)
         return idx
 
@@ -225,8 +250,10 @@ class Write(Transaction):
         packed = self._packed(node, text)
         fields: dict[str, Any] = {"form": packed.form, "text": packed.data}
         if attrs:
-            fields["attrs"] = self._merged("part", "node=? AND idx=?", (node, idx), attrs)
+            fields["attrs"], dropped = self._merged("part", "node=? AND idx=?", (node, idx), attrs, node)
         self._change("part", fields, "node=? AND idx=?", (node, idx))
+        if attrs and dropped:
+            self._release(node)
         self.sql("DELETE FROM stream WHERE node=? AND idx=?", (node, idx))
         self._touched.add(node)
 
@@ -251,7 +278,55 @@ class Write(Transaction):
         packed = value if isinstance(value, Packed) else self.database.files.packed(value)
         if packed.kept is not None:
             self._name_file(node, packed.kept, packed.kept.name, packed.kept.type)
+        self._take_files(node, packed.names, text=True)
         return packed
+
+    def hold(self, kept: Kept) -> str:
+        """Give a file its name before the node that will name it is written; the name.
+
+        The next node whose text or attributes name it takes it over; two that
+        hold the same content are for two nodes. One that nobody took goes with
+        a sweep a week later.
+        """
+        self.database.files.publish(kept)
+        self._hold(kept.stored, kept.name, kept.type, kept.size)
+        return kept.stored
+
+    def hold_from(self, other: Files, stored: str) -> None:
+        """:meth:`hold` a file of another conversation, for a node copied from it."""
+        self.database.files.share(stored, other)
+        path = self.database.files.path(stored)
+        if path.exists():
+            self._hold(stored, None, None, path.stat().st_size)
+
+    def _hold(self, stored: str, name: str | None, type: str | None, size: int) -> None:
+        waiting = (self.get(HELD, stored) or {}).get("for", 0)
+        self.put(HELD, stored, {"name": name, "type": type, "size": size, "for": waiting + 1})
+
+    def _take_files(self, node: int, names: Iterable[Named], *, text: bool = False) -> None:
+        """This node names these files: one that is held for it, and what it has as an attachment.
+
+        A path that only stands in a text, or in what a command put out, keeps
+        no file: a purge of the message it belongs to would leave it on the disk.
+        """
+        for stored, attached, home in names:
+            held = self.get(HELD, stored)
+            if home is not None:
+                self.database.files.share(stored, Files(home))
+            if held is None:
+                if not attached or not self.database.files.path(stored).exists():
+                    continue
+                if text and home is None and self.sql("SELECT role FROM node WHERE n=?", (node,)).fetchone() == ("code",):
+                    continue
+                row = self.sql("SELECT name, type, size FROM file WHERE stored=? LIMIT 1", (stored,)).fetchone() or (
+                    None, None, self.database.files.path(stored).stat().st_size)
+            else:
+                if held["for"] > 1:
+                    self.put(HELD, stored, {**held, "for": held["for"] - 1})
+                else:
+                    self.sql("DELETE FROM item WHERE space=? AND key=?", (HELD, stored))
+                row = (held["name"], held["type"], held["size"])
+            self.sql("INSERT OR IGNORE INTO file(stored, node, name, type, size) VALUES(?,?,?,?,?)", (stored, node, *row))
 
     def view(self, node: int, states: Mapping[int, tuple[str, str | None]]) -> int:
         """From here on the model reads these earlier results shortened: call → its state and the text in its place.
@@ -264,20 +339,22 @@ class Write(Transaction):
             [[call, state, stub] for call, (state, stub) in states.items() if call not in purged]))
 
     def correct(self, node: int, *, name: str | None = None, bodies: Mapping[int, Any] | None = None,
-                parts: Mapping[int, NewPart | None] | None = None) -> None:
-        """Replace content of an imported node with what its source says now; ``None`` removes it.
+                parts: Mapping[int, NewPart | None] | None = None, revised: bool = False) -> None:
+        """Replace content of a node that is not over, or of an imported one with what its source says now.
 
-        Other agents complete and clean a turn in place. Only a node with
-        ``source`` in its ``attrs`` may change like this; everything else is
-        written once. What it replaced is only gone from the disk after the next
-        ``clean()``.
+        ``None`` removes it. The writer of a node may take back what it wrote
+        until the node is over. Other agents complete and clean a turn in place,
+        so a node with ``source`` in its ``attrs`` may change also after that.
+        Everything else is written once; only the session store, for callers
+        that still replace the text of a finished message, says ``revised``.
+        What it replaced is only gone from the disk after the next ``clean()``.
         """
-        row = self.sql("SELECT attrs FROM node WHERE n=?", (node,)).fetchone()
+        row = self.sql("SELECT attrs, ended FROM node WHERE n=?", (node,)).fetchone()
         if row is None:
             raise LookupError(f"node {node} is not in this record")
-        if row[0] is None or not loads(unpack(row[0])).get("source"):
-            raise PermissionError(f"node {node} was not imported: its content is written once")
-        before = self._stored_in(node)
+        if not revised and row[1] is not None and (row[0] is None or not loads(unpack(row[0])).get("source")):
+            raise PermissionError(f"node {node} is over and was not imported: its content is written once")
+        before = self._files_of(node)
         for side, value in (bodies or {}).items():
             self.sql("DELETE FROM body WHERE id=?", (node * SIDES + side,))
             if value is not None:
@@ -289,15 +366,60 @@ class Write(Transaction):
                 packed = None if part.text is None else self._packed(node, part.text)
                 if part.type == "file" and (part.attrs or {}).get("file") not in before:
                     raise ValueError("a new file is attached with file()")
+                about, names = self._attrs(part.attrs)
+                self._take_files(node, names)
                 self.sql(_INSERT["part"], (
-                    node, idx, part.type, packed and packed.form, part.ref, packed and packed.data,
-                    pack(dumps(part.attrs)) if part.attrs else None))
-        fallen = before - self._stored_in(node)     # the same text may stand there again, or in another place
+                    node, idx, part.type, packed and packed.form, part.ref, packed and packed.data, about))
+        if bodies or parts:
+            self.forget_text(self._let_go(node, before))
+        # The search index takes a node anew that was corrected after it read it; parts are otherwise only added.
+        self.set(node, name=name, attrs={"corrected": self.stamp} if bodies or parts else None)
+        if parts:
+            self.note_replaced(node, min(parts))
+
+    def note_replaced(self, node: int, idx: int) -> None:
+        """Say that part ``idx`` of a node, and perhaps later ones, are others now. Who shows the node asks from there
+        again (:func:`reading.replaced_since`); of the parts behind the last it has it asks anyway."""
+        attrs = reading.json_cell(self.sql("SELECT attrs FROM node WHERE n=?", (node,)).fetchone()[0]) or {}
+        noted = [list(each) for each in attrs.get(reading.REPLACED) or ()]
+        if noted and noted[-1][0] == self.stamp:
+            noted[-1][1] = min(noted[-1][1], idx)
+        else:
+            noted.append([self.stamp, idx])
+        self.set(node, attrs={reading.REPLACED: noted[-reading.REPLACED_KEPT:]})
+
+    def _files_of(self, node: int) -> set[str]:
+        return {stored for stored, in self.sql("SELECT stored FROM file WHERE node=?", (node,))}
+
+    def _release(self, node: int) -> None:
+        if fallen := self._let_go(node, self._files_of(node)):
+            self.forget_text(fallen)
+
+    def _let_go(self, node: int, files: set[str]) -> set[str]:
+        """Take away the rows of those ``files`` the node does not name any more; which these are."""
+        fallen = files - self._stored_in(node) if files else set()     # the same text may stand there again, or in another place
+        if fallen:
+            fallen -= self._named_in(node)
         for stored in fallen:
             self.sql("DELETE FROM file WHERE stored=? AND node=?", (stored, node))
-        if bodies or parts:
-            self.forget_text(fallen)
-        self.set(node, name=name)
+        return fallen
+
+    def _named_in(self, node: int) -> set[str]:
+        """The files the texts and the attributes of a node name."""
+        files, names = self.database.files, set[str]()
+        for form, data in self.sql(
+                "SELECT form, data FROM body WHERE id BETWEEN ?1 AND ?1 + ?2 UNION ALL SELECT form, text FROM part WHERE node=?3 "
+                "UNION ALL SELECT 'json', attrs FROM part WHERE node=?3 UNION ALL SELECT 'json', attrs FROM node WHERE n=?3",
+                (node * SIDES, SIDES - 1, node)).fetchall():
+            if data is None or form in (None, "open"):
+                continue
+            if form.endswith(IN_FILE):
+                try:
+                    data = files.read(data)
+                except FileNotFoundError:
+                    continue    # its text is lost, and names nothing
+            names |= files.named_in(unpack(data))
+        return names
 
     def _stored_in(self, node: int) -> set[str]:
         """The names in ``files/`` that the bodies and parts of a node hold."""

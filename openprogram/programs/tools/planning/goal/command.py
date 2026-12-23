@@ -39,13 +39,13 @@ def _cancel_execution(session_id: str, goal: dict) -> None:
     _goal.request_goal_stop(goal, session_id)
 
 
-def apply_goal_action(session_id: str, action: str, **values) -> dict:
+def apply_goal_action(session_id: str, action: str, /, **values) -> dict:
     from . import chat
     with chat.locked(session_id):
         return _apply_goal_action(session_id, action, **values)
 
 
-def _apply_goal_action(session_id: str, action: str, **values) -> dict:
+def _apply_goal_action(session_id: str, action: str, /, **values) -> dict:
     """Apply one UI/TUI Goal action and return the committed projection."""
     goal = _goal.load_goal(session_id)
     if not goal:

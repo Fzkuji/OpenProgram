@@ -368,7 +368,7 @@ def test_restore_apply_patch_view_audience_and_branch_session_artifacts(tmp_path
     files = file_lists([c_patch], ["a1"], None)
     assert files["modified"] == ["a.py", "b.py", "c.py"]
 
-    # 2. CompactionView preserves audience across candidate_messages & branch_session copies media/tool_results
+    # 2. CompactionView preserves audience across candidate_messages
     store = SessionStore(tmp_path / "sessions")
     try:
         store.create_session("src", "main")
@@ -380,20 +380,9 @@ def test_restore_apply_patch_view_audience_and_branch_session_artifacts(tmp_path
         w.append(Call(id="a2", role="llm", output="ok 2 " * 40, predecessor="u2", metadata={"status": "done"}))
         store.set_head("src", "a2")
 
-        src_dir = store._session_dir("src")
-        (src_dir / "media").mkdir(parents=True, exist_ok=True)
-        (src_dir / "media" / "pic.png").write_bytes(b"png")
-        (src_dir / "tool_results").mkdir(parents=True, exist_ok=True)
-        (src_dir / "tool_results" / "out.txt").write_text("tool-out", encoding="utf-8")
-
         view = load_compaction_view(store, "src", "a2", audience="own_prompt")
         cand = view.candidate_messages("summary", 2)
         assert cand  # rendered without error and carries audience
         assert view.audience == "own_prompt"
-
-        branched_id = branch_session("src", "a2", store=store)
-        dst_dir = store._session_dir(branched_id)
-        assert (dst_dir / "media" / "pic.png").read_bytes() == b"png"
-        assert (dst_dir / "tool_results" / "out.txt").read_text(encoding="utf-8") == "tool-out"
     finally:
         store.close()

@@ -2,7 +2,7 @@
 <meta name="covers" content="openprogram/state/store/catalog/">
 <meta name="description" content="The list of all conversations and the search over them, both made from the records: rows, comparison, processes, words, purging.">
 <h1 id="conversation-catalog">Conversation catalog and search</h1>
-<p>Two SQLite files answer questions about all conversations without opening them: <code translate="no">catalog.sqlite</code> lists them, <code translate="no">search.sqlite</code> says which words stand in which message. Both are made from the <a href="conversation-record.html">records</a> and can be deleted at any time. The package is <code translate="no">openprogram/state/store/catalog/</code>. It is not in use yet.</p>
+<p>Two SQLite files answer questions about all conversations without opening them: <code translate="no">catalog.sqlite</code> lists them, <code translate="no">search.sqlite</code> says which words stand in which message. Both are made from the <a href="conversation-record.html">records</a> and can be deleted at any time. The package is <code translate="no">openprogram/state/store/catalog/</code>. How <code translate="no">SessionStore</code> uses them: <a href="storage-consistency.html#registry">Storage consistency</a>.</p>
 
 <h2 id="files">Files</h2>
 <p>They lie beside <code translate="no">&lt;state&gt;/conversations/</code> and use the same class as a record: lock file, guards, flush, closing after 30 s without use. A file that was deleted is made again, also while other processes have it open. A damaged one is replaced by an empty one. On Windows, one that is open elsewhere is emptied in its place.</p>
@@ -14,6 +14,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">conversation</code></th><td>What a list shows: title, preview, project, agent, times, archived, pinned, unread, status, number of messages, size. Also the stamp of the record the row was made from</td></tr>
 <tr><th scope="row"><code translate="no">open</code></th><td>Conversation and process that may be writing it</td></tr>
+<tr><th scope="row"><code translate="no">unfinished</code></th><td>Rows of runs that say something is not over: an execution, an ending owed to the conversation, an admission of a Job, a reserved budget, a restart without an answer. A start reads the runs of these conversations and of those another process has open</td></tr>
+<tr><th scope="row"><code translate="no">document</code></th><td>Conversation, one of <code translate="no">jobs.json</code>, <code translate="no">notices.json</code> and <code translate="no">inbox.json</code>, and whether something in it is left to do</td></tr>
 <tr><th scope="row"><code translate="no">execution</code></th><td>Which conversation an execution belongs to</td></tr>
 <tr><th scope="row"><code translate="no">source</code></th><td>What became of a conversation of another agent: followed, deleted, or left out</td></tr>
 <tr><th scope="row"><code translate="no">project</code></th><td>What each <code translate="no">project.json</code> holds</td></tr>
@@ -54,7 +56,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Query</th><th scope="col">Found</th></tr></thead>
 <tbody>
-<tr><th scope="row">A text</th><td>Its words in their order, the last one perhaps longer. Only when there are none, pieces from the middle of words count, through the list of all words in the index, also in the output of calls</td></tr>
+<tr><th scope="row">A text</th><td>Its words in their order, the last one perhaps longer. Between words typed with a space the text may have a new line or signs; signs that are typed have to be there. Only when there are none, pieces from the middle of words count, through the list of all words in the index, also in the output of calls</td></tr>
 <tr><th scope="row">A regular expression</th><td>Every match, in any place. The texts each match must hold narrow the candidates down</td></tr>
 <tr><th scope="row">Chinese, Japanese and Korean</th><td>Any piece. Without spaces, each character is a word in <code translate="no">said</code>, and each pair of neighbours in <code translate="no">ran</code></td></tr>
 <tr><th scope="row">Without a word, such as <code translate="no">!!</code></th><td>Messages and replies that hold it. They are read, newest first</td></tr>
@@ -115,7 +117,4 @@ search.find_conversations("disk full").hits</code></pre>
 <tr><th scope="row">Size of the index</th><td>0.2 of the text</td></tr>
 </tbody>
 </table>
-<p>The steps are the same for a conversation of 6 and of 36 MB. The tests are in <code translate="no">store/catalog/</code> under <code translate="no">tests/unit/</code>, <code translate="no">tests/component/</code> and <code translate="no">tests/integration/</code>. One of them asks this search and the one of the logs the same questions about the same conversations.</p>
-
-<h2 id="status">Implementation status</h2>
-<p>The package and its tests exist. The lists and the search of the product still use the index of the logs.</p>
+<p>The steps are the same for a conversation of 6 and of 36 MB. The tests are in <code translate="no">store/catalog/</code> under <code translate="no">tests/unit/</code>, <code translate="no">tests/component/</code> and <code translate="no">tests/integration/</code>.</p>

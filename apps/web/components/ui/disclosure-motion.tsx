@@ -27,6 +27,9 @@ export function prefersReducedMotion(): boolean {
     && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 }
 
+const animates = (): boolean => !prefersReducedMotion()
+  && typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.animate === "function";
+
 export interface MotionDrawerProps {
   open: boolean;
   children: React.ReactNode;
@@ -64,11 +67,14 @@ export function MotionDrawer({
   const innerAnimRef = useRef<Animation | null>(null);
   const prevOpenRef = useRef(open);
 
-  if (open && !mounted) {
-    setMounted(true);
+  // Without motion a closed drawer goes at once.
+  if (open !== mounted && (open || !animates())) {
+    setMounted(open);
   }
 
   useLayoutEffect(() => {
+    // layout-read: the motion starts, before paint, from the height and opacity
+    // on screen and ends at the content's height; only a toggle reads them.
     const el = drawerRef.current;
     const inner = innerRef.current;
     const wasOpen = prevOpenRef.current;
@@ -83,11 +89,8 @@ export function MotionDrawer({
     const fromHeight = activeHeightAnim
       ? el.getBoundingClientRect().height
       : (open ? 0 : el.getBoundingClientRect().height);
-    const computedOpacity = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
-      ? window.getComputedStyle(inner).opacity
-      : "";
     const rawOpacity = activeInnerAnim
-      ? parseFloat(computedOpacity || (open ? "0" : "1"))
+      ? parseFloat(window.getComputedStyle?.(inner).opacity || (open ? "0" : "1"))
       : (open ? 0 : 1);
     const clampedOpacity = Math.max(0, Math.min(1, Number.isFinite(rawOpacity) ? rawOpacity : (open ? 0 : 1)));
     const fromY = -slidePx * (1 - clampedOpacity);
@@ -103,10 +106,7 @@ export function MotionDrawer({
       innerAnimRef.current = null;
     }
 
-    if (prefersReducedMotion() || typeof el.animate !== "function" || typeof inner.animate !== "function") {
-      if (!open) setMounted(false);
-      return;
-    }
+    if (!animates()) return;
 
     if (open) {
       const targetHeight = inner.getBoundingClientRect().height;
@@ -131,11 +131,6 @@ export function MotionDrawer({
       hAnim.addEventListener("cancel", clearH);
       iAnim.addEventListener("finish", clearI);
       iAnim.addEventListener("cancel", clearI);
-      return;
-    }
-
-    if (fromHeight <= 0) {
-      setMounted(false);
       return;
     }
 
@@ -216,6 +211,8 @@ export function MorphLabel({
   const lastWidthRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
+    // layout-read: the width glides, before paint, from the one on screen to the
+    // new text's; only a new text reads them.
     const outer = outerRef.current;
     const inner = innerRef.current;
     if (!outer || !inner) return;

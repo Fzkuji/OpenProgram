@@ -9,7 +9,7 @@
 import type { AssistantBlock, ChatMsg, Citation } from "@/lib/session-store";
 import { closeOpenFence } from "@/lib/chat/markdown/open-fence";
 import { JOINED_SOURCE, formulaOpen } from "@/lib/chat/markdown/streaming-blocks";
-import { isLive } from "./row-status.ts";
+import { isLive } from "./model/row-status.ts";
 
 export type BotReplyPart =
   | { kind: "text"; text: string }

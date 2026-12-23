@@ -18,6 +18,8 @@ class _SearchFakeDB:
         s = self._sessions.get(sid)
         return dict(s) if s else None
 
+    listed_session = get_session
+
     def list_sessions(self, *, limit: int = 100, agent_id=None, include_archived: bool = False, **_kw) -> list[dict]:
         rows = [dict(s) for s in self._sessions.values()]
         if agent_id is not None:
@@ -186,11 +188,15 @@ def test_search_messages_resolves_links_ids_and_external_sources(monkeypatch, tm
     monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s1": "Core", "local_imported_1": "Core", "s3": "Docs"}.get(sid, "Home"))
     monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"s1", "local_imported_1"} if pid == "p-core" else {"s3"})
 
-    from openprogram.state.store.session.external_import import ledger
+    from openprogram.state.store import SessionStore
+    from openprogram.state.store.session.external_import import followed
+    from tests.support.sources import put_entry
 
-    monkeypatch.setattr(ledger, "default_root", lambda: tmp_path / "imports")
-    with ledger.locked() as entries:
-        entries.put("antigravity", "ag-ext-uuid-999", {"session_id": "local_imported_1"})
+    imported = SessionStore(tmp_path / "sessions")
+    imported.create_session("local_imported_1", "main", title="Archived release notes")
+    put_entry(imported, "local_imported_1", "antigravity", "ag-ext-uuid-999", {"turns": 1})
+    assert imported.catalog.source("antigravity:ag-ext-uuid-999")
+    monkeypatch.setattr(followed, "conversations_root", lambda: imported.conversations_path)
 
     sent: list[dict] = []
 
@@ -301,15 +307,13 @@ def store(tmp_path, monkeypatch):
     db.close()
 
 
-def test_grouped_search_opens_no_conversation(store):
+def test_grouped_search_reads_no_conversation_for_its_list(store, monkeypatch):
     for i in range(50):
         store.create_session(f"s{i}", "main")
         store.append_message(f"s{i}", {"id": f"m{i}", "role": "user", "content": "zircon", "timestamp": float(i)})
     _search({"query": "zircon"})
-    with store._lock:
-        store._sessions.clear()
+    monkeypatch.setattr(type(store), "_open", lambda _store, sid, **_: pytest.fail(f"{sid} was opened") if sid != "zircon" else None)  # an id may be pasted
     assert len(_search({"query": "zircon"})["results"]) == 50
-    assert not store._sessions
 
 
 def test_tool_output_of_one_chat_does_not_hide_other_chats(store, monkeypatch):

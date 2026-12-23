@@ -174,10 +174,9 @@ def _tool_results_dir() -> Path:
     return p
 
 
-def _session_results_dir() -> Path | None:
-    """``<session>/tool_results/`` of the conversation the running tool
-    belongs to, or None when no conversation is running or its directory
-    does not exist (a one-off CLI call)."""
+def _conversation_folder() -> Path | None:
+    """The folder of the conversation the running tool belongs to, or None when no conversation is running or
+    its folder does not exist (a one-off CLI call)."""
     try:
         from openprogram.runtime.execution.run_control import get_current_session_id
         from openprogram.runtime.context.session_database import default_db
@@ -189,9 +188,7 @@ def _session_results_dir() -> Path | None:
     except Exception:  # noqa: BLE001 - fall back to the shared directory
         _log.debug("no session directory for a full tool result", exc_info=True)
         return None
-    if not session_dir.is_dir():
-        return None
-    return session_dir / TOOL_RESULTS_DIRNAME
+    return session_dir if session_dir.is_dir() else None
 
 
 def _persist_full_result(
@@ -200,35 +197,50 @@ def _persist_full_result(
 ) -> Path:
     """Keep a tool result's whole text and return its path.
 
-    The file is named by the text's content (``<sha256>.txt``) inside the
-    running conversation's directory, so it is deleted and backed up with
-    the conversation, the same text is kept once, and two texts never take
-    one name whatever call made them. ``results_dir`` names the directory
-    outright; without a conversation the file goes to ``fallback_dir()``
-    (the profile's shared ``tool_results/``). An existing file is reused:
-    its name says it holds this text. ``call_id`` is kept for callers.
+    The file is named by the text's content. In a conversation it is one of
+    its ``files/`` (``store.session.files.held``), which goes with the node
+    that names it. ``results_dir`` names a directory outright; without a
+    conversation the file goes to ``fallback_dir()`` (the profile's shared
+    ``tool_results/``). An existing file is reused: its name says it holds
+    this text. ``call_id`` is kept for callers.
     """
+    del call_id
+    return persist_result_file(text.encode("utf-8", "surrogatepass"), ".txt",
+                               results_dir=results_dir, fallback_dir=fallback_dir)
+
+
+def persist_result_file(
+    data: bytes, extension: str, *, results_dir: Path | None = None,
+    fallback_dir: Callable[[], Path] | None = None,
+) -> Path:
+    """Keep what a result could not carry whole (a text, the original of a
+    scaled image) as ``<sha256><extension>``. An existing file is reused: its
+    name says what it holds."""
     import hashlib
+    import mimetypes
     import os
     import tempfile
 
     from openprogram.host._platform.filesystem import replace_file
 
-    del call_id
-    directory = results_dir if results_dir is not None else _session_results_dir()
+    directory = results_dir
     if directory is None:
+        folder = _conversation_folder()
+        if folder is not None:
+            from openprogram.state.store.session.files.held import hold
+            return hold(folder, data, name=f"result{extension}", type=mimetypes.guess_type(f"result{extension}")[0])
         directory = (fallback_dir or _tool_results_dir)()
     directory.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:32]
-    path = directory / f"{digest}.txt"
+    digest = hashlib.sha256(data).hexdigest()[:32]
+    path = directory / f"{digest}{extension}"
     if path.is_file():
         return path
     fd, name = tempfile.mkstemp(prefix=f".{digest}-", suffix=".tmp", dir=directory)
     temporary = Path(name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-            stream.write(text)
-        # Same name, same text: a writer that got here first left the
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        # Same name, same bytes: a writer that got here first left the
         # same bytes, so replacing its file changes nothing.
         replace_file(temporary, path)
     except BaseException:

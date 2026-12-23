@@ -12,7 +12,6 @@ installLoader({
     "/components/ui/button.tsx": "import { createElement as h } from 'react'; export const Button = ({ variant, size, ...props }) => h('button', props); export const buttonVariants = () => '';",
     "/components/ui/folder-picker.tsx": "export const useFolderPicker = () => ({ pickFolder: async () => null, folderPickerDialog: null, manualOpen: false });",
     "/lib/session-store/session-scope.tsx": "export const useOptionalScopedSessionId = () => null;",
-    "/lib/runtime-bridge/ui.ts": "export const closeAllPopovers = () => {};",
     "/components/ui/popover.tsx": "export const Popover = ({ children }) => children; export const PopoverTrigger = Popover; export const PopoverContent = () => null;",
     "/components/ui/tooltip.tsx": "export const HoverTip = ({ children }) => children; export const TipBody = () => null;",
     "/components/chat/top-bar/chips/git-chip.tsx": "export const GitChip = () => null;",

@@ -170,7 +170,8 @@ def require_candidate(sid, request, *, execution_id=None, admission_key=None):
 def instructions(sid, request) -> str:
     from openprogram.runtime.execution.run_control import get_current_execution_id
     _, candidate = require_candidate(sid, vars(request), execution_id=get_current_execution_id())
-    rows = {row["id"]: row for row in goals._db().get_messages(sid)}
+    cited = [evidence["message_id"] for evidence in candidate["evidence"].values() if evidence["kind"] == "message"]
+    rows = {row["id"]: row for row in goals._db().get_messages_by_id(sid, cited)}
     manifest = {}
     for ref, evidence in candidate["evidence"].items():
         manifest[ref] = dict(evidence)
@@ -282,8 +283,8 @@ def finish(store, execution, goal, request, digests=None) -> None:
         return
     from openprogram.programs._authoring.json_parsing import parse_json
     source = store.get_execution_input(execution.execution_id)
-    rows = {row["id"]: row for row in goals._db().get_messages(sid)}
-    result = rows.get(source.assistant_message_id) if source else None
+    result = (next(iter(goals._db().get_messages_by_id(sid, [source.assistant_message_id])), None)
+              if source and source.assistant_message_id else None)
     problem = None
     report = None
     try:
@@ -323,7 +324,7 @@ def finish(store, execution, goal, request, digests=None) -> None:
                                else _file_digest(evidence["path"]))
                     if current != evidence["sha256"]:
                         raise ValueError("Verified artifact changed before completion")
-                elif digest(message_snapshot(rows.get(evidence["message_id"], {}))) != evidence["sha256"]:
+                elif digest(message_snapshot(next(iter(goals._db().get_messages_by_id(sid, [evidence["message_id"]])), {}))) != evidence["sha256"]:
                     raise ValueError("Verified conversation evidence changed before completion")
     except (ValueError, TypeError, KeyError, OSError, goals.GoalConflictError) as exc:
         problem = str(exc)

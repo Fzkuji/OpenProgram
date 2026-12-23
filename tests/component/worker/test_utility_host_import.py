@@ -27,17 +27,22 @@ from openprogram.host._platform.processes import process_alive
 from openprogram.operations.utility_host import service
 from openprogram.operations.utility_host.jobs import JOBS, PROCESSES
 from openprogram.state.store import SessionStore
-from openprogram.state.store.session.external_import import app_sync, claude_code, engine_turns, live
+from openprogram.state.store.session.external_import import app_sync, bring, claude_code, engine_turns, live
 from openprogram.state.store.session.external_import import service as imports
 from openprogram.state.store.session.external_import.feed import FILES_TOPIC, Feed
-from openprogram.state.store.session.external_import.ledger import known
-from openprogram.state.store.session.files import session_log
+from openprogram.state.store.session.external_import.followed import Followed
+from openprogram.state.store.session import change_notices
 from tests.support.file_notices import tell
 
 pytestmark = pytest.mark.timeout(300)
 
 ROOT = Path(__file__).resolve().parents[3]
 SECRET = "ghp_" + "a1B2" * 9
+
+
+def known() -> dict[str, dict]:
+    """What the catalog knows of the Claude Code conversations."""
+    return {f"claude-code:{source_id}": entry for source_id, entry in Followed().all("claude-code").items()}
 
 
 class Apps:
@@ -406,6 +411,22 @@ def test_an_import_by_hand_during_a_pass_makes_no_second_conversation(apps, stor
     assert _conversations(store) == apps.expected()
 
 
+def test_a_conversation_made_since_the_importer_looked_is_not_made_a_second_time(apps, store, monkeypatch):
+    apps.write("one", 2)
+    paths = [str(path) for path in apps.folder.glob("*.jsonl")]
+    first, = imports.import_transcripts(paths=paths, store=store)
+    looked, entry = [], Followed.entry
+
+    def before_it_was_made(self, agent, source_id):
+        looked.append(source_id)
+        return {} if len(looked) == 1 else entry(self, agent, source_id)
+
+    monkeypatch.setattr(Followed, "entry", before_it_was_made)
+    second, = imports.import_transcripts(paths=paths, store=store)
+    assert len(looked) > 1 and second["session_id"] == first["session_id"]
+    assert _conversations(store) == apps.expected()
+
+
 def test_no_secret_leaves_the_process(apps, store, follow, monkeypatch):
     apps.write("one", 2, said=f" {SECRET}")
     answers = []
@@ -422,7 +443,7 @@ def test_a_turn_an_engine_runs_here_is_not_written_by_the_follow_process(apps, s
     apps.write("one", 2)
     with _running(monkeypatch, follow):
         assert _until(lambda: _all_here(apps))
-        key = (app_sync.ENGINES["claude-code"][0], "one")
+        key = (bring.ENGINES["claude-code"][0], "one")
         engine_turns.enter_running(key)
         try:
             apps.write("one", 1, age=0)
@@ -484,7 +505,7 @@ def test_the_process_cannot_write_a_conversation_and_takes_file_events(monkeypat
     from openprogram.state.store.session.external_import import feed
 
     called = []
-    monkeypatch.setattr(session_log, "forbid_writes", lambda: called.append("no writes"))
+    monkeypatch.setattr(change_notices, "forbid_writes", lambda: called.append("no writes"))
     monkeypatch.setattr(feed.file_events, "start", lambda: called.append("file events"))
     monkeypatch.setattr(feed, "_feed", None)
     monkeypatch.setattr(feed, "Feed", object)
@@ -535,16 +556,7 @@ def test_a_transcript_imported_by_hand_is_read_in_the_other_process(apps, store,
     assert said[-1] == "answer 1 of one [secret removed]"
 
 
-def test_a_conversation_brought_in_does_not_stay_in_memory(apps, store):
-    apps.write("old", 2)
-    apps.write("new", 2, age=0)
-    app_sync.sync(store=store)
-    ids = {name: known()[f"claude-code:{name}"]["session_id"] for name in ("old", "new")}
-    # The one written just now gets its next turn soon.
-    assert store.in_memory() == {ids["new"]}
-
-
-def test_a_conversation_does_not_rest_for_being_read_into_memory_once(apps, store):
+def test_a_conversation_rests_for_what_its_writing_took(apps, store):
     apps.write("one", 2)
     follower, writer = live.Follower(), live.Writer(store)
 
@@ -555,11 +567,10 @@ def test_a_conversation_does_not_rest_for_being_read_into_memory_once(apps, stor
             steps.send(written)
         return written["took"]
 
-    assert [took[:2] for took in cost()] == [["claude-code", "one"]]  # brought in, and let go
-    for expected in ([], [["claude-code", "one"]]):  # read in again, where it stays
-        apps.write("one", age=0)
-        follower._rests.clear()
-        assert [took[:2] for took in cost([str(apps.folder / "one.jsonl")])] == expected
+    assert [took[:2] for took in cost()] == [["claude-code", "one"]]
+    apps.write("one", age=0)
+    follower._rests.clear()
+    assert [took[:2] for took in cost([str(apps.folder / "one.jsonl")])] == [["claude-code", "one"]]
 
 
 def test_a_batch_that_was_not_written_is_read_again(apps, store):

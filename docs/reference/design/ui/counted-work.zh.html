@@ -24,7 +24,7 @@
 <p>单次运行偶尔仍会超出，例如两个读取方在同一时刻各自构建同一内容；门禁会再计数一次，只拒绝两次都超出的计数。</p>
 <p>父提交也超出时，拒绝改动在此之上又增加的部分。没有预算的计数按 0 要求。失败时输出：</p>
 <pre translate="no"><code>send: files_opened is over its budget
-    budget 155 (up to 170 passes), now 450; grew most: …/session_log.py read_appended: 156, was 15</code></pre>
+    budget 155 (up to 170 passes), now 450; grew most: …/session_lock.py ConversationLock._flock: 320, was 25</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">目的</th><th scope="col">做法</th></tr></thead>
 <tbody>

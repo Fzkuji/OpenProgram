@@ -30,13 +30,15 @@ import {
 } from "react";
 
 import { useSessionStore } from "@/lib/session-store";
-import { useSkills } from "@/lib/abilities/skills-store";
-import { useStartupReady } from "@/lib/net/use-startup-ready";
+import { skillHref, useSkills } from "@/lib/abilities/skills-store";
+import { onStartupReady } from "@/lib/net/startup-ready";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
+import { navigate } from "@/lib/nav/navigate";
 
+import { mentionScopeParams, type MentionScope } from "../attach/mention/at-mention";
 import { SLASH_COMMANDS, type SlashCommand, type SlashContext, type SlashOutcome } from "./slash-commands";
 
 interface PluginCommand {
@@ -65,7 +67,9 @@ const ANIM_MS = 380;
 
 /** What the submitting composer supplies: its run state and send paths. */
 /** GET /api/commands and the older /api/plugins/commands. */
-interface CommandsReply<C> { commands?: C[] }
+interface CommandsReply<C> { commands?: C[]; untrusted_skills?: UntrustedSkill[] }
+/** A skill of the chat's project that no chat is offered yet. */
+interface UntrustedSkill { name: string; description: string; source: string; project_id: string }
 /** POST /api/commands/invoke. */
 interface CommandInvokeReply { ok?: boolean; kind?: string; rendered?: unknown }
 
@@ -90,6 +94,9 @@ interface UseSlashMenuArgs {
   openContextPanel?: () => void;
   /** Split-view pane: target this session instead of the focused one. */
   boundSessionId?: string | null;
+  /** The chat the commands are for: its project adds its own. A chat that
+   *  is not created yet names the project picked for it. */
+  chat?: MentionScope | null;
   /** True when the conversation runs in an external harness (Codex, Claude Code, …). */
   outsideHarness?: boolean;
 }
@@ -118,7 +125,7 @@ export interface SlashMenuHook {
   runCommand: (text: string, submitter: Submitter & { setInput?: SlashContext["setInput"] }) => SlashOutcome;
 }
 
-export function useSlashMenu({ input, textareaRef, send, openContextPanel, boundSessionId, outsideHarness = false }: UseSlashMenuArgs): SlashMenuHook {
+export function useSlashMenu({ input, textareaRef, send, openContextPanel, boundSessionId, chat = null, outsideHarness = false }: UseSlashMenuArgs): SlashMenuHook {
   const focusedSessionId = useSessionStore((s) => s.currentSessionId);
   // A split-view pane targets its own session; unbound follows focus.
   const currentSessionId = boundSessionId ?? focusedSessionId;
@@ -132,7 +139,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
     [boundSessionId, setComposerInputUnbound, setComposerInputFor],
   );
   const skills = useSkills((s) => s.skills);
-  const fetchSkills = useSkills((s) => s.fetchSkills);
+  const skillChanges = useSkills((s) => s.changes);
 
   // Unified slash-command list — plugin + user + project layers
   // arrive through ``/api/commands``. The legacy
@@ -140,36 +147,48 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   // host that hasn't restarted onto the new registry yet.
   const [unifiedCommands, setUnifiedCommands] = useState<UnifiedCommand[]>([]);
   const [pluginCommands, setPluginCommands] = useState<PluginCommand[]>([]);
+  const [untrustedSkills, setUntrustedSkills] = useState<UntrustedSkill[]>([]);
 
   // The menu shows once a `/` is typed: the lists behind it are read then, or
-  // after what the first screen shows, whichever comes first.
-  const settled = useStartupReady();
-  const wanted = settled || input.trimStart().startsWith("/");
+  // after what the first screen shows, whichever comes first. Another chat
+  // can be of another project, and a skill can change: the list is read again
+  // when a `/` is typed after that, never for a chat that is only opened.
+  const typing = input.trimStart().startsWith("/");
+  const chatQuery = mentionScopeParams(chat, new URLSearchParams()).toString();
+  const commandsUrl = chatQuery ? `/api/commands?${chatQuery}` : "/api/commands";
+  const readFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!wanted) return;
-    if (skills.length === 0) fetchSkills();
-    fetch("/api/commands")
-      .then(async (r) => (r.ok ? await r.json() as CommandsReply<UnifiedCommand> : null))
-      .then((d) => {
-        if (d && Array.isArray(d.commands)) {
-          setUnifiedCommands(d.commands);
-          return true;
-        }
-        return false;
-      })
-      .then((hit) => {
-        if (hit) return;
-        // Fallback: pre-Phase-1 backend.
-        fetch("/api/plugins/commands")
-          .then(async (r) => (r.ok ? await r.json() as CommandsReply<PluginCommand> : null))
-          .then((d) => {
-            if (d && Array.isArray(d.commands)) setPluginCommands(d.commands);
-          })
-          .catch(() => { /* offline / not wired — ignore */ });
-      })
-      .catch(() => { /* offline / not wired — ignore */ });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wanted]);
+    const key = `${commandsUrl}#${skillChanges ?? 0}`;
+    const read = () => {
+      if (readFor.current === key) return;
+      readFor.current = key;
+      fetch(commandsUrl)
+        .then(async (r) => (r.ok ? await r.json() as CommandsReply<UnifiedCommand> : null))
+        .then((d) => {
+          if (readFor.current !== key) return true;
+          if (d && Array.isArray(d.commands)) {
+            setUnifiedCommands(d.commands);
+            setUntrustedSkills(Array.isArray(d.untrusted_skills) ? d.untrusted_skills : []);
+            return true;
+          }
+          return false;
+        })
+        .then((hit) => {
+          if (hit) return;
+          // Fallback: pre-Phase-1 backend.
+          void useSkills.getState().fetchSkills();
+          fetch("/api/plugins/commands")
+            .then(async (r) => (r.ok ? await r.json() as CommandsReply<PluginCommand> : null))
+            .then((d) => {
+              if (d && Array.isArray(d.commands)) setPluginCommands(d.commands);
+            })
+            .catch(() => { /* offline / not wired — ignore */ });
+        })
+        .catch(() => { /* offline / not wired — ignore */ });
+    };
+    if (typing) read();
+    else if (readFor.current === null) return onStartupReady(read);
+  }, [typing, commandsUrl, skillChanges]);
 
   const [query, setQuery] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
@@ -219,7 +238,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   const skillCommands = useMemo<SlashCommand[]>(() => {
     if (unifiedCommands.length > 0) return [];
     return skills
-      .filter((s) => s.enabled)
+      .filter((s) => s.enabled && s.trusted !== false)
       .map<SlashCommand>((s) => ({
         name: "/" + s.name,
         source: "skill",
@@ -237,6 +256,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   // rendered prompt. The composer drops the rendered text into the
   // textarea so the user can review before sending (consistent with
   // how the legacy plugin slash commands behaved).
+  const draftProjectId = chat?.projectId ?? null;
   const unifiedSlashCommands = useMemo<SlashCommand[]>(() => {
     // A name the composer runs itself (/keybindings opens Settings) wins,
     // as the terminal UI's own commands win there.
@@ -261,7 +281,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
           void fetch("/api/commands/invoke", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text, session_id: sessionId }),
+            body: JSON.stringify({ text, session_id: sessionId, ...(draftProjectId ? { project_id: draftProjectId } : {}) }),
           })
             .then(async (r) => (r.ok ? await r.json() as CommandInvokeReply : null))
             .then((res) => {
@@ -277,7 +297,22 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
           return true;
         },
       }));
-  }, [unifiedCommands]);
+  }, [unifiedCommands, draftProjectId]);
+
+  // A skill that came with the project and that nobody has trusted yet: the
+  // entry opens its page, where it can be read and trusted.
+  const untrustedCommands = useMemo<SlashCommand[]>(() => untrustedSkills.map((s) => ({
+    name: "/" + s.name,
+    source: "skill",
+    description: translateText(
+      `Not trusted yet: read it on its page first. ${s.description}`,
+      `尚未信任：请先在它的页面阅读。${s.description}`,
+    ),
+    run() {
+      navigate(skillHref(s.name, { projectId: s.project_id, source: s.source }));
+      return true;
+    },
+  })), [untrustedSkills]);
 
   // Legacy fallback (only populated if /api/commands didn't respond).
   const pluginSlashCommands = useMemo<SlashCommand[]>(() => {
@@ -300,10 +335,11 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
         ...unifiedSlashCommands,
         ...pluginSlashCommands,
         ...skillCommands,
+        ...untrustedCommands,
       ],
       { outsideHarness },
     ),
-    [unifiedSlashCommands, pluginSlashCommands, skillCommands, outsideHarness],
+    [unifiedSlashCommands, pluginSlashCommands, skillCommands, untrustedCommands, outsideHarness],
   );
 
   const matches = useMemo<SlashCommand[]>(() => {

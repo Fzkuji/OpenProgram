@@ -35,7 +35,7 @@
   <li class="flow-end"><strong>tool → model call</strong><small>Nesting under reply 2</small></li>
 </ol>
 </figure>
-<p class="note">Arrows point at the edge's target. One node per user message, model call, function or tool call. Transcript and call tree are two views of this per-session, append-only record; any past call re-renders as the model saw it.</p>
+<p class="note">Arrows point at the edge's target. One node per user message, model call, function or tool call. Transcript and call tree are two views of this record, one per session; any past call re-renders as the model saw it.</p>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Detail</th></tr></thead>
@@ -148,7 +148,7 @@
 <thead><tr><th scope="col">Finalization on error</th><th scope="col">Runs</th></tr></thead>
 <tbody>
 <tr><th scope="row">Git, project and shadow-git commits, snapshot eviction</th><td>Yes: no timeline hole, a retry has a committed predecessor</td></tr>
-<tr><th scope="row">Context-commit backfill, usage feedback, auto-titling</th><td>No: they presuppose a reply</td></tr>
+<tr><th scope="row">Usage feedback, auto-titling</th><td>No: they presuppose a reply</td></tr>
 </tbody>
 </table>
 
@@ -306,12 +306,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">SessionLog</code></th><td>One append-only log per session under <code translate="no">&lt;state&gt;/projects/&lt;project_id&gt;/chats/&lt;id&gt;/</code></td></tr>
-<tr><th scope="row"><code translate="no">SessionMemoryIndex</code></th><td>Per session, lazy; node-by-id and children-by-predecessor</td></tr>
+<tr><th scope="row">Record</th><td>One SQLite file per session, <code translate="no">&lt;state&gt;/conversations/&lt;id&gt;/record.sqlite</code> (<a href="../session/conversation-record.html">conversation record</a>). Content and edges of a node are written once</td></tr>
+<tr><th scope="row">Lookups</th><td>Nodes by id, children by <code translate="no">predecessor</code> and by <code translate="no">caller</code> are indexes of that file</td></tr>
 <tr><th scope="row"><code translate="no">head_id</code>, branch names</th><td>Session fields</td></tr>
-<tr><th scope="row">Store scope</th><td>Raw nodes and meta; context commits belong to the commit subsystem</td></tr>
+<tr><th scope="row">Store scope</th><td>Raw nodes and meta</td></tr>
 <tr><th scope="row"><code translate="no">Agent</code> method body</th><td>Runs in a spawned subprocess (a fork would crash on the first BLAS call once PyTorch/libomp is loaded), so stop can SIGKILL the process group</td></tr>
-<tr><th scope="row">Its code subtree</th><td>Written by the subprocess's own SessionStore; the parent then invalidates its cache. The one truth for a function call: WebSocket frame and refresh load give the same card</td></tr>
+<tr><th scope="row">Its code subtree</th><td>Written by the subprocess's own SessionStore into the same record; the parent then looks for it at once (<code translate="no">invalidate_cache</code>) and tells the open pages. The one truth for a function call: WebSocket frame and refresh load give the same card</td></tr>
 </tbody>
 </table>
 

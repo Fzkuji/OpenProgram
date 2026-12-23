@@ -47,6 +47,15 @@
 </tbody>
 </table>
 
+<h2 id="compressed-files">压缩文件</h2>
+<p>构建的最后一步在 <code translate="no">_next/static/</code> 的每个脚本、样式、JSON 和 SVG 旁边写出 Brotli 和 gzip 文件（<code translate="no">.br</code>、<code translate="no">.gz</code>），从 500 字节起（<code translate="no">apps/web/scripts/runtime/compress-static.mjs</code>）。它们属于导出：wheel、App 和部署随导出一起复制。</p>
+<dl class="pairs">
+<dt>发送</dt><dd>另一台电脑上的浏览器按 <code translate="no">Accept-Encoding</code> 得到磁盘上现成的文件，Brotli 优先。浏览器只在 HTTPS 上接受 Brotli。本机建立的连接得到原文件。Worker 运行时不压缩这些文件。</dd>
+<dt>页面</dt><dd>发送时用 gzip 压缩。内容安全策略按哈希允许页面自己的脚本，Worker 从页面文本中算出哈希（<code translate="no">owner_auth.py</code>）；如果发送压缩好的文件，就没有脚本被允许，页面会是空白。</dd>
+<dt>成本</dt><dd>最高级别的 Brotli 压缩整个导出约需一分钟处理器时间，分到所有核心。<code translate="no">.next/cache/compressed/</code> 按内容保存结果，所以开发部署只压缩改过的文件。导出增加 19 MB，wheel 和 App 的下载也增加这么多。</dd>
+<dt>上限</dt><dd><code translate="no">python -m scripts.testing.perf first-screen</code> 打开每个主要页面，累加到第一屏为止请求的所有文件，按发送时的大小计算。开发部署把它和<a href="../ui/performance-architecture.html#gates">包体预算</a>一起运行。</dd>
+</dl>
+
 <h2 id="identical-rebuilds">重建结果一致</h2>
 <p>同一个提交在任何目录里都构建出相同的导出；在 Windows 上，要在同一个目录里。更新和本地构建的版本按内容共用文件；无故变化的文件会被重新下载和保存。</p>
 <table class="stack fixed">

@@ -18,7 +18,7 @@ tests/component/runtime/test_process_liveness.py
 tests/component/runtime/test_local_backend_process_tree.py
 tests/component/runtime/test_git_bash_source_transport.py
 tests/component/agent/jobs/test_job_cancel_projection_race.py
-tests/component/store/session/test_session_store_close.py
+tests/component/store/record/test_database.py
 tests/unit/core/test_windows_worker_service.py
 tests/component/security/test_sandbox.py
 tests/component/config/test_formal_release_updates.py
@@ -41,7 +41,7 @@ tests/unit/store/file_history/test_shadow_git.py
 tests/component/store/file_history/test_shadow_git_stdin.py
 tests/component/providers/gateway/test_codex_without_a_shell_profile.py
 tests/unit/store/record
-tests/component/store/record/test_costs.py
+tests/component/store/record/test_record_costs.py
 tests/component/store/record/test_damage.py
 tests/component/store/record/test_database.py
 tests/component/store/record/test_removal.py

@@ -16,9 +16,9 @@ export {forgetSessionAndRefocus} from './lib/tabs/navigation/open-session';
 export {handleViewClosed} from './lib/runtime-bridge/session/transcript-updates';
 export {acceptSessionLoad,requestSessionLoad,disposeSessionLoads} from './lib/runtime-bridge/session/session-load';
 export {seedTurnWindow,loadSessionHistoryWindow,registerHistoryViewport,retrySessionHistory} from './lib/runtime-bridge/session/session-history-loader';
-export {runtimeState,setSocket} from './lib/runtime-bridge/state';
+export { setSocket } from './lib/net/ws/socket';
 export {useSessionStore,selectRow} from './lib/session-store';
-export {createHistoryFragmentDecoder} from './lib/net/ws/history-fragments';
+export {createHistoryFragmentDecoder} from './lib/chat/transcript/model/history-fragments';
 export {acceptRunFrame} from "./lib/chat/decisions/run-seq";
 export {holdsHistoryWindow,registerSessionHistory,updateSessionHistory,useSessionHistory} from './lib/chat/history/session-history';
 export {peekTakeLatest,lastSettledTakeLatest} from './lib/chat/history/chat-scroll';
@@ -26,7 +26,7 @@ export {setFollowLock} from './lib/chat/history/history-viewport';
 export {useCenterTabs} from './lib/tabs/center-tabs-store';
 `,resolveDir:root},bundle:true,format:'esm',platform:'node',packages:'external',tsconfig:join(root,'tsconfig.json'),outfile:join(dir,'test.mjs')});
 const fragment=(decoder,data)=>decoder.receive(JSON.stringify({type:'history_fragment',data}));
-const {disposeConversationListReads,persistBranchSettings,pendingBranchSettings,forgetSessionAndRefocus,acceptSessionLoad,requestSessionLoad,handleViewClosed,isWsRequestPending,disposeSessionLoads,seedTurnWindow,peekTakeLatest,lastSettledTakeLatest,setFollowLock,registerHistoryViewport,retrySessionHistory,loadSessionHistoryWindow,loadOlderSessionHistory,loadSessionData,runtimeState,setSocket,useSessionStore,selectRow,createHistoryFragmentDecoder,registerSessionHistory,updateSessionHistory,useSessionHistory,holdsHistoryWindow,useCenterTabs}=await import(pathToFileURL(join(dir,'test.mjs')));
+const {disposeConversationListReads,persistBranchSettings,pendingBranchSettings,forgetSessionAndRefocus,acceptSessionLoad,requestSessionLoad,handleViewClosed,isWsRequestPending,disposeSessionLoads,seedTurnWindow,peekTakeLatest,lastSettledTakeLatest,setFollowLock,registerHistoryViewport,retrySessionHistory,loadSessionHistoryWindow,loadOlderSessionHistory,loadSessionData,setSocket,useSessionStore,selectRow,createHistoryFragmentDecoder,registerSessionHistory,updateSessionHistory,useSessionHistory,holdsHistoryWindow,useCenterTabs}=await import(pathToFileURL(join(dir,'test.mjs')));
 test('large Unicode response is dispatched only when all ordered fragments arrive',()=>{
  const decoder=createHistoryFragmentDecoder();
  const original=JSON.stringify({type:'session_loaded',data:{id:'s',messages:['中文😀'.repeat(500000)]}});
@@ -62,7 +62,7 @@ function turnSocket(){
 const turn=(id,fields={})=>({id,rows:[{id,role:'assistant',rowKind:'assistant',content:`${id} from the page`,status:'done',...fields}]});
 const turnWindow=(start,end,total,extra={})=>({head_id:'head',revision:4,start,end,total,before:start?`t${start}`:null,after:end<total?`t${end-1}`:null,...extra});
 function openTurns(id,turns,window,rows=turns.flatMap(t=>t.rows)){
- runtimeState.currentSessionId='other';runtimeState.conversations[id]={id};
+ useSessionStore.setState({ currentSessionId: 'other' });
  useSessionStore.getState().applyRead(id,rows);seedTurnWindow(id,turns,window);registerSessionHistory(id,window);
 }
 test('an older page lands before the held rows, and a page answering an earlier read is dropped',async()=>{
@@ -72,7 +72,7 @@ test('an older page lands before the held rows, and a page answering an earlier 
  reply({id,turns:[turn('t9')],window:turnWindow(9,10,20)});
  assert.equal(await load,undefined);
  assert.deepEqual(useSessionStore.getState().messageOrder[id],['t9','t10']);
- assert.equal(runtimeState.currentSessionId,'other');
+ assert.equal(useSessionStore.getState().currentSessionId,'other');
  const stale=loadOlderSessionHistory(id);
  registerSessionHistory(id,turnWindow(10,11,20,{before:'t10',revision:9}));
  reply({id,turns:[turn('stale')],window:turnWindow(8,9,20)});
@@ -83,7 +83,7 @@ test('an older page lands before the held rows, and a page answering an earlier 
 });
 
 test('a first read completes before interleaved terminal updates are applied',()=>{
- runtimeState.currentSessionId='other';
+ useSessionStore.setState({ currentSessionId: 'other' });
  const id='fragment-live';
  loadSessionData({id,turns:[turn('running-row',{content:'initial',status:'running'})],window:turnWindow(0,1,1)});
  const decoder=createHistoryFragmentDecoder();
@@ -208,14 +208,14 @@ for (const snapshot of ['present', 'missing', 'other-session']) {
   const {ws}=turnSocket();
   t.after(()=>{disposeConversationListReads(ws);setSocket(null);});
   const id=`v3-open-${snapshot}`;
-  runtimeState.currentSessionId='other';
+  useSessionStore.setState({ currentSessionId: 'other' });
   const branches=snapshot==='missing' ? undefined : {
    session_id:snapshot==='present' ? id : 'different-conversation',branches:[],
   };
   loadSessionData({id,turns:[turn('t1')],window:turnWindow(1,2,2),graph:[],head_id:'t1',branches});
   assert.deepEqual(useSessionStore.getState().messageOrder[id],['t1']);
-  assert.equal(runtimeState.conversations[id].messages,undefined);
-  assert.equal(runtimeState.conversations[id].turns,undefined);
+  assert.equal(useSessionStore.getState().conversations[id].messages,undefined);
+  assert.equal(useSessionStore.getState().conversations[id].turns,undefined);
   assert.equal(holdsHistoryWindow(useSessionHistory.getState().pages[id]),true);
   assert.equal(holdsHistoryWindow(undefined),false);
   assert.deepEqual(ws.sent,snapshot==='present' ? [] : [
@@ -229,7 +229,7 @@ test('a chat trimmed from the client closes its view on the server',t=>{
  t.after(()=>storageDescriptor?Object.defineProperty(globalThis,'localStorage',storageDescriptor):delete globalThis.localStorage);
  const closed=[];
  class Socket extends EventTarget {static OPEN=1;readyState=1;send(text){const m=JSON.parse(text);if(m.action==='close_view')closed.push(m.view);}}
- globalThis.WebSocket=Socket;setSocket(new Socket());t.after(()=>setSocket(null));runtimeState.currentSessionId='other';
+ globalThis.WebSocket=Socket;setSocket(new Socket());t.after(()=>setSocket(null));useSessionStore.setState({ currentSessionId: 'other' });
  for(let i=0;i<10;i++)loadSessionData({id:`v3-close-${i}`,turns:[turn(`close-${i}`)],window:turnWindow(0,1,1),graph:[],head_id:`close-${i}`});
  assert.ok(closed.includes('v3-close-0'));
 });
@@ -488,7 +488,7 @@ test('forgetting a session before the first window retires only that read and pr
   const { ws } = turnSocket();
   t.after(() => { disposeSessionLoads(ws); setSocket(null); });
   const id = 'first-visit-removed', peer = 'visible-peer';
-  runtimeState.currentSessionId = 'other';
+  useSessionStore.setState({ currentSessionId: 'other' });
   useSessionStore.getState().upsertConversation({id, title: 'First'});
   useSessionStore.getState().upsertConversation({id: peer, title: 'Peer'});
   const release = registerHistoryViewport(peer, {}, 'peer:' + peer);
@@ -518,7 +518,7 @@ test('forgetting a session before the first window retires only that read and pr
 function readAfterSettings(t, id) {
   const { ws } = turnSocket();
   t.after(() => { disposeSessionLoads(ws); setSocket(null); });
-  runtimeState.currentSessionId = 'other';
+  useSessionStore.setState({ currentSessionId: 'other' });
   t.mock.method(globalThis, 'fetch', async () => Response.json({}));
   const before = globalThis.window;
   globalThis.window = Object.assign(new EventTarget(), {

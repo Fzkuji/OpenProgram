@@ -3,20 +3,17 @@ from __future__ import annotations
 
 import logging
 import os
-import stat
-from collections import deque
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
-from openprogram.host._platform.filesystem import (
-    deep_directory, filesystem_path, is_link_metadata, plain_path, resolved_path, under,
-)
-
+from . import workspace_scan
 from .paths import names_one_file, recorded_path
 from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after
 from .store import CheckpointStore
+from .workspace_scan import SeenFile
 
 _log = logging.getLogger(__name__)
 
@@ -234,171 +231,21 @@ def checkpoint_abort_edit(abs_path: str, error: str | None = None) -> None:
         _register(shim, turn_id, propagate=False)
 
 
-_BASH_SKIP_DIRS = frozenset({
-    ".git", ".hg", ".svn", "node_modules", ".venv", "venv",
-    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-    ".file-recovery", "dist", "build",
-})
-_BASH_MAX_FILE_BYTES = 512 * 1024
-_BASH_MAX_FILES = 4096
-_BASH_MAX_CONTENT_BYTES = 4 * 1024 * 1024
 _BASH_MAX_RECORDED = 64
 
 
-#: Windows' attributes ``OFFLINE`` and ``RECALL_ON_DATA_ACCESS``: the content is
-#: not on this computer, and reading it makes OneDrive or the like download it.
-_NOT_HERE = 0x1000 | 0x400000
-
-
-def _read_regular_nofollow(fp: Path, st: os.stat_result) -> bytes | None:
-    if getattr(st, "st_file_attributes", 0) & _NOT_HERE:
-        return None
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    try:
-        fd = os.open(filesystem_path(fp), flags)
-    except OSError:
-        return None
-    try:
-        fst = os.fstat(fd)
-        if (
-            not stat.S_ISREG(fst.st_mode)
-            or fst.st_nlink != 1
-            or fst.st_dev != st.st_dev
-            or fst.st_ino != st.st_ino
-            or fst.st_size > _BASH_MAX_FILE_BYTES
-        ):
-            return None
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > _BASH_MAX_FILE_BYTES:
-                return None
-            chunks.append(chunk)
-        return b"".join(chunks)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-
-
-def _scan_root(workdir: str | Path, real: str) -> str:
-    """The folder a shell scan names files under; ``real`` is ``workdir`` with links resolved.
-
-    Links are resolved, because a rewind refuses a path that goes through one.
-    Windows also resolves a mapped or substituted drive to what it stands for;
-    a tool names the same file by the drive letter, so the letter is kept.
-    """
-    if os.name != "nt":
-        return real
-    given = Path(recorded_path(str(workdir)))
-    if given.drive.casefold() == Path(real).drive.casefold():
-        return real
-    try:
-        linked = any(is_link_metadata(os.lstat(filesystem_path(part))) for part in (given, *given.parents))
-    except OSError:
-        return real
-    return real if linked else str(given)
-
-
-class _SeenFile(NamedTuple):
-    signature: tuple[int, int, int, int]
-    info: os.stat_result
-    content: bytes | None = None
-
-    @property
-    def mode(self) -> str:
-        return f"{stat.S_IMODE(self.info.st_mode):04o}"
-
-
-def _entry_stat(entry: os.DirEntry) -> os.stat_result:
-    # DirEntry.stat leaves the link count and file id at 0 on Windows.
-    return os.lstat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)
-
-
-def _keeps_program_state(folder: str) -> bool:
-    """Whether a folder in the user's home folder belongs to programs, not to the user's work."""
-    name = os.path.basename(folder)
-    return name.startswith(".") or name in {"Library", "AppData"}
-
-
 def _scan_bash_workdir(
-    workdir: str | Path, *, max_files: int = _BASH_MAX_FILES,
-) -> tuple[dict[str, _SeenFile], bool]:
-    """Every ordinary file's stat, folders nearest the root first, and whether some were left out.
-
-    A conversation without a project works in the user's home folder. There,
-    folders of program state are not opened: other programs write to them all
-    the time, they hold credentials, and macOS asks the user before one
-    application opens another's data.
-    """
-    real = resolved_path(workdir)
-    root = _scan_root(workdir, real)
-    home = os.path.realpath(os.path.expanduser("~"))
-    if root != real and under(home, real):
-        home = str(Path(root, home[len(real):].lstrip(os.sep)))
-    # Spelled so that folders at any depth open on Windows.
-    home = str(deep_directory(home))
-    seen: dict[str, _SeenFile] = {}
-    folders = deque([str(deep_directory(root))])
-    opened = 0
-    while folders:
-        opened += 1
-        if opened > max_files:
-            return seen, True
-        folder = folders.popleft()
-        try:
-            with os.scandir(folder) as listing:
-                entries = sorted(listing, key=lambda entry: entry.name)
-        except OSError:
-            continue
-        for entry in entries:
-            try:
-                if entry.is_dir(follow_symlinks=False):
-                    # A junction is a folder to Windows; like a link, it is not entered.
-                    if entry.is_junction():
-                        continue
-                    if entry.name not in _BASH_SKIP_DIRS and not (
-                        folder == home and _keeps_program_state(entry.path)
-                    ):
-                        folders.append(entry.path)
-                    continue
-                info = _entry_stat(entry)
-            except OSError:
-                continue
-            if not stat.S_ISREG(info.st_mode):
-                continue
-            if len(seen) >= max_files:
-                return seen, True
-            seen[plain_path(entry.path)] = _SeenFile(
-                (info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino), info,
-            )
-    return seen, False
-
-
-def _keep_contents(seen: dict[str, _SeenFile], max_total_bytes: int) -> None:
-    """Read files into the scan until the budget is spent, last modified first.
-
-    A command most often changes files that were changed recently.
-    """
-    left = max_total_bytes
-    for path, item in sorted(seen.items(), key=lambda row: row[1].info.st_mtime_ns, reverse=True):
-        if item.info.st_size > min(left, _BASH_MAX_FILE_BYTES):
-            continue
-        content = _read_regular_nofollow(Path(path), item.info)
-        if content is not None:
-            seen[path] = item._replace(content=content)
-            left -= len(content)
+    workdir: str | Path, *, max_files: int = workspace_scan.MAX_FILES,
+) -> tuple[dict[str, SeenFile], bool]:
+    scan = workspace_scan.workspace(workdir).scan(max_files)
+    return scan.files, scan.truncated
 
 
 def prepare_bash_checkpoint(
     workdir: str | Path | None,
     *,
-    max_files: int = _BASH_MAX_FILES,
-    max_total_bytes: int = _BASH_MAX_CONTENT_BYTES,
+    max_files: int = workspace_scan.MAX_FILES,
+    max_total_bytes: int = workspace_scan.MAX_CONTENT_BYTES,
 ) -> dict[str, Any] | None:
     """Capture bounded pre-bash file bytes when an active session turn can record rewind history."""
     if not workdir or os.environ.get("OPENPROGRAM_BASH_CHECKPOINT", "1").strip() == "0":
@@ -410,62 +257,103 @@ def prepare_bash_checkpoint(
             return None
         # Read first: a write by another conversation from here on is later.
         sequence = current_mutation_sequence()
-        files, truncated = _scan_bash_workdir(workdir, max_files=max_files)
-        _keep_contents(files, max_total_bytes)
-        return {"files": files, "truncated": truncated, "sequence": sequence, "max_files": max_files}
+        workspace = workspace_scan.workspace(workdir)
+        scan = workspace.scan(max_files)
+        workspace.keep_contents(scan, max_total_bytes)
+        return {"scan": scan, "sequence": sequence, "max_files": max_files}
     except Exception:
         _log.debug("prepare_bash_checkpoint skipped", exc_info=True)
         return None
 
 
-def _paired_by_file(
-    before: dict[str, _SeenFile], after: dict[str, _SeenFile],
-) -> dict[str, _SeenFile]:
-    """``before`` with each file under its path in ``after``, also when only its name's case changed."""
-    if os.name != "nt":
+def _paired_by_file(before: workspace_scan.Scan, after: workspace_scan.Scan) -> workspace_scan.Scan:
+    """``before`` with each path as ``after`` spells it, also when only the case of a name changed."""
+    if os.name != "nt" or before.files.keys() == after.files.keys():
         return before
-    names = {os.path.normcase(path): path for path in after}
-    if len(names) < len(after) or len({os.path.normcase(path) for path in before}) < len(before):
+
+    def paths(scan: workspace_scan.Scan) -> set[str]:
+        found = {*scan.files, *scan.listings}
+        for listing in scan.listings.values():
+            found.update(listing.files, listing.folders, listing.skipped)
+        return found
+
+    now, then = paths(after), paths(before)
+    names = {os.path.normcase(path): path for path in now}
+    if len(names) < len(now) or len({os.path.normcase(path) for path in then}) < len(then):
         return before  # A folder set to tell names apart by case.
-    return {names.get(os.path.normcase(path), path): item for path, item in before.items()}
+    spelled = {path: names.get(os.path.normcase(path), path) for path in then}
+    return before._replace(
+        files={spelled[path]: item for path, item in before.files.items()},
+        listings={spelled[folder]: listing._replace(**{
+            kind: tuple(sorted(spelled[path] for path in getattr(listing, kind)))
+            for kind in ("files", "folders", "skipped")
+        }) for folder, listing in before.listings.items()},
+    )
 
 
 def _bash_differences(
-    before: dict[str, _SeenFile], after: dict[str, _SeenFile], *, truncated: bool,
+    before: workspace_scan.Scan, after: workspace_scan.Scan, *,
+    from_git: Callable[[dict[str, SeenFile]], dict[str, bytes]] = lambda _files: {},
+    learn: Callable[[str, SeenFile, bytes], None] = lambda *_read: None,
 ) -> tuple[list[tuple[str, bytes | None, bytes | None, str, str]], list[str]]:
-    """``(changes, paths whose content before or after was not kept)``."""
+    """``(changes, paths whose content before or after was not kept)``.
+
+    ``from_git`` finds the earlier contents of files whose content was not
+    kept; ``learn`` is told what was read of a changed file.
+    """
     changes: list[tuple[str, bytes | None, bytes | None, str, str]] = []
     unsaved: list[str] = []
-    left = _BASH_MAX_CONTENT_BYTES
-    for path in sorted(set(before) | set(after)):
-        old, new = before.get(path), after.get(path)
+    unread: dict[str, tuple[SeenFile, SeenFile | None]] = {}
+    left = workspace_scan.MAX_CONTENT_BYTES
+
+    def compare(path: str, old: SeenFile | None, new: SeenFile | None, kept: bytes | None) -> None:
+        nonlocal left
+        content = None
+        if new is not None and new.size <= min(left, workspace_scan.MAX_FILE_BYTES):
+            content = workspace_scan.read_seen(path, new)
+        if new is not None and content is None:
+            unsaved.append(path)
+            return
+        if content is not None:
+            learn(path, new, content)
+        if old is not None and new is not None and kept == content:
+            return
+        left -= len(content or b"")
+        if len(changes) >= _BASH_MAX_RECORDED:
+            unsaved.append(path)
+            return
+        changes.append((
+            path, kept, content, old.mode if old else "0644", new.mode if new else "0644",
+        ))
+
+    for path in after.changed_since(before):
+        # A file missing in the later scan may be there: the scan was cut off,
+        # or Git stopped tracking it in a folder that is left out.
+        old, new = before.files.get(path), after.files.get(path) or workspace_scan.seen_now(path)
         if old is not None and new is not None:
             if old.signature == new.signature:
                 continue
             if old.content is None and old.signature[:2] == new.signature[:2]:
                 continue  # Only metadata changed.
-        elif truncated and (old is None or os.path.lexists(filesystem_path(path))):
-            # Which files a cut scan reaches depends on what else is there.
+        elif old is None and before.held_other(path):
+            unsaved.append(path)  # A link, say: its undo is not to delete the file.
             continue
+        elif old is None and not before.covered(path):
+            continue  # It may have been there before the command.
         if old is not None and old.content is None:
+            unread[path] = old, new
+            continue
+        compare(path, old, new, old.content if old else None)
+    # Kept contents come first, so that a command that changes more files
+    # than are recorded is recorded as it was without Git.
+    small = [path for path, (old, _new) in unread.items() if old.size <= workspace_scan.MAX_FILE_BYTES]
+    asked = {path: unread[path][0] for path in small[:_BASH_MAX_RECORDED - len(changes)]}
+    found = from_git(asked) if asked else {}
+    for path, (old, new) in unread.items():
+        if path in found:
+            compare(path, old, new, found[path])
+        else:
             unsaved.append(path)
-            continue
-        content = None
-        if new is not None and new.info.st_size <= min(left, _BASH_MAX_FILE_BYTES):
-            content = _read_regular_nofollow(Path(path), new.info)
-        if new is not None and content is None:
-            unsaved.append(path)
-            continue
-        if old is not None and new is not None and old.content == content:
-            continue
-        left -= len(content or b"")
-        if len(changes) >= _BASH_MAX_RECORDED:
-            unsaved.append(path)
-            continue
-        changes.append((
-            path, old.content if old else None, content,
-            old.mode if old else "0644", new.mode if new else "0644",
-        ))
     return changes, unsaved
 
 
@@ -484,10 +372,15 @@ def record_bash_mutations(
         return []
     recorded: list[str] = []
     try:
-        after, after_truncated = _scan_bash_workdir(workdir, max_files=pre_state["max_files"])
-        before = _paired_by_file(pre_state["files"], after)
-        truncated = bool(pre_state["truncated"] or after_truncated)
-        changes, unsaved = _bash_differences(before, after, truncated=truncated)
+        workspace = workspace_scan.workspace(workdir)
+        after = workspace.scan(pre_state["max_files"])
+        before: workspace_scan.Scan = _paired_by_file(pre_state["scan"], after)
+        truncated = before.truncated or after.truncated
+        changes, unsaved = _bash_differences(
+            before, after, learn=workspace.learn,
+            from_git=lambda files: workspace_scan.contents_from_git(workspace.root, before.index, files),
+        )
+        workspace_scan.bound_kept()
         reasons = {name for name, holds in (
             ("scan_limit", truncated), ("background", still_running),
         ) if holds}

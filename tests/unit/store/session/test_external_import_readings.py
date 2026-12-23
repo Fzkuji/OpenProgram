@@ -1,4 +1,4 @@
-"""Another app's conversation, read before the ledger is locked and passed on as JSON values."""
+"""Another app's conversation, read before the conversation here is locked and passed on as JSON values."""
 from __future__ import annotations
 
 import asyncio
@@ -14,13 +14,14 @@ import pytest
 
 from openprogram.state.store import SessionStore
 from openprogram.state.store.session.external_import import (
-    antigravity, app_sync, codex_sync, codex_threads, engine_turns, ledger, live, reading, sanitize, service, writer,
+    antigravity, app_sync, bring, codex, codex_sync, engine_turns, live, placing, service, shown, writer,
 )
-from openprogram.state.store.session.external_import.model import ANTIGRAVITY, CODEX, ExternalSession, ToolBlock, Turn
-from openprogram.state.store.session.external_import.reading import Reading, decode, encode, entry_state
+from openprogram.state.store.session.external_import.model import ANTIGRAVITY, ExternalSession, ToolBlock, Turn
+from openprogram.state.store.session.external_import.reading import Reading, decode, encode
 from tests.component.store.session import test_hermes_cursor_import as stores
 from tests.component.store.session.test_app_sync import DEEPSEEK_TURN, Apps, _ag_turn, _antigravity, _cc
 from tests.component.store.session.test_codex_sync import Codex, _turn as _codex_turn
+from tests.support.sources import converted, entries_of, entry_of, put_entry
 
 #: Shaped as a GitHub token; made here, it opens nothing.
 SECRET = "ghp_" + "a1B2" * 9
@@ -30,7 +31,7 @@ PICTURE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADh
 @pytest.fixture(autouse=True)
 def _apart_from_this_computer(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.store.session.external_import.app_removals.in_trash", lambda: set())
-    monkeypatch.setattr(codex_sync, "_folder_project", lambda _cwd: None)
+    monkeypatch.setattr(placing, "folder_project", lambda _cwd: None)
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
     monkeypatch.setattr(engine_turns, "running", {})
     monkeypatch.setattr(engine_turns, "_started", {})
@@ -198,7 +199,7 @@ class _CodexThread:
                                   for index in turns], updated=1000 + len(turns))
 
     def items(self):
-        return codex_threads.threads(self.codex.home)
+        return codex_sync.threads(self.codex.home)
 
 
 APPS = {
@@ -211,42 +212,40 @@ APPS = {
 # -- The two ways in --------------------------------------------------------------------
 
 
-def _sync(found, store, root, **kw):
-    module = codex_sync if found and isinstance(found[0], codex_threads.Thread) else app_sync
-    return module.sync(store=store, ledger_root=root, agent_id="main", found=found, **kw)
+def _sync(found, store, **kw):
+    return bring.sync(found, store=store, agent_id="main", **kw)
 
 
-def _entries(root):
-    return json.loads(json.dumps(ledger.Ledger(root).load().entries))
+def _entries(store):
+    return entries_of(store, *app_sync.APPS, "codex")
 
 
 def _name(item):
-    return f"{getattr(item, 'agent', CODEX)}:{item.id}"
+    return f"{item.agent}:{item.id}"
 
 
 def _read(item, entries, **kw):
     """``item`` as ``sync`` gets it from another process."""
-    read = codex_sync.read_thread if isinstance(item, codex_threads.Thread) else app_sync.read_item
-    text = json.dumps(encode(item, read(item, entries.get(_name(item)) or {}, **kw)))
+    text = json.dumps(encode(item, bring.read_item(item, entries.get(_name(item)) or {}, **kw)))
     assert SECRET not in text
     return decode(json.loads(text))
 
 
-def _sync_read(found, store, root):
+def _sync_read(found, store):
     """As the follower: read, sync, and read whole what was wanted. (results, how many were wanted)"""
-    results = _sync([_read(item, _entries(root)) for item in found], store, root)
-    wanted = {row.get("source_id") or row.get("thread_id") for row in results if row["status"] == "wanted"}
+    results = _sync([_read(item, _entries(store)) for item in found], store)
+    wanted = {row["source_id"] for row in results if row["status"] == "wanted"}
     results = [row for row in results if row["status"] != "wanted"]
-    again = [_read(item, _entries(root), whole=True) for item in found if item.id in wanted]
-    return results + _sync(again, store, root), len(wanted)
+    again = [_read(item, _entries(store), whole=True) for item in found if item.id in wanted]
+    return results + _sync(again, store), len(wanted)
 
 
 #: When something was written here; the rest is the source's.
 _OWN_TIMES = {"imported_at", "at", "synced_at"}
 
 
-def _held(store, root):
-    """Everything the store and the ledger hold, without the times and the place of this run."""
+def _held(store):
+    """Everything the store holds and knows of its sources, without the times and the place of this run."""
     folder = str(store.root_path)
 
     def plain(value):
@@ -261,10 +260,10 @@ def _held(store, root):
 
     sessions = {}
     for row in store.list_sessions(limit=100, include_archived=True):
-        nodes = store.read_index(row["id"], lambda index: [json.loads(json.dumps(vars(node), default=str))
+        nodes = store.read_index(row["id"], lambda index: [node.to_dict()
                                                            for node in index.nodes_by_id.values()])
         sessions[row["id"]] = {"row": store.get_session_meta(row["id"]), "nodes": nodes}
-    return plain(json.loads(json.dumps({"sessions": sessions, "ledger": _entries(root)}, default=str)))
+    return plain(json.loads(json.dumps({"sessions": sessions, "sources": _entries(store)}, default=str)))
 
 
 def _texts(store, session_id):
@@ -276,7 +275,7 @@ def test_a_claude_app_conversation_keeps_its_title_as_it_grows(tmp_path, make_st
     source, store = APPS["claude-app"](tmp_path / "source"), make_store("direct")
     for turns in ([0], [0, 1], [0, 1, 2]):
         source.write(turns)
-        _sync(source.items(), store, tmp_path / "ledger")
+        _sync(source.items(), store)
         assert [row["title"] for row in store.list_sessions(limit=9)] == ["About [secret removed]"]
 
 
@@ -288,29 +287,31 @@ def test_a_conversation_read_apart_is_the_one_sync_reads_itself(app, tmp_path, m
     direct, apart = make_store("direct"), make_store("apart")
     for turns, status in (([0], "created"), ([0], None), ([0, 1, 2, 3], "appended"), ([0, 1, 14, 15], "appended")):
         source.write(turns)
-        rows = _sync(source.items(), direct, tmp_path / "direct-ledger")
-        read_rows, _wanted = _sync_read(source.items(), apart, tmp_path / "apart-ledger")
+        rows = _sync(source.items(), direct)
+        read_rows, _wanted = _sync_read(source.items(), apart)
         assert read_rows == rows
         if status:
             assert [row["status"] for row in rows] == [status]
-        held = _held(apart, tmp_path / "apart-ledger")
-        assert held == _held(direct, tmp_path / "direct-ledger")
+        held = _held(apart)
+        assert held == _held(direct)
         assert held["sessions"] and SECRET not in json.dumps(held)
     [session_id] = held["sessions"]
     assert "[secret removed]" in json.dumps(_texts(apart, session_id))
 
 
 def test_only_what_a_sync_may_write_is_read(tmp_path, make_store) -> None:
-    source, store, root = _CodexThread(tmp_path), make_store(), tmp_path / "ledger"
+    source, store = _CodexThread(tmp_path), make_store()
     source.write([0, 1, 2])
-    _sync(source.items(), store, root)
-    [item] = [_read(item, _entries(root)) for item in source.items()]
-    assert item.reading.text is None  # as it stands, its rollout is not opened
+    _sync(source.items(), store)
+    [item] = [_read(item, _entries(store)) for item in source.items()]
+    assert item.reading.news is None  # as it stands, its rollout is not opened
 
     source.write([0, 1, 2, 3])
-    [item] = [_read(item, _entries(root)) for item in source.items()]
-    assert [turn.get("stub", False) for turn in item.reading.text["turns"]] == [True, True, False, False]
-    assert _sync([item], store, root)[0]["status"] == "appended"
+    [item] = [_read(item, _entries(store)) for item in source.items()]
+    news = item.reading.news
+    assert (news.first, news.position["turns"]) == (2, 4)       # the last one here, of which nothing is new, and the next
+    assert [(turn.skip, len(turn.blocks)) for turn in news.turns] == [(1, 0), (0, 1)]
+    assert _sync([item], store)[0]["status"] == "appended"
 
 
 # -- No text that was not cleaned ---------------------------------------------------------
@@ -325,139 +326,112 @@ def _raw_session():
                                SECRET)]) for index in range(3)])
 
 
-def test_a_turn_not_cleaned_of_secrets_is_passed_on_as_a_stub() -> None:
-    item = SimpleNamespace(agent="claude-code", id="s", title=f"About {SECRET}", cwd=None, updated_at=1.0, engine=True)
+def test_no_text_that_was_not_cleaned_is_passed_on() -> None:
     raw = _raw_session()
-    made = Reading(None, 0, entry_state({}))
-    made.carry(raw)
-    text = json.dumps(encode(item, made))
+    for turn in raw.turns:
+        turn.images = []
+    item = app_sync.Item(agent="claude-code", id="s", title=f"About {SECRET}", cwd=None, updated_at=1.0)
+    news = shown.everything(raw)
+    text = json.dumps(encode(item, Reading(None, 0, [], news)))
     assert SECRET not in text
-    known = decode(json.loads(text)).reading.session()
-    assert [(t.stub, t.user_text, t.fingerprint(), t.turn_id, bool(t.blocks)) for t in known.turns] == [
-        (True, "", t.fingerprint(), t.turn_id, True) for t in raw.turns]
-    assert {t.source_digest for t in known.turns} == {None}  # of an uncleaned reply, not even that
-
-    # What an append leaves untouched stays a stub, though the later turns were cleaned.
-    raw = _raw_session()
-    raw.turns[2].images = []
-    made.carry(sanitize.remove_secrets(raw, start=2))
-    text = json.dumps(encode(item, made))
-    assert SECRET not in text
-    known = decode(json.loads(text)).reading.session()
-    assert [t.stub for t in known.turns] == [True, True, False]
-    assert (known.turns[2].digest(), known.turns[2].fingerprint()) == (raw.turns[2].digest(), raw.turns[2].fingerprint())
-    with pytest.raises(reading.Wanted):
-        made.whole()
+    assert decode(json.loads(text)).reading.news == news
+    # What tells a turn from another is that of the text as it was read: a rule for secrets that changes later
+    # does not make another conversation of it.
+    assert [turn.fingerprint for turn in news.turns] == [turn.fingerprint() for turn in raw.turns]
 
 
-# -- Repairs made once --------------------------------------------------------------------
+# -- Conversations that came in before --------------------------------------------------------
 
 
-def _as_synced_before_repairs(store, session_id):
-    row = store.get_session_meta(session_id)["imported_from"]
-    store.update_session(session_id, imported_from={k: v for k, v in row.items() if k not in codex_sync.REPAIRED})
-
-
-@pytest.mark.parametrize("app", ["claude-app", "codex"])
-def test_a_repair_waits_for_the_transcript_it_needs(app, tmp_path, make_store) -> None:
-    source, store, root = APPS[app](tmp_path), make_store(), tmp_path / "ledger"
+@pytest.mark.parametrize("app", APPS)
+def test_a_converted_conversation_is_compared_once_and_followed_from_then_on(app, tmp_path, make_store) -> None:
+    """The conversion knows where the source was read to, and nothing of what was said there."""
+    source, store = APPS[app](tmp_path), make_store()
     source.write([0, 1])
-    [created] = _sync(source.items(), store, root)
-    _as_synced_before_repairs(store, created["session_id"])
+    [created] = _sync(source.items(), store)
+    agent, source_id = source.items()[0].agent, source.items()[0].id
+    before = _texts(store, created["session_id"])
+    put_entry(store, created["session_id"], agent, source_id, converted(entry_of(store, agent, source_id)))
+    assert _sync(source.items(), store) == []       # it stands as it was read: nothing is read again
 
-    def imported():
-        return store.get_session_meta(created["session_id"])["imported_from"]
-
-    for _ in range(4):
-        [row] = _sync([_read(item, _entries(root)) for item in source.items()], store, root)
-        assert row["status"] == "wanted"
-        assert not {"pictured", "named", "pictured_tries", "named_tries"} & imported().keys()
-    assert _sync([_read(item, _entries(root), whole=True) for item in source.items()], store, root) == []
-    assert imported()["pictured"] is imported()["named"] is True and "named_tries" not in imported()
+    source.write([0, 1, 2])
+    [row] = _sync(source.items(), store)
+    assert (row["status"], row["turns_added"], row["session_id"]) == ("appended", 1, created["session_id"])
+    assert _texts(store, created["session_id"])[:4] == before and len(store.list_branches(created["session_id"])) == 1
+    assert "digest" in entry_of(store, agent, source_id)
 
 
 @pytest.mark.parametrize("apart", [False, True])
-def test_a_transcript_that_cannot_be_read_is_no_failed_repair(apart, tmp_path, make_store, monkeypatch) -> None:
-    source, store, root = _Antigravity(tmp_path), make_store(), tmp_path / "ledger"
+def test_a_transcript_that_cannot_be_read_changes_nothing(apart, tmp_path, make_store, monkeypatch) -> None:
+    source, store = _Antigravity(tmp_path), make_store()
     source.write([0])
-    [created] = _sync(source.items(), store, root)
-    _as_synced_before_repairs(store, created["session_id"])
+    _sync(source.items(), store)
+    source.write([0, 1])
+    before = _held(store)
 
     def gone(_conversation):
         raise OSError(f"not readable: {SECRET}")
 
     with monkeypatch.context() as broken:
         broken.setattr(antigravity, "parse", gone)
-        for _ in range(codex_sync._REPAIR_TRIES + 1):
-            assert (_sync_read(source.items(), store, root)[0] if apart else _sync(source.items(), store, root)) == []
-    imported = store.get_session_meta(created["session_id"])["imported_from"]
-    assert not {"pictured", "named", "pictured_tries", "named_tries"} & imported.keys()
-    _sync_read(source.items(), store, root) if apart else _sync(source.items(), store, root)
-    assert store.get_session_meta(created["session_id"])["imported_from"]["named"] is True
+        [row] = _sync_read(source.items(), store)[0] if apart else _sync(source.items(), store)
+        assert row["status"] == "failed" and SECRET not in row["error"]
+    assert _held(store) == before
+    assert _sync(source.items(), store)[0]["turns_added"] == 1
 
 
-# -- Text the reading lacks, and readings that came too late --------------------------------
+# -- Readings that came too late, or lack something -------------------------------------------
 
 
 @pytest.mark.parametrize("app", ["antigravity", "codex"])
-def test_a_stub_is_never_written(app, tmp_path, make_store) -> None:
-    source, store, root = APPS[app](tmp_path), make_store(), tmp_path / "ledger"
+def test_a_reading_that_does_not_go_on_from_what_is_here_is_not_written(app, tmp_path, make_store) -> None:
+    source, store = APPS[app](tmp_path), make_store()
     source.write([0])
-    _sync(source.items(), store, root)
-    short = _entries(root)
+    _sync(source.items(), store)
     source.write([0, 1, 2])
-    _sync(source.items(), store, root)
-    far = _entries(root)
+    _sync(source.items(), store)
     source.write([0, 1, 2, 3])
-    [item] = [_read(item, far) for item in source.items()]
-    [name] = far
-
-    # The ledger counts one turn where the reading left three out.
-    with ledger.locked(root) as held:
-        held.put(*name.split(":"), short[name])
-    item.reading.seen = entry_state(short[name])
-    before = _held(store, root)
-    [row] = _sync([item], store, root)
-    assert row["status"] == "wanted" and _held(store, root) == before
+    [item] = [_read(item, _entries(store)) for item in source.items()]
 
     # Its conversation is not here at all: made anew, it needs every turn.
     elsewhere = make_store("elsewhere")
-    item.reading.seen = entry_state({})
-    [row] = _sync([item], elsewhere, tmp_path / "other-ledger")
-    assert row["status"] == "wanted" and elsewhere.list_sessions(limit=5) == []
-    assert _entries(tmp_path / "other-ledger") == {}
+    [row] = _sync([item], elsewhere)
+    assert row["status"] == "wanted" and elsewhere.list_sessions(limit=5) == [] and _entries(elsewhere) == {}
+    item.reading.seen = [None, None, None]
+    [row] = _sync([item], elsewhere)
+    assert row["status"] == "wanted" and elsewhere.list_sessions(limit=5) == [] and _entries(elsewhere) == {}
 
 
 @pytest.mark.parametrize("app", ["claude-app", "codex"])
 def test_a_reading_older_than_what_is_here_is_made_again(app, tmp_path, make_store) -> None:
-    source, store, root = APPS[app](tmp_path), make_store(), tmp_path / "ledger"
+    source, store = APPS[app](tmp_path), make_store()
     source.write([0])
-    [created] = _sync(source.items(), store, root)
+    [created] = _sync(source.items(), store)
     source.write([0, 1])
-    [older] = [_read(item, _entries(root)) for item in source.items()]
+    [older] = [_read(item, _entries(store)) for item in source.items()]
     source.write([0, 1, 2])
-    _sync(source.items(), store, root)  # another reader was faster
-    before = _held(store, root)
-    [row] = _sync([older], store, root)
-    assert row["status"] == "wanted" and _held(store, root) == before
+    _sync(source.items(), store)  # another reader was faster
+    before = _held(store)
+    [row] = _sync([older], store)
+    assert row["status"] == "wanted" and _held(store) == before
     assert len(_texts(store, created["session_id"])) == 6
 
 
 def test_a_rollout_replaced_while_it_was_read_is_read_again(tmp_path, make_store, monkeypatch) -> None:
-    source, store, root = _CodexThread(tmp_path), make_store(), tmp_path / "ledger"
+    source, store = _CodexThread(tmp_path), make_store()
     source.write([0])
-    parse, path = codex_sync._parse, source.codex.home / "sessions" / "rollout-app.jsonl"
+    parse, path = codex.parse, source.codex.home / "sessions" / "rollout-app.jsonl"
 
-    def replaced(thread):
-        session = parse(thread)
+    def replaced(rollout, titles=None):
+        session = parse(rollout, titles)
         new = path.with_suffix(".new")
         new.write_bytes(path.read_bytes())
         new.replace(path)
         return session
 
-    monkeypatch.setattr(codex_sync, "_parse", replaced)
+    monkeypatch.setattr(codex, "parse", replaced)
     [item] = [_read(item, {}) for item in source.items()]
-    assert _sync([item], store, root) == [{"thread_id": "app", "status": "wanted"}]
+    assert _sync([item], store) == [{"agent": "codex", "source_id": "app", "status": "wanted"}]
     monkeypatch.undo()
 
 
@@ -467,7 +441,7 @@ def test_a_rollout_replaced_while_it_was_read_is_read_again(tmp_path, make_store
 def _follower(tmp_path, store, **homes):
     given = {"claude_homes": [], "antigravity_homes": [], "cursor_homes": [], "hermes_homes": []}
     return live.Follower(claude_app=tmp_path / "none", dsh_home=tmp_path / "none", codex_home=tmp_path / "none",
-                         store=store, ledger_root=tmp_path / "ledger", **{**given, **homes})
+                         store=store, **{**given, **homes})
 
 
 def test_an_engine_turn_begun_after_the_reading_refuses_it_and_the_next_one_is_written(
@@ -479,23 +453,23 @@ def test_an_engine_turn_begun_after_the_reading_refuses_it_and_the_next_one_is_w
     [session_id] = follower.sessions_changed
     path = [str(source.home / "brain" / "c1" / antigravity.TRANSCRIPT)]
     key = ("antigravity-harness", "c1")
-    reads, parse, sync = [], antigravity.parse, app_sync.sync
+    reads, parse, sync = [], antigravity.parse, bring.sync
     monkeypatch.setattr(antigravity, "parse", lambda conversation: reads.append(1) or parse(conversation))
 
-    def begun(**kw):
+    def begun(found, **kw):
         engine_turns.enter_running(key)  # a turn sent here, after the transcript was read
         engine_turns.leave_running(key)  # and over before what was read is written
-        return sync(**kw)
+        return sync(found, **kw)
 
     source.write([0, 1])
-    monkeypatch.setattr(app_sync, "sync", begun)
+    monkeypatch.setattr(bring, "sync", begun)
     assert follower.wake(paths=path)[0] is False
     assert len(_texts(store, session_id)) == 2 and reads == [1]
 
-    monkeypatch.setattr(app_sync, "sync", sync)
-    turn = decode(encode(source.items()[0], app_sync.read_item(source.items()[0], {}))).reading.session().turns
+    monkeypatch.setattr(bring, "sync", sync)
+    turn = _read(source.items()[0], {}).reading.news.turns
     source.write([0, 1, 2])  # the engine's own turn, kept by its id
-    engine_id = decode(encode(source.items()[0], app_sync.read_item(source.items()[0], {}))).reading.session().turns[2].turn_id
+    engine_id = _read(source.items()[0], {}).reading.news.turns[2].turn_id
     assert engine_id not in {t.turn_id for t in turn}
     store.update_session_dict(session_id, "harness_threads", lambda current: {
         **current, key[0]: {name: {**record, "own_turns": [engine_id]} for name, record in current[key[0]].items()}})
@@ -509,16 +483,27 @@ def test_an_engine_turn_begun_after_the_reading_refuses_it_and_the_next_one_is_w
     assert _texts(store, session_id) == texts and len(store.list_sessions(limit=5)) == 1
 
 
-def test_a_conversation_the_ledger_wanted_whole_is_read_again_in_the_same_wake(tmp_path, make_store) -> None:
+def test_a_conversation_wanted_whole_is_read_again_in_the_same_wake(tmp_path, make_store, monkeypatch) -> None:
     source, store = _Claude(tmp_path), make_store()
     follower = _follower(tmp_path, store, claude_homes=[source.apps.claude_home])
     follower.claude_apps = [source.apps.claude_app]
     source.write([0])
     follower.wake(everything=True)
     [session_id] = follower.sessions_changed
-    _as_synced_before_repairs(store, session_id)
+    source.write([0, 1])
+    wanted, sync = [], bring.sync
+
+    def another_was_faster(found, **kw):
+        if not wanted:
+            sync(source.items(), store=store)
+            source.write([0, 1, 2])
+        rows = sync(found, **kw)
+        wanted.append([row["status"] for row in rows])
+        return rows
+
+    monkeypatch.setattr(bring, "sync", another_was_faster)
     follower.wake(everything=True)
-    assert store.get_session_meta(session_id)["imported_from"]["pictured"] is True
+    assert wanted == [["wanted"], ["appended"]] and len(_texts(store, session_id)) == 6
 
 
 def test_nothing_more_is_read_once_the_worker_is_stopping(tmp_path, make_store, monkeypatch) -> None:
@@ -526,12 +511,12 @@ def test_nothing_more_is_read_once_the_worker_is_stopping(tmp_path, make_store, 
     source.write([0])
     follower = _follower(tmp_path, make_store(), antigravity_homes=[source.home])
     monkeypatch.setattr(live.stopping, "requested", lambda: True)
-    monkeypatch.setattr(app_sync, "read_item", lambda *_args, **_kw: pytest.fail("read while stopping"))
+    monkeypatch.setattr(bring, "read_parts", lambda *_args, **_kw: pytest.fail("read while stopping"))
     assert follower.wake(everything=True)[0] is False
 
 
 def test_the_part_written_before_a_later_one_fails_is_told_of(tmp_path, make_store, monkeypatch) -> None:
-    store, sync, told, tried = make_store(), app_sync.sync, [], []
+    store, sync, told, tried = make_store(), bring.sync, [], []
 
     def session(name):
         return ExternalSession(ANTIGRAVITY, name, tmp_path / name, turns=[
@@ -541,13 +526,13 @@ def test_the_part_written_before_a_later_one_fails_is_told_of(tmp_path, make_sto
     monkeypatch.setattr(app_sync, "listing", lambda agent, **_homes: listed if agent == ANTIGRAVITY else [])
     monkeypatch.setattr(live, "READ_CHARACTERS", 1)  # each conversation is a part of its own
 
-    def second_fails(**kw):
+    def second_fails(found, **kw):
         tried.append(1)
         if len(tried) == 2:
-            raise TimeoutError("the ledger stayed locked")
-        return sync(**kw)
+            raise TimeoutError("the disk did not answer")
+        return sync(found, **kw)
 
-    monkeypatch.setattr(app_sync, "sync", second_fails)
+    monkeypatch.setattr(bring, "sync", second_fails)
     follower = _follower(tmp_path, store)
     monkeypatch.setattr(follower, "_removals", lambda: set())
     monkeypatch.setattr(live, "sync_enabled", lambda: True)
@@ -589,7 +574,7 @@ class _Clock:
 def test_a_costly_conversation_keeps_its_rest_while_all_others_are_checked(cost, tmp_path, make_store, monkeypatch) -> None:
     clock, reads, store = _Clock(), [], make_store()
     monkeypatch.setattr(live, "time", clock)
-    monkeypatch.setattr(reading, "time", clock)
+    monkeypatch.setattr("openprogram.state.store.session.external_import.reading.time", clock)
     log = tmp_path / "costly.jsonl"
     log.touch()
 
@@ -634,32 +619,31 @@ def test_a_costly_conversation_keeps_its_rest_while_all_others_are_checked(cost,
 # -- The import asked for by hand --------------------------------------------------------------
 
 
-def test_an_import_reads_its_transcripts_before_it_locks_the_ledger(tmp_path, make_store, monkeypatch) -> None:
-    source, store, root = _Claude(tmp_path), make_store(), tmp_path / "ledger"
+def test_an_import_reads_its_transcripts_before_it_locks_the_conversation(tmp_path, make_store, monkeypatch) -> None:
+    source, store = _Claude(tmp_path), make_store()
     source.write([0])
     homes = {"claude-code": source.apps.claude_home, "codex": tmp_path / "none"}
     monkeypatch.setattr(service, "_project_for", lambda _cwd: None)
     held, read_in_lock = [], []
-    lock, parse = service.locked, service._parse
+    lock, read = SessionStore._head_file_lock, service._read
 
     @contextlib.contextmanager
-    def locked(where):
-        with lock(where) as opened:
+    def locked(self, *args, **kw):
+        with lock(self, *args, **kw):
             held.append(True)
             try:
-                yield opened
+                yield
             finally:
-                held.clear()
+                held.pop()
 
-    monkeypatch.setattr(service, "locked", locked)
-    monkeypatch.setattr(service, "_parse", lambda *args: read_in_lock.append(bool(held)) or parse(*args))
+    monkeypatch.setattr(SessionStore, "_head_file_lock", locked)
+    monkeypatch.setattr(service, "_read", lambda *args: read_in_lock.append(bool(held)) or read(*args))
 
     def run():
-        return service.import_transcripts(["claude-code"], homes=homes, store=store, ledger_root=root, agent_id="main")
+        return service.import_transcripts(["claude-code"], homes=homes, store=store, agent_id="main")
 
     [first] = run()
     source.write([0, 1])
-    monkeypatch.setattr(service, "READ_BYTES", 1)  # one transcript at a time
     [second] = run()
     assert (first["status"], second["status"]) == ("created", "appended") and read_in_lock == [False, False]
     assert run()[0]["status"] == "unchanged" and len(read_in_lock) == 2
@@ -667,17 +651,17 @@ def test_an_import_reads_its_transcripts_before_it_locks_the_ledger(tmp_path, ma
     # The sync writes the conversation between the reading and the lock: it is read again.
     source.write([0, 1, 2])
     transcript = source.apps.claude_home / "projects" / "-work-repo" / "cli-1.jsonl"
-    os.utime(transcript, (1, 1))  # so the ledger does not count the last message as seen
+    os.utime(transcript, (1, 1))  # so the last message does not count as seen
 
     def overtaken(*args):
+        news = read(*args)
+        if len(read_in_lock) == 2:
+            _sync(source.items(), store, refresh={("claude-code", "cli-1")})
         read_in_lock.append(bool(held))
-        session = parse(*args)
-        if not held:
-            _sync(source.items(), store, root, refresh={("claude-code", "cli-1")})
-        return session
+        return news
 
-    monkeypatch.setattr(service, "_parse", overtaken)
+    monkeypatch.setattr(service, "_read", overtaken)
     [third] = run()
-    assert read_in_lock[2:] == [False, True] and third["status"] == "unchanged"
+    assert read_in_lock[2:] == [False, False] and third["status"] == "unchanged"
     assert third["session_id"] == first["session_id"] and len(_texts(store, first["session_id"])) == 6
     assert len(store.list_sessions(limit=5)) == 1

@@ -14,7 +14,7 @@ SESSION = "flat-chat"
 
 
 class PlainSocket:
-    """A socket that sends no history_version: the terminal CLI, worker_turn or a rehearsal."""
+    """A socket that sends no history_version: worker_turn, a rehearsal or an older terminal."""
 
     def __init__(self) -> None:
         self.frames: list[dict] = []
@@ -66,6 +66,44 @@ def test_a_plain_socket_gets_the_branch_as_id_role_and_content_rows(chat):
         )
     ]
     assert "turns" not in loaded and loaded["graph"] == []
+
+
+class TurnSocket(PlainSocket):
+    """The web's and the terminal's socket. It counts what is sent up to the first screen."""
+
+    _history_protocol = 3
+    first_screen: int | None = None
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.size = 0
+
+    async def send_text(self, text: str) -> None:
+        await super().send_text(text)
+        self.size += len(text.encode())
+        if self.frames[-1]["type"] == "session_loaded":
+            self.first_screen = self.size
+
+
+def test_the_terminal_opens_a_long_conversation_with_its_last_page(chat):
+    from openprogram.interfaces.server.transcript import publisher
+
+    previous = "u2_reply"
+    for turn in range(3, 203):
+        chat.append_message(SESSION, {"id": f"u{turn}", "role": "user", "content": f"question {turn}", "predecessor": previous})
+        previous = f"u{turn}_reply"
+        chat.append_message(SESSION, {"id": previous, "role": "assistant", "predecessor": f"u{turn}",
+                                      "content": f"answer {turn} " + "x" * 100_000})
+    chat.update_session(SESSION, head_id=previous)
+    whole = _loaded(PlainSocket())
+    assert len(json.dumps(whole)) > 20_000_000
+    socket = TurnSocket()
+    try:
+        loaded = _loaded(socket)
+    finally:
+        publisher.release(socket)
+    assert loaded["turns"][-1]["id"] == "u202" and loaded["window"]["start"] > 0
+    assert socket.first_screen <= 500_000, socket.first_screen
 
 
 def test_a_plain_socket_cannot_page(chat):

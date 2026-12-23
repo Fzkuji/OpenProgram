@@ -8,15 +8,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from openprogram.host._platform.filesystem import (
-    deep_directory, filesystem_path, name_kept_by_windows, remove_tree,
-)
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path, name_kept_by_windows
 from openprogram.state.files.text_encoding import read_text
+
+from .project_scope import refuse_limited, requested_project
 
 _log = logging.getLogger(__name__)
 
@@ -30,29 +31,8 @@ def _state_root() -> Path:
     return get_state_dir()
 
 
-def _disabled_path() -> Path:
-    return _state_root() / "skills.json"
-
-
 def _discovery_path() -> Path:
     return _state_root() / "skills_discovery.json"
-
-
-def _load_disabled() -> set[str]:
-    p = _disabled_path()
-    if not p.exists():
-        return set()
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return set(data.get("disabled", []))
-    except Exception:
-        return set()
-
-
-def _save_disabled(disabled: set[str]) -> None:
-    p = _disabled_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"disabled": sorted(disabled)}, indent=2), encoding="utf-8")
 
 
 # A few well-known skill index URLs we ship by default so the Discovery
@@ -136,31 +116,171 @@ def _emit(event: str, data: dict) -> None:
 # Routes
 # ---------------------------------------------------------------------------
 
+# Whose files the interface may change; a plugin's are the plugin's.
+_WRITABLE = ("project", "user", "remote-cache")
+
+
+def _listed(project) -> list:
+    """What the interface shows: every skill that may be opened, one per
+    name, and besides them each one that waits for the person's trust."""
+    from openprogram.extensions.skills.loader import all_skills, merged
+    from openprogram.state.store.project.current import folder_of
+
+    found = all_skills(folder_of(project))
+    return merged(s for s in found if s.trusted) + merged(s for s in found if not s.trusted)
+
+
+def _named(name: str, project, source: str = ""):
+    """The listed skill of this name; ``source`` tells two of one name apart."""
+    return next((s for s in _listed(project) if s.name == name and source in ("", s.source)), None)
+
+
+def _view(skill, disabled: set[str]) -> dict:
+    view = skill.to_dict()
+    view["enabled"] = skill.name not in disabled
+    return view
+
+
+async def _json_object(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _create(body: dict) -> JSONResponse:
+    from openprogram.extensions.skills.loader import user_dir
+
+    raw = str(body.get("name") or "").strip().strip("/")
+    # Allow hierarchical names like "research/literature/survey".
+    segments = [seg for seg in raw.split("/") if seg]
+    if not segments or any(
+        seg.startswith(".") or "\\" in seg or name_kept_by_windows(seg) != seg for seg in segments
+    ):
+        return JSONResponse(content={"error": "invalid name"}, status_code=400)
+    name = "/".join(segments)
+    # A skill made in the UI belongs to this instance, not to whatever
+    # folder the server process happens to run in.
+    skill_md = user_dir() / Path(*segments) / "SKILL.md"
+    written = deep_directory(user_dir()) / Path(*segments) / "SKILL.md"  # past MAX_PATH too
+    if written.exists() or _named(name, None) is not None:
+        return JSONResponse(content={"error": "skill already exists"}, status_code=409)
+    written.parent.mkdir(parents=True, exist_ok=True)
+    fm_lines = ["---", f"name: {name}", f'description: "{body.get("description", "")}"']
+    if category := body.get("category", ""):
+        fm_lines.append(f"category: {category}")
+    fm_lines.append("---")
+    written.write_text("\n".join(fm_lines) + "\n\n" + (body.get("body") or ""), encoding="utf-8")
+    _emit("skills:changed", {"name": name})
+    return JSONResponse(content={"ok": True, "path": str(skill_md)})
+
+
+def _rewrite(request: Request, name: str, project_id: str, source: str, body: dict) -> JSONResponse:
+    """Overwrite SKILL.md body in-place. Only project / user /
+    remote-cache sources are mutable; plugin-provided skills are read-only.
+    A skill that was trusted stays so with the text the person wrote."""
+    from openprogram.extensions.skills.loader import text_sha256
+    from openprogram.extensions.skills.trust import trust
+
+    project, error = requested_project(request, project_id, scope="projects:write")
+    if error is not None:
+        return error
+    s = _named(name, project, source)
+    if s is None:
+        return JSONResponse(content={"error": "not found"}, status_code=404)
+    if s.source not in _WRITABLE:
+        return JSONResponse(content={"error": f"source {s.source!r} is read-only"}, status_code=400)
+    new_text = body.get("content")
+    if not isinstance(new_text, str):
+        return JSONResponse(content={"error": "'content' (string) required"}, status_code=400)
+    try:
+        # Line ends as given: Windows would write ``\r\n`` as ``\r\r\n``.
+        Path(filesystem_path(s.path)).write_text(new_text, encoding="utf-8", newline="")
+    except OSError as e:
+        return JSONResponse(content={"error": f"write failed: {e}"}, status_code=500)
+    if s.trusted:
+        # As the loader reads the file back: with ``\n`` line ends.
+        text = new_text.replace("\r\n", "\n").replace("\r", "\n")
+        trust(replace(s, sha256=text_sha256(text)))
+    _emit("skills:changed", {"name": name})
+    return JSONResponse(content={"ok": True, "path": s.path})
+
+
+def _read_trace(name: str, limit: int) -> list[dict]:
+    from openprogram.extensions.skills.tool import read_trace
+
+    return read_trace(name, limit=limit)
+
+
+def _switch(name: str, body: dict) -> JSONResponse:
+    """Switch a skill on or off for every Agent; without ``enabled``, the other way."""
+    from openprogram.extensions.skills.loader import switch
+
+    want = switch(name, bool(body["enabled"]) if "enabled" in body else None)
+    _emit("skills:changed", {"name": name})
+    return JSONResponse(content={"name": name, "enabled": want})
+
+
+def _trust(request: Request, name: str, body: dict) -> JSONResponse:
+    """The person's word on a skill that comes with a project, or on one
+    whose text differs from the version installed. ``sha256`` is of the
+    text they were shown: when the file has changed since, nothing is
+    trusted (409). ``{"trusted": false}`` takes the trust back."""
+    from openprogram.extensions.skills.trust import pinned, trust, withdraw
+
+    project, error = requested_project(request, str(body.get("project_id") or ""), scope="projects:write")
+    if error is not None:
+        return error
+    s = _named(name, project, str(body.get("source") or ""))
+    if s is None:
+        return JSONResponse(content={"error": "not found"}, status_code=404)
+    if not pinned(s.source):
+        return JSONResponse(content={"error": f"source {s.source!r} needs no trust"}, status_code=400)
+    want = body.get("trusted") is not False
+    if not want and s.source != "project":
+        # The others were installed on request; removing them undoes that.
+        return JSONResponse(content={"error": "delete the skill instead"}, status_code=400)
+    if want and body.get("sha256") != s.sha256:
+        return JSONResponse(
+            content={"error": "The skill changed since you read it.", "code": "skill_changed"},
+            status_code=409,
+        )
+    (trust if want else withdraw)(s)
+    _emit("skills:changed", {"name": name})
+    return JSONResponse(content={"name": name, "trusted": want})
+
+
 def register(app):
     @app.get("/api/skills")
-    def list_skills_endpoint():
-        from openprogram.extensions.skills.loader import list_skills
-        disabled = _load_disabled()
-        out = []
-        for s in list_skills():
-            d = s.to_dict()
-            d["enabled"] = s.name not in disabled
-            d.pop("body", None)
-            out.append(d)
+    def list_skills_endpoint(request: Request, project_id: str = "", session_id: str = ""):
+        """The skills, with those of the project ``project_id`` names or
+        ``session_id`` belongs to. ``trusted`` is false for one that is
+        shown here only: no conversation is offered it."""
+        from openprogram.extensions.skills.loader import disabled_names
+        project, error = requested_project(request, project_id, session_id)
+        if error is not None:
+            return error
+        disabled = disabled_names()
+        out = [_view(s, disabled) for s in _listed(project)]
+        for view in out:
+            view.pop("body", None)
         return JSONResponse(content=out)
 
     @app.get("/api/skills/_search")
-    def skills_search(q: str = "", body: bool = False, limit: int = 50):
+    def skills_search(request: Request, q: str = "", body: bool = False, limit: int = 50, project_id: str = ""):
         """Full-text search across all skills. By default only matches
         ``name`` / ``description`` / ``leaf`` (cheap). Pass ``body=true``
         to also grep the SKILL.md body (reads every file on disk)."""
-        from openprogram.extensions.skills.loader import list_skills
+        project, error = requested_project(request, project_id)
+        if error is not None:
+            return error
         query = (q or "").strip().lower()
-        all_skills = list_skills()
+        found = _listed(project)
         if not query:
-            return JSONResponse(content=[s.to_dict() for s in all_skills[:limit]])
+            return JSONResponse(content=[s.to_dict() for s in found[:limit]])
         out = []
-        for s in all_skills:
+        for s in found:
             if (
                 query in s.name.lower()
                 or query in s.leaf.lower()
@@ -191,6 +311,8 @@ def register(app):
 
     @app.post("/api/skills/discovery/sources")
     async def add_or_remove_discovery_source(request: Request):
+        if (refused := refuse_limited(request)) is not None:
+            return refused
         body = await request.json()
         action = body.get("action", "add")
         url = (body.get("url") or "").strip()
@@ -207,6 +329,8 @@ def register(app):
 
     @app.post("/api/skills/discovery/pull")
     async def pull_discovery(request: Request):
+        if (refused := refuse_limited(request)) is not None:
+            return refused
         from openprogram.extensions.skills.discovery import pull
         body = await request.json()
         url = (body.get("url") or "").strip()
@@ -254,6 +378,8 @@ def register(app):
 
     @app.post("/api/skills/discovery/install")
     async def install_discovery(request: Request):
+        if (refused := refuse_limited(request)) is not None:
+            return refused
         from openprogram.extensions.skills.discovery import install_one
         body = await request.json()
         url = (body.get("url") or "").strip()
@@ -279,16 +405,20 @@ def register(app):
         _emit("skills:changed", {"installed": installed})
         return JSONResponse(content={"installed": installed})
 
-    # Before the route of the skill itself, whose name takes slashes and would match this path too.
+    # Before the route of the skill itself, whose ``{name:path}`` takes the rest.
     @app.get("/api/skills/{name:path}/file")
-    def get_skill_file(name: str, path: str | None = None):
+    def get_skill_file(
+        name: str, request: Request, path: str | None = None, project_id: str = "", source: str = "",
+    ):
         """Read a single companion file under a skill's directory (e.g.
         ``references/foo.md``). Path is sandboxed to the skill dir. Without
         ``path`` the address is that of a skill whose last folder is ``file``."""
         if path is None:
-            return get_skill_endpoint(f"{name}/file")
-        from openprogram.extensions.skills.loader import get_skill
-        s = get_skill(name)
+            return get_skill_endpoint(f"{name}/file", request, project_id, source)
+        project, error = requested_project(request, project_id)
+        if error is not None:
+            return error
+        s = _named(name, project, source)
         if s is None:
             return JSONResponse(content={"error": "not found"}, status_code=404)
         root = deep_directory(Path(s.path).parent).resolve()
@@ -306,12 +436,21 @@ def register(app):
         return JSONResponse(content={"path": path, "content": text})
 
     @app.get("/api/skills/{name:path}")
-    def get_skill_endpoint(name: str):
-        from openprogram.extensions.skills.loader import get_skill, skill_resource_tree
-        s = get_skill(name)
+    def get_skill_endpoint(name: str, request: Request, project_id: str = "", source: str = ""):
+        from openprogram.extensions.skills.loader import disabled_names, skill_resource_tree, text_sha256
+        from openprogram.extensions.skills.tool import _read_skill_text
+        project, error = requested_project(request, project_id)
+        if error is not None:
+            return error
+        s = _named(name, project, source)
         if s is None:
             return JSONResponse(content={"error": "not found"}, status_code=404)
-        disabled = _load_disabled()
+        disabled = disabled_names()
+        shown = {"sha256": s.sha256}
+        if not s.trusted:
+            # The whole text, front matter included: what trusting it pins.
+            text = _read_skill_text(s)
+            shown = {"sha256": text_sha256(text), "text": text}
         return JSONResponse(content={
             "name": s.name,
             "description": s.description,
@@ -325,118 +464,55 @@ def register(app):
             "body": s.body,
             "resources": skill_resource_tree(s),
             "enabled": s.name not in disabled,
+            "aliases": s.aliases,
+            "trusted": s.trusted,
+            **shown,
         })
+
+    # The four writes below read their body here and do the rest, which waits
+    # for the disk, in ``_create``, ``_rewrite``, ``_switch`` and ``_trust``.
 
     @app.post("/api/skills")
     async def create_skill_endpoint(request: Request):
-        body = await request.json()
-        raw = (body.get("name") or "").strip().strip("/")
-        # Allow hierarchical names like "research/literature/survey".
-        segments = [seg for seg in raw.split("/") if seg]
-        if not segments or any(
-            not seg or seg.startswith(".") or seg in (".", "..") or "\\" in seg
-            or name_kept_by_windows(seg) != seg
-            for seg in segments
-        ):
-            return JSONResponse(content={"error": "invalid name"}, status_code=400)
-        name = "/".join(segments)
-        description = body.get("description", "")
-        category = body.get("category", "")
-        skill_body = body.get("body", "")
-        # A skill made in the UI belongs to this instance, not to whatever
-        # folder the server process happens to run in.
-        from openprogram.extensions.skills.loader import user_dir
-        skill_md = user_dir() / Path(*segments) / "SKILL.md"
-        target_dir = deep_directory(user_dir()) / Path(*segments)
-        from openprogram.extensions.skills.loader import get_skill
-        if (target_dir / "SKILL.md").exists() or get_skill(name) is not None:
-            return JSONResponse(content={"error": "skill already exists"}, status_code=409)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        fm_lines = ["---", f"name: {name}", f'description: "{description}"']
-        if category:
-            fm_lines.append(f"category: {category}")
-        fm_lines.append("---")
-        text = "\n".join(fm_lines) + "\n\n" + (skill_body or "")
-        (target_dir / "SKILL.md").write_text(text, encoding="utf-8")
-        _emit("skills:changed", {"name": name})
-        return JSONResponse(content={"ok": True, "path": str(skill_md)})
+        return refuse_limited(request) or await asyncio.to_thread(_create, await _json_object(request))
 
     @app.put("/api/skills/{name:path}")
-    async def update_skill_endpoint(name: str, request: Request):
-        """Overwrite SKILL.md body in-place. Only project / user /
-        remote-cache sources are mutable; plugin-provided skills are read-only."""
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        return await asyncio.to_thread(_update_skill, name, body)
+    async def update_skill_endpoint(name: str, request: Request, project_id: str = "", source: str = ""):
+        return refuse_limited(request) or await asyncio.to_thread(
+            _rewrite, request, name, project_id, source, await _json_object(request))
 
-    def _update_skill(name: str, body: dict):
-        from openprogram.extensions.skills.loader import get_skill
-        s = get_skill(name)
-        if s is None:
-            return JSONResponse(content={"error": "not found"}, status_code=404)
-        if s.source not in ("project", "user", "remote-cache"):
-            return JSONResponse(
-                content={"error": f"source {s.source!r} is read-only"},
-                status_code=400,
-            )
-        new_text = body.get("content")
-        if not isinstance(new_text, str):
-            return JSONResponse(
-                content={"error": "'content' (string) required"}, status_code=400,
-            )
-        try:
-            Path(filesystem_path(s.path)).write_text(new_text, encoding="utf-8")
-        except OSError as e:
-            return JSONResponse(
-                content={"error": f"write failed: {e}"}, status_code=500,
-            )
-        _emit("skills:changed", {"name": name})
-        return JSONResponse(content={"ok": True, "path": s.path})
+    @app.post("/api/skills/{name:path}/toggle")
+    async def toggle_skill_endpoint(name: str, request: Request):
+        return refuse_limited(request) or await asyncio.to_thread(_switch, name, await _json_object(request))
+
+    @app.post("/api/skills/{name:path}/trust")
+    async def trust_skill_endpoint(name: str, request: Request):
+        return refuse_limited(request) or await asyncio.to_thread(
+            _trust, request, name, await _json_object(request))
 
     @app.delete("/api/skills/{name:path}")
-    def delete_skill_endpoint(name: str):
-        from openprogram.extensions.skills.loader import get_skill
-        s = get_skill(name)
+    def delete_skill_endpoint(name: str, request: Request, project_id: str = "", source: str = ""):
+        from openprogram.extensions.skills.loader import delete_files
+        from openprogram.extensions.skills.trust import withdraw
+        if (refused := refuse_limited(request)) is not None:
+            return refused
+        project, error = requested_project(request, project_id, scope="projects:write")
+        if error is not None:
+            return error
+        s = _named(name, project, source)
         if s is None:
             return JSONResponse(content={"error": "not found"}, status_code=404)
-        if s.source not in ("project", "user", "remote-cache"):
+        if s.source not in _WRITABLE:
             return JSONResponse(
                 content={"error": f"cannot delete skill from source '{s.source}'"},
                 status_code=400,
             )
-        skill_dir = Path(s.path).parent
-        # Remove the whole skill directory.
-        remove_tree(skill_dir, ignore_errors=True)
+        delete_files(s)
+        withdraw(s)
         _emit("skills:changed", {"name": name})
         return JSONResponse(content={"ok": True})
 
-    @app.post("/api/skills/{name:path}/toggle")
-    async def toggle_skill_endpoint(name: str, request: Request):
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        disabled = _load_disabled()
-        if "enabled" in body:
-            want = bool(body["enabled"])
-        else:
-            want = name in disabled  # flip
-        if want:
-            disabled.discard(name)
-        else:
-            disabled.add(name)
-        _save_disabled(disabled)
-        _emit("skills:changed", {"name": name})
-        return JSONResponse(content={"name": name, "enabled": name not in disabled})
-
     @app.post("/api/skills/{name:path}/invoke-trace")
     async def skill_invoke_trace(name: str, request: Request):
-        from openprogram.extensions.skills.tool import read_trace
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        limit = int(body.get("limit", 50)) if isinstance(body, dict) else 50
-        return JSONResponse(content=read_trace(name, limit=limit))
+        limit = int((await _json_object(request)).get("limit", 50))
+        return JSONResponse(content=await asyncio.to_thread(_read_trace, name, limit))

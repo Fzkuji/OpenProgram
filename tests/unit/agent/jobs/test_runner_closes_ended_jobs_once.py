@@ -17,6 +17,8 @@ class _Runner(projection.ProjectionOperations):
     def list_jobs(self):
         return list(self.jobs)
 
+    _jobs_of_a_pass = list_jobs
+
     def _project_canonical_terminal(self, execution, **_fence):
         self.closed.append(execution.execution_id)
 

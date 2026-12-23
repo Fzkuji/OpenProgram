@@ -46,7 +46,7 @@ globalThis.localStorage = {
 };
 globalThis.WebSocket = { OPEN: 1 };
 
-const { setSocket } = await import("../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../lib/net/ws/socket.ts");
 const { useCenterTabs } = await import("../../lib/tabs/center-tabs-store.ts");
 const { subscribeWebTabPopups } = await import("../../lib/desktop/bridge/bridge-events.ts");
 

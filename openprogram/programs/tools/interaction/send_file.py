@@ -244,13 +244,11 @@ def _kind(path: str) -> str | None:
 
 
 def _is_inbound(target: Path) -> bool:
-    """A file the user sent in: a web upload (``workdir/attachments/``,
-    saved just before the turn starts) or a steer image (saved during
-    it). Its mtime falls inside the turn, but echoing it back as if the
-    turn made it is wrong."""
-    parent = target.parent
-    return (parent.name == "steer-images"
-            or (parent.name == "attachments" and parent.parent.name == "workdir"))
+    """One of the conversation's own ``files/``: what the user sent in, a
+    picture of a result, the whole of a long output. Its mtime falls inside
+    the turn, but echoing it back as if the turn made it is wrong."""
+    from openprogram.state.store.record.files import is_stored_name
+    return target.parent.name == "files" and is_stored_name(target.name)
 
 
 def _clean(raw: str, *, link: bool = False) -> str | None:
@@ -483,8 +481,7 @@ _NAMED_ROOTS_MAX = 3
 def _sendable_summary(session_id: str | None, roots: list) -> str:
     """The folders this conversation can send from, said briefly.
 
-    ``roots`` holds every project's ``chats/`` folder, a list that grows
-    with each project; the model only needs the folders of THIS
+    ``roots`` holds the folder of all conversations and more; the model only needs the folders of THIS
     conversation (its working folder, its project folder and its own chat
     folder), so those are named and the rest counted."""
     from openprogram.state import attachments as _att
@@ -498,7 +495,7 @@ def _sendable_summary(session_id: str | None, roots: list) -> str:
             named.extend((label, Path(path)) for path in found if path in roots)
         repos = _att._session_repo_candidates(session_id)
         if repos:
-            chat = repos[0] / "workdir"
+            chat = repos[0] / "work"
             named.append(("its chat folder", chat if chat.is_dir() else repos[0]))
     covered = {
         root for root in roots
@@ -511,7 +508,7 @@ def _sendable_summary(session_id: str | None, roots: list) -> str:
     parts = [f"{label} {path}" if label else str(path) for label, path in named]
     if others:
         parts.append(f"{len(others)} other folder{'s' if len(others) != 1 else ''} "
-                     "(other projects' chats folders)")
+                     "(the folder of all conversations)")
     return "Allowed: " + "; ".join(parts) + "."
 
 

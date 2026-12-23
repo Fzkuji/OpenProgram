@@ -18,7 +18,7 @@ installLoader({
     "@/lib/i18n": STUBS.i18n,
     "next/link": "import { createElement as h } from 'react'; export default ({ href, children, prefetch, ...p }) => h('a', { href, ...p }, children);",
     "next/navigation": "export const useRouter = () => ({ push() {} }); export const useSearchParams = () => new URLSearchParams(); export const usePathname = () => '/history';",
-    "@tanstack/react-query": "export const queryOptions = (x) => x; export const useQueryClient = () => ({ invalidateQueries() {} }); export const useQuery = () => ({ data: null, isLoading: false, isFetching: false, isError: false, refetch: async () => {} });",
+    "@tanstack/react-query": "export * from '@tanstack/query-core'; export const queryOptions = (x) => x; export const useQueryClient = () => ({ invalidateQueries() {} }); export const useQuery = () => ({ data: null, isLoading: false, isFetching: false, isError: false, refetch: async () => {} });",
   },
   replace: {
     ...UI_STUBS,
@@ -69,7 +69,7 @@ installLoader({
     "/lib/session-store/conversation-views.ts": `export const activityTs = (c) => c.updated_at ?? 0; export const createdTs = (c) => c.created_at ?? 0; export const sortByActivityDesc = (a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0);`,
     "/lib/tabs/center-tabs-store.ts": `export const useCenterTabs = { getState: () => ({ openSessionTab: () => {} }) };`,
     "/lib/nav/shallow-nav.ts": `export const pushPath = () => {};`,
-    "/lib/runtime-bridge/session/chat-handlers.ts": `export const requestMoreSessions = () => {};`,
+    "/lib/net/ws/session-list-requests.ts": `export const requestMoreSessions = () => {};`,
     "/lib/runtime-bridge/session/session-load.ts": `export const sendRuntimeCommand = () => true; export const exclusiveSessionRead = () => false; export const cancelViewReads = () => {}; export const requestSessionLoad = async () => null;`,
     "/lib/tabs/navigation/open-session.ts": `export const openSession = () => {}; export const openNewChat = () => "draft";`,
     "/lib/format-utils/toast.ts": `export const showToast = () => {};`,

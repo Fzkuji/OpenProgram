@@ -7,7 +7,7 @@
  * Shared by ProjectMenu, the Projects page, and rule management — anything
  * that does a request/response pair over the one worker WS.
  */
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { onChanged } from "@/lib/net/ws/change-bus";
 import { onSocketFrame, type WsFrame } from "@/lib/net/ws/history-fragments";
 

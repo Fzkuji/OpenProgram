@@ -225,6 +225,8 @@ class Progress:
             self._tool_starts(event)
         elif what in ("tool_result", "tool_end"):
             self._tool_ends(event)
+        elif what == "tool_progress":
+            self._tool_says(event)
         elif what == "retry":
             switch = event.get("credential")
             if event.get("reason") == "credential" and isinstance(switch, dict) and switch.get("to"):
@@ -268,6 +270,12 @@ class Progress:
         if isinstance(todos, list) and todos:
             done = sum(isinstance(item, dict) and item.get("status") == "completed" for item in todos)
             self.plan = (done, len(todos))
+
+    def _tool_says(self, event: dict) -> None:
+        call = self.calls.get(str(event.get("tool_call_id") or event.get("tool") or ""))
+        if call is not None and event.get("text"):
+            tool, args, since = call
+            self.live.show(now_text(tool, args), str(event["text"]), since=since)
 
     def _tool_ends(self, event: dict) -> None:
         call_id = str(event.get("tool_call_id") or event.get("tool") or "")

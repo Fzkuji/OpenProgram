@@ -13,7 +13,7 @@
  * referenced by id from whichever draft holds its token; entries no draft
  * references anymore are GC'd here.
  */
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 
 import { useSessionStore } from "@/lib/session-store";
 import { copiedFilesFor, loadCopiedFiles } from "@/lib/chat/clipboard/copied-message";
@@ -65,14 +65,12 @@ export function usePasteTokens({
   // composerDrafts AND the live ``input`` (the current session's
   // draft) via store subscription so unrelated draft updates never
   // re-render the composer.
-  const inputRef = useRef(input);
-  inputRef.current = input;
   useEffect(() => {
     const retain = () => {
       if (pasteStore.size === 0) return;
       const drafts = useSessionStore.getState?.().composerDrafts;
       const all = new Set<number>();
-      referencedPasteIds(inputRef.current).forEach((id) => all.add(id));
+      referencedPasteIds(input).forEach((id) => all.add(id));
       for (const k in drafts) {
         referencedPasteIds(drafts[k]).forEach((id) => all.add(id));
       }

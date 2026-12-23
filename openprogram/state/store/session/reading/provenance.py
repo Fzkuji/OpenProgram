@@ -88,7 +88,8 @@ def iter_nodes_since(
     decision — exactly the structure ``get_branch``'s rendered text
     flattens away.
     """
-    return [n for n in store.get_nodes(session_id) if (n.seq or 0) > after_seq]
+    pair = store._open(session_id)
+    return [] if pair is None else pair[1].nodes_after(after_seq)
 
 
 def node_provenance(

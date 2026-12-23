@@ -1,6 +1,7 @@
 """A conversation's executions are kept and follow only what changed."""
 from __future__ import annotations
 
+import copy
 import gc
 import hashlib
 import random
@@ -9,6 +10,7 @@ import weakref
 
 import pytest
 
+from openprogram.runtime.execution.store.run_tables import RunTables
 from openprogram.runtime.execution import CapabilitySet, ExecutionStore
 from openprogram.runtime.execution.conversation_runs import ConversationRuns, _Callers, conversation_runs
 from openprogram.runtime.execution.conversation_scope import conversation_execution_scope
@@ -179,7 +181,9 @@ def test_what_is_kept_for_a_reading_of_the_tables_goes_with_it(store):
     admit(store, "turn")
     readings = []
     for _ in range(5):
-        view = store.fresh_view()
+        assert store.fresh_view().tables is store.tables  # No second set of tables is made for a look.
+        view = copy.copy(store)
+        view.tables = RunTables(store.tables.records)
         assert {item.execution_id for item in conversation_execution_scope(view, HERE)[0]} == {"turn"}
         readings.append(weakref.ref(view.tables))
         del view

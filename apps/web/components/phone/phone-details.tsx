@@ -12,14 +12,10 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Copy, Link2, Pencil, Pin, PinOff, type LucideIcon } from "lucide-react";
 import { Block, BlockTitle, Button, List, ListButton, ListItem, Navbar, Page, Segmented } from "framework7-react";
 
+import { FileTabPane, PENDING_PANE, ReviewTabPane } from "@/components/app-core";
 import { useSessionActions } from "@/components/chat/pane/session-actions-menu";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
-import { FileTabPane } from "@/components/center-tabs/files/file-tab-pane";
-import { ReviewTabPane } from "@/components/center-tabs/review/review-tab-pane";
-import { FileTree } from "@/components/files/tree/file-tree";
-import { DetailPanel } from "@/components/right-sidebar/detail-panel";
-import { RunningPanel } from "@/components/right-sidebar/running/running-panel";
-import { SessionResourcesPanel } from "@/components/session-resources/session-resources-panel";
+import { shellPart } from "@/components/shell-part";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
 import { displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
@@ -34,6 +30,12 @@ import { setSessionTranscriptView, type TranscriptView } from "@/lib/prefs/trans
 import { askDelete, askRename } from "./phone-dialogs";
 import { openDetails, type DetailsPage } from "./phone-nav";
 import { backTo } from "./phone-router";
+
+// What the details' rows open: read once the home screen has settled.
+const FileTree = shellPart(() => import("@/components/files/tree/file-tree").then((m) => m.FileTree), PENDING_PANE);
+const DetailPanel = shellPart(() => import("@/components/right-sidebar/detail-panel").then((m) => m.DetailPanel), PENDING_PANE);
+const RunningPanel = shellPart(() => import("@/components/right-sidebar/running/running-panel").then((m) => m.RunningPanel), PENDING_PANE);
+const SessionResourcesPanel = shellPart(() => import("@/components/session-resources/session-resources-panel").then((m) => m.SessionResourcesPanel), PENDING_PANE);
 
 /** A row of the details: an icon on a colour of its own, as in Settings. */
 function Row({ glyph, tone, label, trail, onClick }: {

@@ -168,3 +168,53 @@ def test_parked_gap_suppresses_only_the_affected_conversation_until_it_leaves_th
     sent = asyncio.run(_drive(script))
     assert _types(sent) == ["transcript_gap", "chat_response", "chat_response"]
     assert [frame["data"]["event"]["text"] for frame in sent[1:]] == ["ok", "fresh"]
+
+
+def _thinking(session: str, text: str) -> str:
+    return _text(session, text, 0).replace('"type": "text"', '"type": "thinking"')
+
+
+def _state(session: str) -> str:
+    return json.dumps({"type": "execution.updated", "data": {"session_id": session, "execution_id": "e", "status": "running"}})
+
+
+def test_a_window_gets_the_text_of_the_conversations_it_names_and_everything_else_of_all() -> None:
+    async def script(ws) -> None:
+        ws.take_text_of(["shown"])
+        for session in ("shown", "hidden"):
+            ws._enqueue(_text(session, "words", 0))
+            ws._enqueue(_thinking(session, "why"))
+            ws._enqueue(_update(session, 2))
+            ws._enqueue(_state(session))
+
+    sent = asyncio.run(_drive(script))
+    kinds = {session: [frame["type"] for frame in sent if frame["data"]["session_id"] == session] for session in ("shown", "hidden")}
+    assert kinds == {
+        "shown": ["chat_response", "chat_response", "transcript_update", "execution.updated"],
+        "hidden": ["transcript_update", "execution.updated"],
+    }
+
+
+def test_a_client_that_names_nothing_gets_the_text_of_every_conversation() -> None:
+    async def script(ws) -> None:
+        for session in ("one", "two"):
+            ws._enqueue(_text(session, "words", 0))
+
+    assert [frame["data"]["session_id"] for frame in asyncio.run(_drive(script))] == ["one", "two"]
+
+
+def test_naming_a_conversation_says_once_that_it_had_text_in_between() -> None:
+    async def script(ws) -> None:
+        ws.take_text_of([])
+        ws._enqueue(_text("had", "words", 0))
+        ws.take_text_of(["had", "quiet"])
+        ws.take_text_of(["had"])
+        await ws.send_text(_text("had", "more", 5))
+        ws.take_text_of([])
+        ws._enqueue(_text("other", "words", 0))
+        ws.take_text_of(None)
+
+    sent = asyncio.run(_drive(script))
+    assert [(frame["type"], frame["data"]["session_id"]) for frame in sent] == [
+        ("transcript_gap", "had"), ("chat_response", "had"), ("transcript_gap", "other"),
+    ]

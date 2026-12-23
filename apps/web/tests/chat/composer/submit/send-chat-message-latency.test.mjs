@@ -41,7 +41,7 @@ globalThis.localStorage = {
 };
 globalThis.WebSocket = { OPEN: 1 };
 
-const { runtimeState, setSocket } = await import("../../../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../../../lib/net/ws/socket.ts");
 const { selectRow, useSessionStore } = await import("../../../../lib/session-store/index.ts");
 const pending = await import("../../../../lib/chat/send/pending-user-text.ts");
 const { sendChatMessage } = await import("../../../../components/chat/composer/submit/send-chat-message.ts");
@@ -51,7 +51,7 @@ function reset(sid) {
   pending.clearPendingUserText(sid);
   pending.clearPendingFirstAck(sid);
   useSessionStore.setState({ rowsByView: {}, overlaysByView: {}, messageOrder: {}, runningTasks: {}, currentSessionId: sid });
-  runtimeState.currentSessionId = sid;
+  useSessionStore.setState({ currentSessionId: sid });
 }
 
 test("socket write immediately paints pending user row before delayed ACK", () => {

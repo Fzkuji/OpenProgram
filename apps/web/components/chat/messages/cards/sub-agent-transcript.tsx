@@ -16,7 +16,7 @@ import {
 } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { useTranslation } from "@/lib/i18n";
 import { Markdown } from "@/lib/format-utils/markdown";
-import { isAgentRunning } from "@/lib/chat/transcript/row-status";
+import { isAgentRunning } from "@/lib/chat/transcript/model/row-status";
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 
 import { TranscriptRows } from "../list/transcript-rows";

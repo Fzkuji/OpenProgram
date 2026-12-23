@@ -15,7 +15,7 @@ registerHooks({
     const mocks = {
       '@/lib/i18n': 'export const translateText = en => en; export const useTranslation = () => ({t: k => k})',
       '@/lib/format-utils/toast': 'export const showToast = m => globalThis.renameToasts.push(m)',
-      '@/lib/runtime-bridge/state': 'export const getSocket = () => globalThis.renameSocket',
+      '@/lib/net/ws/socket': 'export const getSocket = () => globalThis.renameSocket',
     };
     if (mocks[s]) return {url: 'data:text/javascript,'+encodeURIComponent(mocks[s]), shortCircuit:true};
     const base = s.startsWith('@/') ? new URL(s.slice(2),rootURL).href : s.startsWith('.') && !/\.[a-z]+$/i.test(s) ? new URL(s,c.parentURL).href : null;

@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getTaskRuns, type TaskRun, type TaskRunFilter, type TaskRunPage } from "@/lib/net/execution/task-runs-client";
 import { useChanged } from "@/lib/net/ws/changes";
-import { activityReadKey, activityReadStart, lastActivityRead, rememberActivityRead } from "@/lib/execution/activity-reads";
+import { activityReadKey, activityReadStart, lastActivityRead, onRunMoves, rememberActivityRead } from "@/lib/execution/activity-reads";
 
 export const TASK_FIRST_PAGE = 30;
 export const TASK_NEXT_PAGE = 50;
@@ -63,7 +63,7 @@ export function useTaskRuns({ sessionId, taskId, filter, active }: { sessionId: 
 
   // Keep what is on screen for the next visit.
   useEffect(() => {
-    if (state.loaded && shownKey.current === readKey) rememberActivityRead<TaskRunsRead>("task-runs", readKey, { head: state.head, runs: state.runs }, activityReadStart());
+    if (state.loaded && shownKey.current === readKey) rememberActivityRead<TaskRunsRead>("task-runs", readKey, { head: state.head, runs: state.runs }, activityReadStart(sessionId));
   }, [state, readKey]);
 
   const refresh = useCallback(async () => {
@@ -100,14 +100,8 @@ export function useTaskRuns({ sessionId, taskId, filter, active }: { sessionId: 
   useEffect(() => {
     if (!active) return;
     void refresh();
-    const onUpdate = () => { void refresh(); };
-    window.addEventListener("op:execution-update", onUpdate);
-    window.addEventListener("op:job-status", onUpdate);
-    return () => {
-      window.removeEventListener("op:execution-update", onUpdate);
-      window.removeEventListener("op:job-status", onUpdate);
-    };
-  }, [active, readKey, refresh]);
+    return onRunMoves(sessionId, () => { void refresh(); });
+  }, [active, readKey, refresh, sessionId]);
   useChanged(["runs", "work"], () => (active ? refresh() : undefined), active ? [sessionId] : []);
 
   const showEarlier = useCallback(async () => {

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { MINIMUM_BYTES } from "./compress-static.mjs";
 
 const webRoot = fileURLToPath(new URL("../../", import.meta.url));
 const outRoot = join(webRoot, "out");
@@ -30,7 +31,6 @@ const ON_DEMAND_CHUNKS = [
     budget: 960 * 1024,
   },
 ];
-const GZIP_MINIMUM_SIZE = 500;
 
 assert.ok(existsSync(entry), "apps/web/out/chat.html is missing; run the production build first");
 
@@ -52,9 +52,15 @@ function localPath(raw) {
   return path;
 }
 
+/** The size as sent over plain HTTP: a page as the Worker compresses it, any other file
+ *  as the gzip file a build leaves beside it. */
 function encodedBytes(path) {
-  const body = readFileSync(path);
-  return body.length >= GZIP_MINIMUM_SIZE ? gzipSync(body, { level: 6 }).length : body.length;
+  if (extname(path) === ".html") return gzipSync(readFileSync(path), { level: 1 }).length;
+  if (existsSync(`${path}.gz`)) return statSync(`${path}.gz`).size;
+  const { size } = statSync(path);
+  assert.ok(![".js", ".css"].includes(extname(path)) || size < MINIMUM_BYTES,
+    `${path} has no compressed file; run the production build`);
+  return size;
 }
 
 const html = readFileSync(entry, "utf8");

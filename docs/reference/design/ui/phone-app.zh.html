@@ -4,7 +4,7 @@
 <h1>手机界面</h1>
 <p>在触屏手机的浏览器里，界面是一套手机 App 的页面，而不是桌面窗口。</p>
 <p>商店里的 App 不是这个页面：它是接上 OpenProgram 数据的 Telegram iOS App（<a href="../distribution/mobile-app.zh.html">手机 App</a>）。</p>
-<p><code translate="no">useTouchPhone()</code> 成立时，<a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/app-shell.tsx"><code translate="no">AppShell</code></a> 渲染 <a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/phone/phone-app.tsx"><code translate="no">PhoneApp</code></a>，代替侧边栏、标签栏和右侧面板。窄的桌面窗口仍用桌面外壳的<a href="phone-layout.zh.html">手机布局</a>。</p>
+<p><a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/app/(shell)/layout.tsx"><code translate="no">app/(shell)/layout.tsx</code></a> 按设备只加载一种窗口：<code translate="no">useTouchPhone()</code> 成立时加载 <code translate="no">PhoneRoot</code> 和 <a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/phone/phone-app.tsx"><code translate="no">PhoneApp</code></a>，否则加载带侧边栏、标签栏和右侧面板的 <a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/app-shell.tsx"><code translate="no">AppShell</code></a>。窄的桌面窗口仍用桌面外壳的<a href="phone-layout.zh.html">手机布局</a>。</p>
 
 <ol class="flow fig-narrow">
   <li><strong>项目</strong><small><code translate="no">/chats</code></small></li>
@@ -49,6 +49,7 @@
 <tbody>
 <tr><th scope="row">控件</th><td>常见的一切都来自 <a href="https://framework7.io">Framework7</a> v9（React），原样使用。同一套 Framework7 现在画 iOS，以后给 Android App 画 Material。只有对话内容、输入框本身和数据层是 App 自己的。</td></tr>
 <tr><th scope="row">没选的</th><td>Konsta UI 只有控件，没有页面、导航和弹出页，这些自己做出来总是不对。Ionic 的 iOS 样子早于 iOS 26。更年轻的液态玻璃组件库。</td></tr>
+<tr><th scope="row">只加载一种窗口的代码</th><td>先判断设备，再请求窗口的代码，所以手机不加载桌面外壳，电脑也不加载手机 App。两者都要的部分（路由、打开的会话、提醒、通知、预读）在 <code translate="no">components/app-core.tsx</code>。手机横过来超过 760px 时，等服务器有应答才请求桌面外壳，到达之前仍显示手机的页面（<code translate="no">components/device-window.tsx</code>）。</td></tr>
 <tr><th scope="row">Framework7 和 App 的样式</th><td>Framework7 的样式表只随手机 App 加载。构建时每条规则都改写成只作用在 Framework7 的根元素里面，否则它的类名（<code translate="no">.block</code>、<code translate="no">.grid</code>、<code translate="no">.card</code>）会套到 Tailwind 的同名类上（<code translate="no">apps/web/scripts/postcss-framework7-scope.cjs</code>）。</td></tr>
 <tr><th scope="row">App 自己画的区域</th><td><code translate="no">data-not-f7</code> 挡住这些规则（对话内容、面板、Next 页面、聊天行里的智能体标记）；<code translate="no">data-f7</code> 在这样的区域里重新放进来（输入框的按钮）。</td></tr>
 <tr><th scope="row">字体和深色模式</th><td>Framework7 的深色类跟着主题模式走。字体是 SF，中文用苹方。</td></tr>

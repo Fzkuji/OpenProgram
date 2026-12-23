@@ -283,8 +283,6 @@ enum Wire {
         var mediaType: String?
         var filename: String?
         var sourcePath: String?
-        var originalData: String?
-        var originalMediaType: String?
 
         var json: [String: Any] {
             var json: [String: Any] = [:]
@@ -293,8 +291,6 @@ enum Wire {
             if let mediaType { json["media_type"] = mediaType }
             if let filename { json["filename"] = filename }
             if let sourcePath { json["source_path"] = sourcePath }
-            if let originalData { json["original_data"] = originalData }
-            if let originalMediaType { json["original_media_type"] = originalMediaType }
             return json
         }
     }

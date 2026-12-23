@@ -61,7 +61,7 @@ _MENTION = re.compile(r"\b(?:open|fdopen|read_text|write_text|replace|\w*Tempora
 KNOWN_TEXT_OPENS = {
     # Lock files opened in append mode: nothing is read from or written to them.
     "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py": 1,
-    "openprogram/state/store/snapshot/checkpoint/store.py": 4,
+    "openprogram/state/store/snapshot/checkpoint/store.py": 3,
     # Reads a JSON credential file.
     "openprogram/models/providers/adapters/xai_subscription/auth_adapter.py": 1,
 }
@@ -137,7 +137,6 @@ KNOWN_TEMPORARY_FOLDERS_BESIDE = {
     "openprogram/models/gateway/claude_plan/tui.py": 1,
     "openprogram/operations/self_update/verification/native_checks.py": 1,
     # The content is read and written again as new files.
-    "openprogram/operations/backup.py": 1,
     "openprogram/operations/self_update/official/channel.py": 1,
     "openprogram/programs/applications/office_editor/install.py": 1,
     "openprogram/state/store/document_history.py": 1,

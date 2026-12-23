@@ -1,20 +1,43 @@
 import { adoptCheckedOutBranch, pendingBranchSettings } from "@/lib/agents/branch-settings";
+import { forgetPosition, positionHeld } from "@/lib/chat/history/session-history";
+import { selectedSendBranch } from "@/lib/chat/send/send-queue";
+import type { WireTurn } from "@/lib/chat/transcript/model/history-window";
+import { wholeTurns } from "@/lib/chat/transcript/model/resume";
+import type { Turn } from "@/lib/chat/transcript/model/wire-types.generated";
 import { flushTextFrames } from "@/lib/net/ws/text-frames";
+import { showing } from '@/lib/net/ws/shown-conversations';
 import { createSessionLoads, type SessionRead, type SessionReadStatus } from '@/lib/net/ws/session-load';
 import { markConversationArrived } from '@/lib/net/startup-ready';
-import { useSessionStore } from '@/lib/session-store';
-import { getSocket } from '../state';
+import { selectServerRows, useSessionStore } from '@/lib/session-store';
+import { getSocket } from "@/lib/net/ws/socket";
 
 function status(id: string, value: SessionReadStatus | null) {
   if (value === 'ready' || value === 'error') markConversationArrived(id);
   useSessionStore.getState().setTranscriptReadStatus(id, value);
+}
+/** The read, asking only for what changed when an earlier connection left the rows here. */
+function comingBack(request: SessionRead): SessionRead {
+  const id = request.session_id;
+  flushTextFrames();
+  const since = positionHeld(id, Object.values(selectServerRows(id)(useSessionStore.getState())));
+  return since ? { ...request, since } : request;
+}
+/** The turns of a read with every row whole. Undefined when it says of rows
+ *  that they are as they were and this view does not hold them, or when it is
+ *  of another branch than they are. */
+function turnsRead(data: Record<string, unknown>): WireTurn[] | undefined {
+  const turns = (data.turns ?? []) as Turn[];
+  if (!turns.some(turn => turn.rows.some(row => row.same || row.kept))) return turns as unknown as WireTurn[];
+  const id = data.id as string;
+  if ((data.active_branch_id ?? null) !== selectedSendBranch(id)) return undefined;
+  return wholeTurns(turns, selectServerRows(id)(useSessionStore.getState())) as unknown as WireTurn[] | undefined;
 }
 function createOwner(socket: WebSocket) {
   return createSessionLoads({
     beforeRead: pendingBranchSettings,
     send: request => {
       if (socket !== getSocket() || socket.readyState !== WebSocket.OPEN) throw new Error('Disconnected');
-      socket.send(JSON.stringify(request));
+      socket.send(JSON.stringify(showing(socket, comingBack(request))));
     },
     status: (id, value) => { if (getSocket() === socket) status(id, value); }, requestId: () => crypto.randomUUID(),
   });
@@ -53,25 +76,32 @@ export function sendRuntimeCommand(payload: unknown): boolean {
 }
 export function acceptSessionLoad(socket: WebSocket, data: Record<string, unknown>, apply: (data: never) => void): boolean {
   const reads = owner(socket);
+  let applied = true;
   const accepted = reads.accept(data, () => {
     flushTextFrames();
-    apply(data as never);
+    const turns = turnsRead(data);
+    if (turns) apply({ ...data, turns } as never);
+    else {
+      forgetPosition(data.id as string);
+      reads.request({ action: 'load_session', session_id: data.id as string });
+      applied = false;
+    }
   });
-  if (!accepted) return false;
+  if (!accepted || !applied) return false;
   if (accepted.next) reads.request(accepted.next);
   return true;
 }
 /** A repair or page read of a view, owned by this socket's reads: see createSessionLoads.exclusive. */
-export function exclusiveSessionRead<R>(view: string, read: (signal: AbortSignal) => Promise<R>, skipped: R): Promise<R> {
+export function exclusiveSessionRead<R>(view: string, read: (signal: AbortSignal) => Promise<R>, skipped: R, newest = true): Promise<R> {
   const socket = getSocket();
-  return socket ? owner(socket).exclusive(view, read, skipped) : Promise.resolve(skipped);
+  return socket ? owner(socket).exclusive(view, read, skipped, newest) : Promise.resolve(skipped);
 }
 /** Closing one view leaves this connection and the other views active. */
 export function cancelViewReads(view: string): void {
   const socket = getSocket();
   if (socket) owners.get(socket)?.cancelViewReads(view);
 }
-/** Whether a repair or page read of the view is in flight on this socket. */
+/** Whether a read that brings the view's newest rows is under way on this socket. */
 export function sessionReadBusy(view: string): boolean {
   const socket = getSocket();
   return socket ? owner(socket).busy(view) : false;

@@ -11,7 +11,7 @@ import { CATALOGUE, DETECTED, SUGGESTED, UI_STUBS, button, check, fakeFetch, set
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
-    "@tanstack/react-query": "export const useQueryClient = () => ({ invalidateQueries() {} });",
+    "@tanstack/react-query": "export * from '@tanstack/query-core'; export const useQueryClient = () => ({ invalidateQueries() {} });",
   },
   replace: {
     ...UI_STUBS,

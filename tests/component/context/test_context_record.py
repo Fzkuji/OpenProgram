@@ -98,7 +98,7 @@ def test_opening_a_conversation_with_a_stored_count_reads_it(store, counting):
         srv._sessions.pop(SESSION, None)
     assert refresh is False
     assert stats["total_used"] == 5_000
-    assert stats["breakdown"]["input_used"] == 5_000
+    assert "breakdown" not in stats and conv["_last_context_breakdown"]["input_used"] == 5_000
     assert counting == []
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -10,9 +11,10 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.locking import advisory_lock
 from openprogram.state.paths import get_state_dir
 
 _log = logging.getLogger(__name__)
@@ -130,6 +132,9 @@ class ExtensionSupplyChainStore:
     def __init__(self, path: Path | None = None) -> None:
         self._lock = threading.RLock()
         self.path = path or (get_state_dir() / "extension-pins.json")
+        # The pins as last read, with the file they were read from: every
+        # listing of skills asks for one pin per skill.
+        self._read: tuple[tuple[int, int, int], dict[str, dict[str, Any]]] | None = None
 
     @staticmethod
     def _compound_key(kind: str, key: str) -> str:
@@ -139,15 +144,30 @@ class ExtensionSupplyChainStore:
             raise ValueError("pin kind and key must be non-empty")
         return f"{k_kind}:{k_id}"
 
-    def _load_locked(self) -> dict[str, dict[str, Any]]:
-        if not self.path.exists():
-            return {}
+    @contextmanager
+    def _changing(self) -> Iterator[None]:
+        """One read and write of the pins at a time: the Worker and a
+        terminal's ``openprogram skills trust`` must not drop each other's."""
+        with self._lock, advisory_lock(self.path.with_name(f"{self.path.name}.lock")):
+            yield
+
+    def _load_locked(self, *, to_change: bool = False) -> dict[str, dict[str, Any]]:
         try:
+            found = self.path.stat()
+            seen = (found.st_ino, found.st_mtime_ns, found.st_size)
+            if self._read is not None and self._read[0] == seen:
+                return dict(self._read[1])
             data = json.loads(self.path.read_text(encoding="utf-8"))
             pins = data.get("pins") if isinstance(data, dict) else None
             if isinstance(pins, dict):
-                return {str(k): dict(v) for k, v in pins.items() if isinstance(v, dict)}
-        except (OSError, ValueError):
+                rows = {str(k): dict(v) for k, v in pins.items() if isinstance(v, dict)}
+                self._read = (seen, rows)
+                return dict(rows)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            if to_change and isinstance(exc, OSError):
+                raise  # writing now would drop every pin that could not be read
             _log.warning("extension pin store unreadable at %s; treating as empty", self.path, exc_info=True)
         return {}
 
@@ -207,16 +227,16 @@ class ExtensionSupplyChainStore:
             signature_b64=signature_b64,
             pubkey_b64=pubkey_b64,
         )
-        with self._lock:
-            pins = self._load_locked()
+        with self._changing():
+            pins = self._load_locked(to_change=True)
             pins[ckey] = pin.to_dict()
             self._save_locked(pins)
         return pin
 
     def remove_pin(self, kind: str, key: str) -> bool:
         ckey = self._compound_key(kind, key)
-        with self._lock:
-            pins = self._load_locked()
+        with self._changing():
+            pins = self._load_locked(to_change=True)
             if ckey not in pins:
                 return False
             pins.pop(ckey, None)
@@ -260,9 +280,10 @@ _DEFAULT_STORE: ExtensionSupplyChainStore | None = None
 
 def get_extension_supply_chain_store() -> ExtensionSupplyChainStore:
     global _DEFAULT_STORE
+    path = get_state_dir() / "extension-pins.json"
     with _STORE_LOCK:
-        if _DEFAULT_STORE is None:
-            _DEFAULT_STORE = ExtensionSupplyChainStore()
+        if _DEFAULT_STORE is None or _DEFAULT_STORE.path != path:
+            _DEFAULT_STORE = ExtensionSupplyChainStore(path)
         return _DEFAULT_STORE
 
 

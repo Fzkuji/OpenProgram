@@ -14,6 +14,8 @@ from openprogram.state.subagent_envelope import (
     bind_subagent_envelope,
 )
 
+from tests.support.run_rows import write_run_rows
+
 from ._support import Job, ResourceGovernor, ResourceLimits, UsageLedger, pytest, resolve_resource_limits
 
 
@@ -50,9 +52,9 @@ def _actual(event_id, session, *, tokens=6, cost=0.000006):
 
 
 def _reload(governor):
-    # The same log read into another process's empty tables.
+    # The same records read into another process's empty tables.
     ledger = governor.ledger
-    ledger._run_tables = RunTables(ledger.run_tables().log)  # noqa: SLF001
+    ledger._run_tables = RunTables(ledger.run_tables().records)  # noqa: SLF001
 
 
 def test_destination_usage_includes_all_incoming_work_and_survives_recovery(tmp_path):
@@ -384,22 +386,22 @@ def test_new_cost_ceiling_cannot_ignore_unpriced_inflight_work(tmp_path):
     assert _reserve(governor, root).allowed
 
 
-def test_previous_run_log_without_generation_keeps_started_exposure(tmp_path):
+def test_rows_without_a_generation_keeps_started_exposure(tmp_path):
     governor = _governor(tmp_path, {"A": ResourceLimits(max_total_tokens=10)})
     job = _admit(governor, "root", "A")
     claim = governor.claim_next(owner_instance_id="worker")
     tables = governor.ledger.run_tables()
-    # A log written before these optional fields existed, without a schema rewrite.
+    # Rows written before these optional fields existed, without a schema rewrite.
     scope = tables.handle.get("budget_scopes", job.budget_scope_id)
     for field in ("subagent_envelope_json", "wall_deadline", "turns_used", "tool_calls_used"):
         scope.pop(field, None)
-    tables.log.append_global([{"t": "budget_scopes", "r": scope}])
-    tables.log.append("A", [
-        {"t": "usage_reservations", "r": {
+    tables.records.append_global([{"t": "budget_scopes", "r": scope}])
+    write_run_rows(tables.records.sessions, "A", [
+        ("usage_reservations", {
             "job_id": job.id, "budget_scope_id": job.budget_scope_id, "session_id": "A",
             "reservation_id": name + ":token", "kind": "token", "reserved_tokens": 5,
             "state": state, "expires_at": 4000000000,
-        }} for name, state in (("old", "reserved"), ("started", "started"))
+        }) for name, state in (("old", "reserved"), ("started", "started"))
     ])
     _reload(governor)
     assert governor.activate_job_budget(job.id, claim.lease_generation).tracker is None
@@ -440,7 +442,7 @@ def test_durable_step_write_failure_leaves_all_counters_unchanged(tmp_path, monk
             raise OSError("interrupted")
 
         with monkeypatch.context() as patch:
-            patch.setattr(governor.ledger.run_tables().log, "append_global", fail)
+            patch.setattr(governor.ledger.run_tables().records, "append_global", fail)
             with pytest.raises(OSError, match="interrupted"):
                 tracker.try_consume_turn()
         assert tracker.turns_used == 0

@@ -19,10 +19,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.host._platform.filesystem import retry_sharing_violation
 from openprogram.host._platform.processes import process_alive
 from openprogram.operations.utility_host import service
 from openprogram.operations.utility_host.jobs import JOBS
 from openprogram.operations.utility_host.service import JobFailed, UtilityHost
+from openprogram.state.store import SessionStore
 from tests.support import utility_jobs
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -105,7 +107,7 @@ def test_no_child_is_left_when_the_worker_is_killed(tmp_path, beside):
         """)], env={**os.environ, service.SWITCH: "on"}, cwd=tmp_path)
     try:
         assert _until(pid_file.exists, 20)
-        pids = [int(pid) for pid in pid_file.read_text().split()]
+        pids = [int(pid) for pid in retry_sharing_violation(pid_file.read_text).split()]
         assert len(pids) == 1 + beside and all(map(process_alive, pids))
         worker.kill()
         worker.wait(5)
@@ -142,7 +144,7 @@ def test_no_child_is_left_when_it_cannot_see_the_end_of_its_input(tmp_path, job,
     pids = []
     try:
         assert _until(pid_file.exists, 20)
-        pids = [int(pid) for pid in pid_file.read_text().split()]
+        pids = [int(pid) for pid in retry_sharing_violation(pid_file.read_text).split()]
         time.sleep(0.4)
         assert all(map(process_alive, pids))
         worker.kill()
@@ -161,7 +163,7 @@ def test_a_normal_stop_ends_a_busy_child_and_answers_who_waits(host, tmp_path):
     waiting = [_in_background(bulk.call, "spin", {"pid_file": str(pid_file), "beside": True}),
                _in_background(bulk.call, "where")]
     assert _until(pid_file.exists, 20)
-    pids = [int(pid) for pid in pid_file.read_text().split()]
+    pids = [int(pid) for pid in retry_sharing_violation(pid_file.read_text).split()]
     began = time.monotonic()
     bulk.begin_stop()
     for thread, out in waiting:
@@ -402,7 +404,7 @@ def test_a_job_over_its_time_limit_ends_the_child(host, quick, tmp_path, rows):
     with pytest.raises(JobFailed, match="crashed"):
         bulk.call("slow", {"pid_file": str(pid_file)})
     assert [row["outcome"] for row in rows] == ["time limit"] * 2
-    assert not process_alive(int(pid_file.read_text()))
+    assert not process_alive(int(retry_sharing_violation(pid_file.read_text)))
 
 
 def test_the_memory_limit_ends_the_child(host, quick):
@@ -537,8 +539,6 @@ def test_a_moved_project_is_found_through_the_child(product, monkeypatch, tmp_pa
     from openprogram.state.store.project.location import refresh_project_location
 
     bulk = product("on")
-    monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: type(
-        "Store", (), {"relocate_project_sessions": lambda *args, **kwargs: 0})())
     monkeypatch.setattr(discovery, "_walk_elsewhere", None)
     service.install()
     work = tmp_path / "work"
@@ -571,7 +571,7 @@ def test_the_pages_read_nothing_in_the_worker(pages, monkeypatch, tmp_path):
     """While both pages are asked again and again, no thread of this process is in the
     code that reads transcripts or walks session folders."""
     monkeypatch.setattr("openprogram.state.store.session.external_import.service._default_store",
-                        lambda: SimpleNamespace(get_session=lambda _id: None, list_sessions=lambda **_: []))
+                        lambda: SessionStore(tmp_path / "sessions"))
     bulk, client = pages
     seen, over = set(), threading.Event()
 

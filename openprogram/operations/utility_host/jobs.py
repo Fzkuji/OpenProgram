@@ -88,7 +88,7 @@ JOBS: dict[str, Job] = {
     # Settings > Import: every transcript of one agent, without its state here.
     "import.summaries": Job("openprogram.state.store.session.external_import.service:summaries", 300,
                             reads_files=True),
-    # One transcript of those, for the import of it: whole, its secrets removed.
+    # One transcript of those, for the import of it: what is new in it, its secrets removed.
     "import.transcript": Job("openprogram.state.store.session.external_import.service:transcript", 300,
                              reads_files=True),
     # Search rows and facts of changed conversations. The limit leaves room for the first
@@ -96,6 +96,12 @@ JOBS: dict[str, Job] = {
     "index.refresh": Job("openprogram.state.store.session.reading.index_refresh:refresh_in_child", 600,
                          reads_files=True,
                          here="openprogram.state.store.session.reading.index_refresh:refresh_here"),
+    # Conversations of the old form become records, one after another. The Worker reads none of the old ones,
+    # so it never does this itself. The limit leaves room for a log of gigabytes.
+    "conversations.convert": Job("openprogram.operations.utility_host.upkeep:convert", 900, reads_files=True,
+                                 child_only=True),
+    # Ends deletions and purges, checks files, and compares the list with the records.
+    "conversations.keep": Job("openprogram.operations.utility_host.upkeep:keep", 600),
     # The documentation site of a source checkout whose pages changed. In a process of
     # its own: in ``bulk`` the search index and the import list waited 15 s behind it.
     "docs.build": Job("openprogram.interfaces.server.routes.docs:build_site", 300, process="docs"),
@@ -106,7 +112,7 @@ JOBS: dict[str, Job] = {
 
 #: What ``follow`` says in its answers is defined here too, and a Worker reads them all day.
 _IMPORT = Path(__file__).resolve().parents[2] / "state" / "store" / "session" / "external_import"
-_ALSO = {"follow": tuple(_IMPORT / name for name in ("feed.py", "live.py", "model.py", "reading.py"))}
+_ALSO = {"follow": tuple(_IMPORT / name for name in ("feed.py", "live.py", "model.py", "reading.py", "shown.py"))}
 
 
 def version(process: str) -> str:

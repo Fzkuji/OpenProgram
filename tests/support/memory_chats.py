@@ -37,6 +37,9 @@ class Chats:
     def get_messages(self, session_id: str, *args: Any, **kwargs: Any):
         return list(self.sessions.get(session_id, []))
 
+    def get_messages_by_id(self, session_id: str, ids: Any):
+        return [row for row in self.sessions.get(session_id, []) if row["id"] in ids]
+
     def get_session(self, session_id: str):
         return {"id": session_id} if session_id in self.sessions else None
 

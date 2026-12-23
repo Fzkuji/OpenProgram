@@ -31,7 +31,7 @@ class ActivationOperations:
             raise AttemptConflict("activation_failed", "activation has no attempt")
         reason = issue_code or "activation_failed"
         unbind = False
-        with self.executions._transaction() as connection:
+        with self.executions._ending_transaction(attempt.execution_id) as connection:
             current_attempt = self.attempts._require(connection, attempt.attempt_id)
             self.attempts._validate_generation(current_attempt, attempt.generation)
             execution = self.executions._require_execution(connection, attempt.execution_id)

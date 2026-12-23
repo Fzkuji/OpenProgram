@@ -13,7 +13,7 @@ import { NOW, STATES, UI_STUBS, button, check, credential, credentialList, fakeF
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
-    "@tanstack/react-query": "export const useQueryClient = () => ({ invalidateQueries() {} });",
+    "@tanstack/react-query": "export * from '@tanstack/query-core'; export const useQueryClient = () => ({ invalidateQueries() {} });",
   },
   replace: {
     ...UI_STUBS,

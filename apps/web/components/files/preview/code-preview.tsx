@@ -1,12 +1,123 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "@/lib/i18n";
 import styles from "../files-panel.module.css";
 import previewStyles from "./preview.module.css";
 import { Check, Copy, WrapText } from "lucide-react";
 import { platformKeys } from "@/lib/shortcut-keys";
 import { FindBar, PreviewToolbar, SearchToggle, ToolbarButton, ToolbarSpacer } from "./toolbar/preview-toolbar";
+
+/** Lines of one block. A file of more than `DRAWN_WHOLE` lines draws line by
+ *  line only the blocks on screen and `AHEAD` around them. */
+const BLOCK_LINES = 50;
+const DRAWN_WHOLE = 300;
+const AHEAD = "600px";
+
+/** Where a point of the selection lies in a block, counted in lines and
+ *  characters, which are the same in both forms the block is drawn in. */
+function pointIn(block: HTMLElement, node: Node | null, offset: number): { line: number; column: number } | null {
+  if (!node || !block.contains(node)) return null;
+  const line = [...block.children].findIndex((child) => child.contains(node));
+  const code = block.children[line]?.lastElementChild;
+  if (!code?.contains(node)) return { line: Math.max(0, line), column: 0 };
+  const before = document.createRange();
+  before.setStart(code, 0);
+  before.setEnd(node, offset);
+  const lines = before.toString().split("\n");
+  return { line: line + lines.length - 1, column: lines[lines.length - 1].length };
+}
+
+function pointAt(block: HTMLElement, { line, column }: { line: number; column: number }): [Node, number] {
+  const whole = block.childElementCount === 1;
+  const code = block.children[whole ? 0 : line]?.lastElementChild ?? block;
+  let left = column;
+  if (whole) left += (code.textContent ?? "").split("\n").slice(0, line).reduce((sum, text) => sum + text.length + 1, 0);
+  const texts = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+    const { length } = node as Text;
+    if (left <= length) return [node, left];
+    left -= length;
+  }
+  return [code, code.childNodes.length];
+}
+
+/** Draw a block in its other form without moving a selection that starts or
+ *  ends in it. */
+function keepingSelection(block: HTMLElement, redraw: () => void): void {
+  const selection = window.getSelection();
+  const anchor = selection && pointIn(block, selection.anchorNode, selection.anchorOffset);
+  const focus = selection && pointIn(block, selection.focusNode, selection.focusOffset);
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
+  flushSync(redraw);
+  if (!selection || !(anchor || focus) || !anchorNode || !focusNode) return;
+  const [startNode, start] = anchor ? pointAt(block, anchor) : [anchorNode, anchorOffset ?? 0];
+  const [endNode, end] = focus ? pointAt(block, focus) : [focusNode, focusOffset ?? 0];
+  selection.setBaseAndExtent(startNode, start, endNode, end);
+}
+
+/** A run of lines. Off screen it is one element holding their text, so the
+ *  page's own search, selection and copy reach every line of the file. */
+function LineBlock({ lines, html, first, matches, held, lineRefs }: {
+  lines: string[];
+  html: string[] | null;
+  first: number;
+  matches: ReadonlySet<number>;
+  /** Holds the match being shown. */
+  held: boolean;
+  lineRefs: RefObject<Array<HTMLDivElement | null>>;
+}) {
+  const whole = lines.length <= DRAWN_WHOLE;
+  const ref = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(first === 0);
+  useEffect(() => {
+    const block = ref.current;
+    if (whole || !block) return;
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      // A hidden pane has no size; it keeps what it drew.
+      if (entry.boundingClientRect.height) keepingSelection(block, () => setNear(entry.isIntersecting));
+    }, { root: block.closest("[data-code-scroll]"), rootMargin: AHEAD });
+    observer.observe(block);
+    return () => observer.disconnect();
+  }, [whole]);
+  const shown = lines.slice(first, first + BLOCK_LINES);
+  if (!whole && !near && !held) {
+    return (
+      <div ref={ref}>
+        <div className={styles.codeLines}>
+          <span className={styles.lineNo}>{shown.map((_, at) => first + at + 1).join("\n")}</span>
+          <span className={styles.lineText}>{shown.map((line) => line || " ").join("\n")}</span>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div ref={ref}>
+      {shown.map((line, at) => {
+        const index = first + at;
+        return (
+          <div
+            key={index}
+            ref={(node) => { lineRefs.current[index] = node; }}
+            className={`${styles.codeLine} ${matches.has(index) ? styles.codeLineMatch : ""}`}
+          >
+            <span className={styles.lineNo}>{index + 1}</span>
+            {html && html[index] !== undefined ? (
+              <span
+                className={styles.lineText}
+                dangerouslySetInnerHTML={{ __html: html[index] || " " }}
+              />
+            ) : (
+              <span className={styles.lineText}>{line || " "}</span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 /** Read-only code/text viewer with line numbers, lazy syntax highlighting,
  *  word-wrap toggle, copy button, and Cmd/Ctrl+F search. */
@@ -21,11 +132,14 @@ export function NumberedCode({ content, path }: { content: string; path?: string
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [matchCursor, setMatchCursor] = useState(0);
 
+  // Without the carriage returns of a file with Windows line ends: a line
+  // would wrap differently in the two forms of its block.
+  const source = useMemo(() => content.replace(/\r\n/g, "\n"), [content]);
   const lines = useMemo(() => {
-    const split = content.split("\n");
+    const split = source.split("\n");
     if (split.length > 1 && split[split.length - 1] === "") split.pop();
     return split;
-  }, [content]);
+  }, [source]);
 
   const key = `${path ?? ""}\n${content.length}\n${content.slice(0, 64)}`;
   useEffect(() => {
@@ -34,13 +148,13 @@ export function NumberedCode({ content, path }: { content: string; path?: string
     void import("@/lib/documents/code-highlighter").then((mod) => {
       if (!active) return;
       const lang = mod.extToHljsLang(path);
-      const htmlLines = mod.highlightCodeLines(content, path);
+      const htmlLines = mod.highlightCodeLines(source, path);
       setHighlighted({ key, lines: htmlLines, lang });
     }).catch(() => {
       if (active) setHighlighted(null);
     });
     return () => { active = false; };
-  }, [content, path, key]);
+  }, [content, source, path, key]);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -55,7 +169,8 @@ export function NumberedCode({ content, path }: { content: string; path?: string
   const jumpToMatch = (delta: number) => {
     if (!matches.length) return;
     const next = (matchCursor + delta + matches.length) % matches.length;
-    setMatchCursor(next);
+    // The match's lines may be off screen and not drawn yet.
+    flushSync(() => setMatchCursor(next));
     lineRefs.current[matches[next]]?.scrollIntoView({ block: "center" });
   };
 
@@ -106,24 +221,18 @@ export function NumberedCode({ content, path }: { content: string; path?: string
           onNext={() => jumpToMatch(1)} onPrevious={() => jumpToMatch(-1)}
           onClose={() => { setFindOpen(false); setQuery(""); }} />
       ) : null}
-      <div className="min-h-0 flex-1 overflow-auto p-[12px_14px]">
+      <div data-code-scroll="" className="min-h-0 flex-1 overflow-auto p-[12px_14px]">
         <pre className={`${styles.code} ${wordWrap ? styles.codeWrap : ""}`}>
-          {lines.map((line, index) => (
-            <div
-              key={index}
-              ref={(node) => { lineRefs.current[index] = node; }}
-              className={`${styles.codeLine} ${matchSet.has(index) ? styles.codeLineMatch : ""}`}
-            >
-              <span className={styles.lineNo}>{index + 1}</span>
-              {activeHtml && activeHtml[index] !== undefined ? (
-                <span
-                  className={styles.lineText}
-                  dangerouslySetInnerHTML={{ __html: activeHtml[index] || " " }}
-                />
-              ) : (
-                <span className={styles.lineText}>{line || " "}</span>
-              )}
-            </div>
+          {Array.from({ length: Math.ceil(lines.length / BLOCK_LINES) }, (_, block) => (
+            <LineBlock
+              key={block}
+              lines={lines}
+              html={activeHtml}
+              first={block * BLOCK_LINES}
+              matches={matchSet}
+              held={Math.floor(matches[matchCursor] / BLOCK_LINES) === block}
+              lineRefs={lineRefs}
+            />
           ))}
         </pre>
       </div>

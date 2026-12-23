@@ -35,7 +35,6 @@ import {
 import { useSessionAgentSettings } from "@/components/chat/composer/state/use-session-agent-settings";
 import { useTranslation } from "@/lib/i18n";
 import { navigate } from "@/lib/nav/navigate";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { showToast } from "@/lib/format-utils/toast";
 import { chooseHarnessAgent, ensureChatSession, switchSessionHarness } from "@/lib/agents/session-harness";
 import {
@@ -131,7 +130,6 @@ function useExclusiveOpen(): [boolean, (next: boolean) => void] {
   return [open, (next: boolean) => {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
     }
     setOpen(next);
   }];

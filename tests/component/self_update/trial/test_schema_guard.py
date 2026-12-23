@@ -1,12 +1,15 @@
 """A trial fails only for what a rollback could not undo."""
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 
 import pytest
 
 from openprogram.operations.self_update.trial import schema_guard
+from openprogram.state.store.record import Record
+from tests.support.conversation_record import user
 
 
 @pytest.fixture
@@ -87,19 +90,18 @@ def test_a_missing_database_fails(database, tmp_path):
 
 
 def _log(state: Path, text: str) -> Path:
-    path = state / "projects" / "p" / "chats" / "s" / "main.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = state / "revisions.jsonl"
     path.write_text(text)
     return path
 
 
-def test_a_conversation_log_may_only_grow(tmp_path):
+def test_a_run_log_may_only_grow(tmp_path):
     log = _log(tmp_path, '{"a":1}\n')
     before = schema_guard.snapshot_logs(tmp_path)
     log.write_text('{"a":1}\n{"b":2}\n')
     assert schema_guard.compare_logs(tmp_path, before) == []
     log.write_text('{"a":"rewritten"}\n{"b":2}\n')
-    assert "main.jsonl" in schema_guard.compare_logs(tmp_path, before)[0]
+    assert "revisions.jsonl" in schema_guard.compare_logs(tmp_path, before)[0]
     log.unlink()
     assert schema_guard.compare_logs(tmp_path, before)
 
@@ -111,3 +113,47 @@ def test_a_log_the_old_version_rewrote_proves_nothing(tmp_path):
     before = schema_guard.snapshot_logs(tmp_path)
     log.write_text('{"b":2}\n')
     assert schema_guard.compare_logs(tmp_path, before, baseline) == []
+
+
+# Records
+
+
+@pytest.fixture
+def record(tmp_path):
+    record = Record(tmp_path / "conversations/c", create=True)
+    for at in range(3):
+        user(record, f"m{at}", f"said {at}")
+    record.rest()
+    sqlite3.connect(tmp_path / "catalog.sqlite").execute("CREATE TABLE t (x)").connection.close()
+    return record
+
+
+def test_a_conversation_may_grow_and_say_that_something_is_hidden(record, tmp_path):
+    before = schema_guard.snapshot_all(tmp_path)
+    assert list(before) == ["conversations/c/record.sqlite"]    # the list is made from it
+    user(record, "m3", "more")
+    with record.write() as w:
+        w.sql("DELETE FROM stream")
+    record.rest()
+    assert schema_guard.compare_all(tmp_path, before) == []
+
+
+@pytest.mark.parametrize("change, problem", [
+    ("DELETE FROM part WHERE node=2", "1 of the sampled rows of part are gone"),
+    ("DELETE FROM node WHERE n=2", "1 of the sampled rows of node are gone"),
+    ("UPDATE node SET name='x' WHERE n=2", "1 of the sampled rows of node were rewritten"),
+    ("INSERT INTO item(space, key, value, changed) VALUES('format', 'images', '{\"needs\":\"read\"}', 1)", "it now uses images"),
+])
+def test_what_was_said_stays_and_an_older_version_can_read_it(record, tmp_path, change, problem):
+    before = schema_guard.snapshot_all(tmp_path)
+    record.close()
+    with closing(sqlite3.connect(record.path)) as db, db:
+        db.execute(change)
+    assert schema_guard.compare_all(tmp_path, before) == [f"conversations/c/record.sqlite: {problem}"]
+
+
+def test_a_conversation_that_is_gone_fails(record, tmp_path):
+    before = schema_guard.snapshot_all(tmp_path)
+    record.close()
+    (tmp_path / "conversations/c/record.sqlite").unlink()
+    assert "gone" in schema_guard.compare_all(tmp_path, before)[0]

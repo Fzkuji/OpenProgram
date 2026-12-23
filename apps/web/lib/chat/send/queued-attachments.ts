@@ -29,7 +29,7 @@ export function snapshotQueuedAttachments({ images = [], docs = [] }: QueuedAtta
     images: images.map(image => ({
       ...image,
       attachment: { ...image.attachment },
-      previewUrl: `data:${image.attachment.original_media_type || image.attachment.media_type};base64,${image.attachment.original_data ?? image.attachment.data}`,
+      previewUrl: `data:${image.attachment.media_type};base64,${image.attachment.data}`,
     })),
     docs: docs.map(doc => ({ ...doc })),
   };

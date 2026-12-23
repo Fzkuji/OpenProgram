@@ -9,7 +9,8 @@ import pytest
 
 from openprogram.interfaces.server.websocket_actions import session as ws_session
 from openprogram.state.store import SessionStore
-from openprogram.state.store.session.files import node_index, session_log
+from openprogram.state.store.record import files, reading
+from openprogram.state.store.record.database import close_all
 
 SID = "opened"
 TEXT = "what was said, asked or answered here. " * 30
@@ -73,6 +74,7 @@ def opened(monkeypatch):
     monkeypatch.setattr(server, "refresh_context_stats", lambda _sid: None)
 
     def run(root: Path, protocol: int = 3) -> dict:
+        close_all()     # with it goes what was read before
         store = SessionStore(root)
         monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
         socket = _Socket(protocol)
@@ -92,48 +94,46 @@ def opened(monkeypatch):
 
 @pytest.fixture
 def texts_read(monkeypatch) -> list[int]:
+    """The length of every stored text and every JSON value that is unpacked."""
     read: list[int] = []
-    original = node_index._records_at
-    monkeypatch.setattr(node_index, "_records_at", lambda handle, span: (
-        read.append(span[2] - span[1]), original(handle, span))[1])
+    unpack = reading.unpack
+
+    def counted(cell):
+        text = unpack(cell)
+        read.append(len(text or ""))
+        return text
+
+    monkeypatch.setattr(reading, "unpack", counted)
+    monkeypatch.setattr(files, "unpack", counted)
     return read
 
 
-def test_what_the_first_page_reads_does_not_grow_with_the_conversation(tmp_path, monkeypatch, opened, texts_read):
-    monkeypatch.setattr(session_log, "CHECKPOINT_MIN_BYTES", 1)
-    read, folded = {}, []
+def test_what_the_first_page_reads_does_not_grow_with_the_conversation(tmp_path, opened, texts_read):
+    read = {}
     for name, turns, text in (("short", 30, TEXT), ("long", 240, TEXT), ("heavy", 30, TEXT * 40)):
         _write(tmp_path / name, turns, text)
-        opened(tmp_path / name)  # Makes the index.
-        original = session_log.apply_record
-        monkeypatch.setattr(session_log, "apply_record",
-                            lambda state, record: (folded.append(1), original(state, record))[1])
-        folded.clear()
+        opened(tmp_path / name)     # brings the catalog up to date
         texts_read.clear()
         page = opened(tmp_path / name)
         assert page["turns"]
-        read[name] = (len(texts_read), sum(texts_read))
-        monkeypatch.setattr(session_log, "apply_record", original)
-        # The records applied are those of the texts read, not those of the log.
-        assert len(folded) <= 2 * len(texts_read)
-    assert len({lines for lines, _size in read.values()}) == 1, read
-    sizes = [size for _lines, size in read.values()]
-    assert max(sizes) - min(sizes) < 100, read  # The order numbers in the lines have more digits.
+        # The large ones are texts; the small ones are what the map is made from.
+        read[name] = sorted(size for size in texts_read if size >= len(TEXT) // 2)
+    assert read["short"], read
+    assert read["long"] == read["short"] and read["heavy"] == read["short"], {name: len(sizes) for name, sizes in read.items()}
 
 
 @pytest.mark.parametrize("protocol", [3, 0])
-def test_a_page_is_the_same_whether_its_texts_were_in_memory_or_in_the_log(tmp_path, monkeypatch, opened, protocol):
-    """Branches, a compaction, a sub-agent and a failed reply included."""
+def test_a_page_is_the_same_whether_its_writer_is_open_or_gone(tmp_path, opened, protocol):
+    """Branches, a compaction, a sub-agent and a failed reply included: read from the
+    journal of the database, and from its file once the last connection folded it in."""
     root = tmp_path / "c"
     _write(root, 14, rich=True)
-    monkeypatch.setattr(session_log, "CHECKPOINT_MIN_BYTES", 1 << 40)
-    from_the_log = opened(root, protocol)
-    assert not list(root.rglob("nodes.json"))
-    monkeypatch.setattr(session_log, "CHECKPOINT_MIN_BYTES", 1)
-    opened(root, protocol)
-    assert list(root.rglob("nodes.json"))
-    from_the_index = opened(root, protocol)
-    for page in (from_the_log, from_the_index):
+    pages = [opened(root, protocol)]
+    store = SessionStore(root)
+    store._open(SID)[0].record.rest()
+    store.close()
+    pages.append(opened(root, protocol))
+    for page in pages:
         page.pop("run_seq", None)
         (page.get("window") or {}).pop("revision", None)  # Counts the views of this process.
-    assert from_the_index == from_the_log
+    assert pages[0] == pages[1] and len(pages[0].get("turns") or pages[0]["messages"]) > 5

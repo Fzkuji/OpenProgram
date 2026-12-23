@@ -408,7 +408,8 @@ def test_a_worker_stopped_between_content_and_end_is_continued(real_agent_chat, 
         h.provider.add_response(ScriptedText("the answer"))
     execution = _worker_stops_before_the_end_is_recorded(h, monkeypatch)
     assert ending.steps == []
-    assert [reply["status"] for reply in _replies(h)] == ["completed" if first == "completed" else "error"]
+    # The end of the reply is written with that of the execution: neither is there alone.
+    assert [reply["status"] for reply in _replies(h)] == ["running"]
 
     # The next Worker finds the owner gone and continues the turn.
     h.control.recover_owner_loss(execution.execution_id, continuable=True)

@@ -339,6 +339,17 @@ def test_partial_deltas_are_written_only_when_asked_for():
     assert kinds == ["init", "text_delta", "reasoning_delta", "result"]
 
 
+def test_progress_of_a_running_call_is_written_with_its_numbers():
+    run = types.SimpleNamespace(transport="worker", worker_version=None, model=None, effort=None,
+                                permission_mode=None, session_id="s", execution_id="e", sent=[])
+    out = io.StringIO()
+    print_events.Stream(out).stream_event(run, {
+        "type": "tool_progress", "tool": "tracker__sync", "tool_call_id": "c1",
+        "text": "45/100 · Reading", "progress": 45, "total": 100})
+    assert json.loads(out.getvalue().splitlines()[-1])["data"] == {
+        "tool_call_id": "c1", "name": "tracker__sync", "text": "45/100 · Reading", "progress": 45, "total": 100}
+
+
 def test_the_worker_s_ack_names_the_permission_mode_of_the_run(monkeypatch):
     """On the Worker the run's ``permission_mode`` is the one the ack says
     the turn runs with, ``--permission-mode`` until then."""
@@ -626,7 +637,7 @@ def test_a_turn_model_on_an_agent_trial_replaces_the_trial_s_saved_model(monkeyp
                        service_tier=None, response_format=None, attachments=None,
                        turn_model="p/m")
     turn = turn_module._admit_turn(server, req, {}, "m1", None, "default", {"raw": "go"},
-                                   {}, None, lambda ctx: None)
+                                   {}, None, lambda ctx: None, {})
     assert turn.execution_id == "exec-1"
     assert built["model_override"] == "p/m"
     assert built["profile_snapshot"] == {"id": "keeper"}

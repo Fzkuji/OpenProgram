@@ -657,7 +657,7 @@ test("a branch's tag stays under its own tip, not a sibling's in the same lane",
   const { document } = parseHTML(`<!doctype html><html><body><svg id="s"></svg></body></html>`);
   globalThis.document = document;
   const { drawBadges } = await import("../../lib/runtime-bridge/dag/render/labels/badges.ts");
-  const { runtimeState } = await import("../../lib/runtime-bridge/state.ts");
+  const { setBranchRows } = await import("../../lib/chat/branch-lists.ts");
   // u1 → r1 → u2 → r2 (HEAD) on lane 0; a scheduled job's reply jr
   // hangs off r1 on the same lane and is a branch of its own.
   const nodes = {
@@ -670,14 +670,14 @@ test("a branch's tag stays under its own tip, not a sibling's in the same lane",
   };
   const at = { u1: [70, 70], r1: [110, 110], jr: [150, 150], u2: [70, 150], r2: [110, 190] };
   const tree = { byId: Object.fromEntries(Object.entries(nodes).filter(([id]) => at[id])) };
-  runtimeState._branchesByConv.s = [
+  setBranchRows("s", [
     { head_msg_id: "r2", name: "main", is_named: true, active: true },
     { head_msg_id: "jr", name: "jr", active: false },
-  ];
+  ], "r2");
   const svg = document.getElementById("s");
   try {
     drawBadges(svg, tree, (n) => ({ x: at[n.id][0], y: at[n.id][1] }), {}, "s", nodes);
-  } finally { delete runtimeState._branchesByConv.s; }
+  } finally { setBranchRows("s", [], null); }
   const tags = [...svg.querySelectorAll(".history-branch-tag")].map((t) => t.getAttribute("transform"));
   assert.equal(tags.length, 2);
   const x = (t) => Number(/translate\(([-\d.]+)/.exec(t)[1]);

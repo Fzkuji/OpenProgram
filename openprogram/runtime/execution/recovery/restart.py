@@ -67,8 +67,8 @@ def record_intent(
     )
 
 
-def journal_head(service, connection, execution):
-    """(state, pointer) of where the execution's turn can go on from, or None.
+def turn_head(service, connection, execution):
+    """(state, place) of where the execution's turn can go on from, or None.
 
     That is everything it has recorded, short of a failed response at the
     end: taken for the turn's answer, it would end the turn with an empty
@@ -76,32 +76,41 @@ def journal_head(service, connection, execution):
     """
     if not execution.session_id:
         return None
-    from ..agent_journal import latest_pointer, load_journal
+    from ..turn_record import TURN_REF, latest_place, load_turn, place_to_ask_again
 
     head = execution.checkpoint_head_id or execution.source_checkpoint_id
     checkpoint = service.checkpoints._get(connection, head) if head else None
-    base = checkpoint.state_refs.get("agent_journal") if checkpoint is not None else None
-    pointer = latest_pointer(execution.session_id, execution.execution_id, base)
-    if pointer is None:
+    base = checkpoint.state_refs.get(TURN_REF) if checkpoint is not None else None
+    place = latest_place(execution.session_id, execution.execution_id, base)
+    if place is None:
         return None
-    state = load_journal(execution.session_id, pointer)
+    state = load_turn(execution.session_id, place)
     last = state.last
-    if last is not None and last.failed and last.execution_id == pointer["execution_id"]:
-        pointer = {**pointer, "position": last.position - 1}
-        state = load_journal(execution.session_id, pointer)
-    return state, pointer
+    if last is not None and last.failed and last.execution_id == place["execution_id"]:
+        place = place_to_ask_again(state, place)
+        state = load_turn(execution.session_id, place)
+    return state, place
 
 
-def publish_position(service, connection, execution, journal, seconds) -> bool:
+def head_names(service, connection, execution, place) -> bool:
+    """Whether the last checkpoint of an execution is this place of its turn."""
+    from ..turn_record import TURN_REF
+
+    head = execution.checkpoint_head_id
+    checkpoint = service.checkpoints._get(connection, head) if head else None
+    return checkpoint is not None and checkpoint.state_refs.get(TURN_REF) == place
+
+
+def publish_position(service, connection, execution, head, seconds) -> bool:
     """Name the turn's last recorded step as the place to resume from."""
-    from ..agent_journal import manifest_fields
+    from ..turn_record import manifest_fields
 
-    if journal is None or not journal[0].has_decision or execution.current_attempt_id is None:
+    if head is None or not head[0].has_decision or execution.current_attempt_id is None:
         return False
     attempt = connection.get("attempts", execution.current_attempt_id)
     if attempt is None or attempt["status"] != "active":
         return False
-    kind, frontier, refs = manifest_fields(journal[0], journal[1], restart_window_seconds=seconds)
+    kind, frontier, refs = manifest_fields(head[0], head[1], restart_window_seconds=seconds)
     if kind not in execution.capabilities.safe_point_kinds:
         return False
     service.checkpoints._publish_in_transaction(
@@ -114,12 +123,12 @@ def publish_position(service, connection, execution, journal, seconds) -> bool:
     return True
 
 
-def crash_checkpoint(service, connection, execution, journal):
+def crash_checkpoint(service, connection, execution, head):
     """Publish where an ownerless turn stood, when it may resume on its own."""
     seconds = window_seconds()
     if not execution.capabilities.pause or seconds == 0:
         return None
-    if not publish_position(service, connection, execution, journal, seconds):
+    if not publish_position(service, connection, execution, head, seconds):
         return None
     attempt = service.attempts._require(connection, execution.current_attempt_id)
     return max(attempt.updated_at, execution.updated_at), seconds
@@ -418,7 +427,7 @@ def _give_up(runner, execution, event, outcome):
     # Before the transaction: a Job's record sits behind the session lock, and
     # admission takes that lock before this store's own.
     ends_here = execution.status is ExecutionStatus.PAUSED and _nobody_can_continue(runner, execution)
-    with store._transaction() as connection:
+    with store._ending_transaction(execution.execution_id) as connection:
         store._append_event(
             connection,
             execution_id=execution.execution_id,
@@ -501,7 +510,7 @@ def _end_stranded_runs(runner) -> None:
                     or not stopped_by_a_restart(store, execution)
                     or _has_open_intent(store, execution)):
                 continue
-            with store._transaction() as connection:
+            with store._ending_transaction(execution.execution_id) as connection:
                 store._transition_execution(
                     connection, execution.execution_id, expected_version=execution.status_version,
                     target=ExecutionStatus.INTERRUPTED, reason_code=RESTART_NOT_CONTINUED,

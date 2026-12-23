@@ -37,7 +37,7 @@ const mocks = {
     return store;
   }`,
     "@/lib/session-store": "export const useSessionStore = { getState: () => host.sessions, subscribe: () => () => {} }; export const selectViewRows = () => (state) => state.rowsById; export const selectRow = (_sid, id) => (state) => state.rowsById[id];",
-    "@/lib/runtime-bridge/state": "export const runtimeState = host.runtime; export const getSocket = () => host.socket;",
+    "@/lib/net/ws/socket": "export const getSocket = () => host.socket;",
     "@/lib/execution/function-invocation": "export const parseFunctionInvocation = () => ({kind:'none'});",
     "@/lib/abilities/functions-store": "export const useFunctions = {getState: () => ({functions:[]})};",
     "@/lib/format-utils/toast": "export const showToast = (...args) => host.toasts.push(args);",
@@ -52,8 +52,8 @@ const mocks = {
     "@/lib/runtime-bridge/helpers": `export const setWelcomeVisible = value => {
     host.welcomeWrites.push(value); host.sessions.welcomeVisible = value;
   };`,
-    "@/lib/runtime-bridge/ui": `export const setRunning = value => {
-    host.globalRunWrites.push(value); host.runtime.isRunning = value;
+    "@/lib/chat/run/run-slot": `export const setRunning = value => {
+    host.globalRunWrites.push(value);
     const sid = host.runtime.currentSessionId;
     if (sid && !host.sessions.runningTasks[sid]) {
       host.sessions.setRunningTaskFor(sid, {session_id:sid,msg_id:''});
@@ -102,6 +102,7 @@ globalThis.window = {};
 globalThis.sessionStorage = undefined;
 globalThis.localStorage = { getItem: () => null, setItem() { } };
 globalThis.WebSocket = { OPEN: 1 };
+const { executionStops, sendStops } = await import("../../../../lib/chat/run/stop-records.ts");
 const { useChatSubmit } = await import("../../../../components/chat/composer/submit/use-chat-submit.ts");
 const { useSendQueue, queueFor, releaseStopHold } = await import("../../../../lib/chat/send/send-queue.ts");
 const { pasteStore } = await import("../../../../components/chat/composer/paste/paste-store.ts");
@@ -147,7 +148,9 @@ beforeEach(() => {
     }
     pasteStore.retainOnly(new Set());
     useSendQueue.setState({ queues: {} });
-    Object.assign(host.runtime, { currentSessionId: "A", isRunning: false, _optimisticCancels: {}, _optimisticStops: {} });
+    Object.assign(host.runtime, { currentSessionId: "A" });
+  for (const id of Object.keys(executionStops)) delete executionStops[id];
+  for (const id of Object.keys(sendStops)) delete sendStops[id];
     Object.assign(host, {
         snapshot: undefined, postCommand: undefined, readReceipt: undefined, frames: [], commands: [], reads: [], notes: [], toasts: [], draftWrites: [], runWrites: [],
         globalRunWrites: [], welcomeWrites: [], collectPastesOnClear: false,

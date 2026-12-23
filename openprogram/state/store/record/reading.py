@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import Any, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
+from typing import Any
 
 from .files import Files
 from .nodes import Changes, File, Item, Message, Node, Part, Row
@@ -69,7 +70,7 @@ def parts(db: Db, files: Files, node: Node, *, with_bodies: bool = False, seen: 
     found: list[Part] = []
     for row in reversed(rows):
         idx, type, form, text, attrs = row[:5]
-        part = Part(idx, type, None if form in (None, "open") else files.value(form, text), json_cell(attrs) or {},
+        part = Part(idx, type, None if form in (None, "open") else files.value(form, text), files.facts(attrs) or {},
                     open=form == "open")
         if row[5] is not None:
             part.node = node_of(row[5:])
@@ -143,9 +144,11 @@ def item(db: Db, space: str, key: str) -> Any:
     return None if row is None else json_cell(row[0])
 
 
-def items(db: Db, space: str) -> dict[str, Any]:
+def items(db: Db, space: str, begins: str = "") -> dict[str, Any]:
+    """The values of a space, or those whose key begins so."""
     return {key: json_cell(value) for key, value in db.execute(
-        "SELECT key, value FROM item WHERE space=? AND value IS NOT NULL ORDER BY key", (space,))}
+        "SELECT key, value FROM item WHERE space=? AND key>=? AND key<? AND value IS NOT NULL ORDER BY key",
+        (space, begins, f"{begins}\U0010ffff"))}
 
 
 def head_of(db: Db, at: str) -> int | None:
@@ -176,20 +179,20 @@ def screen(db: Db, files: Files, at: str, count: int, before: tuple[str, int] | 
     return messages[::-1]
 
 
-def chain(db: Db, head: int, *, to_summary: bool = True) -> list[int]:
+def chain(db: Db, head: int, *, to_summary: bool = True, without: Collection[int] = ()) -> list[int]:
     """The messages a branch shows, first to last, with the summary in effect in place of what it covers.
 
     A summary stands for the messages from its ``first`` to its ``last`` on
     every branch that holds them. The one that reaches furthest is in effect.
     Its place is looked up with the withdrawn messages counted: deleting one
-    that it covers does not switch it off.
+    that it covers does not switch it off. ``without`` are summaries that do not count.
     """
     summaries: dict[int, tuple[int, int]] = {}
     if to_summary:
         for n, attrs in db.execute("SELECT n, attrs FROM node INDEXED BY node_summary "
                                    "WHERE kind='summary' AND hidden IS NULL AND status='done' ORDER BY n"):
             facts = json_cell(attrs) or {}
-            if facts.get("last") is not None and facts.get("first") is not None:
+            if n not in without and facts.get("last") is not None and facts.get("first") is not None:
                 summaries[facts["last"]] = (n, facts["first"])      # a later one replaces an earlier one
     shown: list[int] = []
     start: int | None = head
@@ -209,6 +212,20 @@ def chain(db: Db, head: int, *, to_summary: bool = True) -> list[int]:
         row = db.execute("SELECT predecessor FROM node WHERE n=?", (first,)).fetchone()
         start = None if row is None else row[0]
     return shown[::-1]
+
+
+def summaries_after(db: Db, head: int, until: int) -> set[int]:
+    """The summaries that were not there yet when the model was asked for what node ``head`` holds from part ``until`` on.
+
+    The calls the model made from there were written after them or before
+    them. Where it made none, the times say which came first.
+    """
+    call, = db.execute("SELECT min(ref) FROM part WHERE node=? AND idx>=? AND type='call'", (head, until)).fetchone()
+    if call is not None:
+        return {n for n, in db.execute("SELECT n FROM node INDEXED BY node_summary WHERE kind='summary' AND n>?", (call,))}
+    return {n for n, in db.execute(
+        "SELECT n FROM node INDEXED BY node_summary WHERE kind='summary' AND n>?1 "
+        "AND ended>(SELECT ended FROM node WHERE n=?1)", (head,))}
 
 
 def covers(db: Db, first: int, last: int) -> list[int]:
@@ -263,15 +280,34 @@ def changes(db: Db, stamp: int) -> Changes:
     return Changes(nodes, found, max([stamp, *(node.changed for node in nodes[-1:]), *(i.changed for i in found[-1:])]))
 
 
-def belonging(db: Db, numbers: Iterable[int]) -> list[int]:
-    """These nodes, everything they called, however deep, and the messages that arrived during them."""
+#: In ``attrs`` of a node: the last corrections of its parts, each with its stamp and the first part it touched.
+REPLACED = "replaced_parts"
+REPLACED_KEPT = 4
+
+
+def replaced_since(attrs: dict[str, Any], stamp: int) -> int | None:
+    """The first part of a node that was replaced after ``stamp``; 0 when more happened than was noted, None for none."""
+    noted = attrs.get(REPLACED) or []
+    if len(noted) == REPLACED_KEPT and noted[0][0] > stamp:
+        return 0
+    return min((idx for at, idx in noted if at > stamp), default=None)
+
+
+def belonging(db: Db, numbers: Iterable[int], *, shown_too: bool = False) -> list[int]:
+    """These nodes, everything they called, however deep, and the messages that arrived during them.
+
+    One of those that follows a message is itself shown on a branch and does
+    not go with the reply it arrived in; ``shown_too`` names it all the same.
+    """
+    arrived = "SELECT ref FROM part WHERE node=?1 AND type='steer'" + (
+        "" if shown_too else " AND EXISTS(SELECT 1 FROM node WHERE n=ref AND predecessor IS NULL)")
     todo, seen = list(numbers), set()
     while todo:
         n = todo.pop()
         if n not in seen:
             seen.add(n)
             todo += [row[0] for row in db.execute(
-                "SELECT n FROM node WHERE caller=?1 UNION ALL SELECT ref FROM part WHERE node=?1 AND type='steer'", (n,))]
+                f"SELECT n FROM node WHERE caller=?1 UNION ALL {arrived}", (n,))]
     return sorted(seen)
 
 
@@ -281,9 +317,16 @@ def summaries_of(db: Db, gone: set[int]) -> set[int]:
     for n, attrs in db.execute("SELECT n, attrs FROM node INDEXED BY node_summary "
                                "WHERE kind='summary' AND status<>'purged'").fetchall():
         facts = json_cell(attrs) or {}
-        if n not in gone and not gone.isdisjoint(covers(db, facts.get("first"), facts.get("last"))):
+        if n not in gone and not gone.isdisjoint(
+                loose_covers(db, facts["covers_ids"]) if "covers_ids" in facts else covers(db, facts.get("first"), facts.get("last"))):
             found.add(n)
     return found
+
+
+def loose_covers(db: Db, ids: list[str]) -> list[int]:
+    """The numbers of the messages of a summary that names each, because they are not one stretch of a chain."""
+    return [n for piece in in_pieces(ids, 500) for n, in db.execute(
+        f"SELECT n FROM node WHERE id IN ({','.join('?' * len(piece))})", piece)]
 
 
 def is_begun(db: Db) -> bool:
@@ -297,6 +340,6 @@ def withdrawn(db: Db) -> set[int]:
     return set(belonging(db, [n for n, in db.execute("SELECT n FROM node WHERE hidden IS NOT NULL")]))
 
 
-def in_pieces(numbers: list[int], size: int) -> Iterator[list[int]]:
+def in_pieces(numbers: list[Any], size: int) -> Iterator[list[Any]]:
     for at in range(0, len(numbers), size):
         yield numbers[at:at + size]

@@ -7,7 +7,7 @@ from openprogram.host import runtime_facts
 from openprogram.state.store.session.reading.parts import parsed_once
 
 from .children import execution_rows
-from .navigation import SINGLE, with_attach_stats, with_navigation
+from .navigation import SINGLE, with_navigation
 from .rows import project_rows
 from .schema import Turn
 from .turn_index import TranscriptView, TurnEntry
@@ -92,7 +92,7 @@ class TurnReader:
                 if row_id in view.card_ids:
                     row = _runtime_card(row, self._tree(row_id))
                 chain.append(row)
-                drawn = with_attach_stats(with_navigation(row, view.navigation.get(row_id, SINGLE)), view.session_id)
+                drawn = with_navigation(row, view.navigation.get(row_id, SINGLE))
                 if row_id in view.spawned_from:
                     drawn["spawned_from"] = view.spawned_from[row_id]
                 shown.append(drawn)

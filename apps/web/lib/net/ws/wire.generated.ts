@@ -137,8 +137,6 @@ export interface Attachment {
   media_type?: string;
   filename?: string;
   source_path?: string;
-  original_data?: string;
-  original_media_type?: string;
 }
 
 export interface ChatCommand {

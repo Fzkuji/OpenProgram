@@ -53,7 +53,7 @@ class FakeSocket {
 }
 
 globalThis.WebSocket = FakeSocket;
-const { setSocket } = await import("../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../lib/net/ws/socket.ts");
 const {
   idempotencyKeyFor,
   isWsRequestPending,

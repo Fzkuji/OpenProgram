@@ -1,18 +1,18 @@
 "use client";
 
+import { noteOpened } from "@/lib/runtime-bridge/session/opened-conversation";
 import { useCallback } from "react";
 
 import { desktopBridge, surfaceOriginForChat } from "@/lib/desktop/desktop-bridge";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import {
   draftChannelChoiceFor,
   draftChannelChoiceHost,
   dropDraftChannelChoice,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import { setWelcomeVisible } from "@/lib/runtime-bridge/helpers";
-import { setRunning } from "@/lib/runtime-bridge/ui";
+import { setRunning } from "@/lib/chat/run/run-slot";
 import type { AgenticFunction } from "@/lib/session-store";
 import { useSessionStore } from "@/lib/session-store";
 import { sessionAckIsActive, useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -185,7 +185,7 @@ export function useFunctionDispatch({
         }
         useCenterTabs.getState().markSessionReady(sid);
         if (shouldActivate) {
-          runtimeState.currentSessionId = sid;
+          noteOpened(sid);
           send({ action: "load_session", session_id: sid });
           if (sid !== currentSessionId) {
             setCurrentConv(sid);

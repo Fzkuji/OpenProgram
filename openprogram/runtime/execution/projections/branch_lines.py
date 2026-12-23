@@ -6,8 +6,9 @@ appended after its last message adds that message. A branch checked out
 further back on a line is a view of the line's first part, so switching
 between branches walks only what they do not share with a line already known.
 
-A line is walked again when the conversation's index was rebuilt, when a stored
-message moved, and when a compaction summary joins it: what a summary covers
+A line keeps the stamp it was read at and asks what changed since. It is walked
+again when one of its messages stands elsewhere or is gone, when a withdrawn
+message is back, and when a compaction summary joins it: what a summary covers
 belongs to the branch, in the place the summary has.
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field
 from itertools import islice
 from typing import Any, Protocol
 
-from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER
+from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER, read_texts
 
 LINES_KEPT = 32
 
@@ -44,7 +45,7 @@ def is_run_node(node: Any) -> bool:
     if node.role != ROLE_LLM:
         return False
     metadata = metadata_of(node)
-    return not (metadata.get("covers_ids") or metadata.get("structural") or metadata.get("rewound")
+    return not (metadata.get("covers_ids") or metadata.get("structural")
                 or metadata.get("function") == "attach")
 
 
@@ -97,7 +98,9 @@ class LineRun:
 
 class _Line:
     def __init__(self, index: Any, head: str | None):
-        self.stamp = _stamp(index)
+        self.token = index.token
+        #: The line is right for what was written up to this stamp; the newest node had the number ``last`` then.
+        self.stamp, self.last, _changed, _gone = index.changed_since(_NOTHING_LATER)
         self.ids: list[str] = []
         self.position: dict[str, int] = {}
         self.runs: list[LineRun] = []
@@ -112,8 +115,33 @@ class _Line:
         self._asked_up_to = 0
         self._mark: Any = None
         self._beside: dict[str, tuple[int, str | None]] = {}
-        for node in reversed(_walk(index, head)) if head else ():
+        walked = _walk(index, head)[::-1] if head else []
+        read_texts(node for node in walked if node.role == ROLE_USER)
+        for node in walked:
             self.add(index, node)
+
+    def follow(self, index: Any, stamp: int) -> bool:
+        """Bring the line to ``stamp``, the conversation's; False when a message of it stands elsewhere now."""
+        if self.token != index.token or stamp < self.stamp:
+            return False
+        if stamp == self.stamp:
+            return True
+        now, last, changed, gone = index.changed_since(self.stamp)
+        if any(node_id in self.position for node_id in gone) or not all(self._still_there(index, node) for node in changed):
+            return False
+        self.stamp, self.last = now, last
+        return True
+
+    def _still_there(self, index: Any, node: Any) -> bool:
+        at = self.position.get(node.id)
+        if at is None:
+            # A message that was withdrawn and is back may belong below one of the line, or into its summary.
+            return node.role not in (ROLE_USER, ROLE_LLM) or node.seq > self.last
+        if at < self.plain_from or metadata_of(node).get("covers_ids"):
+            return False
+        if at:
+            return node.predecessor == self.ids[at - 1]
+        return not node.predecessor or index.get(node.predecessor) is None
 
     def add(self, index: Any, node: Any) -> None:
         at = len(self.ids)
@@ -154,8 +182,8 @@ class _Line:
         return found
 
 
-def _stamp(index: Any) -> tuple:
-    return index.token, index.shape_version
+#: A stamp no write has: what changed since then is nothing, and only where the conversation stands is read.
+_NOTHING_LATER = 1 << 62
 
 
 def _walk(index: Any, head: str) -> list[Any]:
@@ -229,15 +257,14 @@ def branch_view(index: Any, session_id: str, head: str | None) -> BranchView:
 
 
 def _line_with(index: Any, session_id: str, head: str) -> tuple[_Line, int]:
-    stamp = _stamp(index)
-    known = []
+    known, stamp = [], index.stamp()
     for key, line in list(_lines.items()):
         if key[0] != session_id:
             continue
-        if line.stamp != stamp:
-            del _lines[key]
-        else:
+        if line.follow(index, stamp):
             known.append((key, line))
+        else:
+            del _lines[key]
     # Up from the head to the first message a known line goes through.
     added: list[Any] = []
     cursor: str | None = head

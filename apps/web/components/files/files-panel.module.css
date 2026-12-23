@@ -19,7 +19,8 @@
   color: var(--text-secondary);
 }
 
-.codeLine {
+.codeLine,
+.codeLines {
   display: flex;
   white-space: pre;
 }
@@ -40,6 +41,7 @@
 }
 
 .codeWrap .codeLine,
+.codeWrap .codeLines,
 .codeWrap .lineText {
   white-space: pre-wrap;
   word-break: break-word;

@@ -41,7 +41,8 @@ import { SolarIcon } from "@/components/solar-icons";
 import type { SolarIconName } from "@/components/solar-icons/bodies";
 
 import { useTranslation } from "@/lib/i18n";
-import { getSocket, runtimeState } from "@/lib/runtime-bridge/state";
+import { setConversationDetails } from "@/lib/chat/conversation-details";
+import { getSocket } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 import { enterExclusiveCoverageMode, renderHistoryGraph, setDagAgentLook } from "@/lib/runtime-bridge/dag";
 import { useConversationAgentShape } from "@/components/agents/agent-avatar";
@@ -291,15 +292,13 @@ export function DagView({ visible }: { visible: boolean }) {
       sock.send(JSON.stringify({action:"list_branches",session_id:sessionId,graph_visible:visible,include_graph:visible}));
       if(!visible){
         renderHistoryGraph([],null);
-        const conv=runtimeState.conversations[sessionId];
-        if(conv)conv.graph=[];
+        setConversationDetails(sessionId,{graph:[]});
       }
     };
     if(!visible){
       if(sessionId){
         renderHistoryGraph([],null);
-        const conv=runtimeState.conversations[sessionId];
-        if(conv)conv.graph=[];
+        setConversationDetails(sessionId,{graph:[]});
       }
       if(wasVisibleRef.current){
         wasVisibleRef.current=false;
@@ -321,7 +320,7 @@ export function DagView({ visible }: { visible: boolean }) {
       if(sessionId && sock?.readyState===WebSocket.OPEN){
         sock.send(JSON.stringify({action:"list_branches",session_id:sessionId,graph_visible:false,include_graph:false}));
         renderHistoryGraph([],null);
-        const conv=runtimeState.conversations[sessionId];if(conv)conv.graph=[];
+        setConversationDetails(sessionId,{graph:[]});
       }
     };
   },[visible,sessionId]);

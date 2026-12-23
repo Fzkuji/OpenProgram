@@ -100,7 +100,7 @@ def _state_path(session_id: str):
 
 
 def _reports_path(session_id: str) -> Path | None:
-    """A real file beside the session log; legacy sessions fall back to SessionStateFile on read."""
+    """A real file beside the conversation's record; legacy sessions fall back to SessionStateFile on read."""
     folder = directory(session_id)
     return folder / "always_on_reports.jsonl" if folder else None
 
@@ -229,7 +229,7 @@ def remove_preference(agent_id: str, preference_id: str) -> bool:
 
 
 def _wake_log_path(session_id: str) -> Path | None:
-    """A real file beside the session log. A logged document is stored whole
+    """A real file beside the conversation's record. A session document is stored whole
     on every write, and this one is written at every firing."""
     folder = directory(session_id)
     return folder / "always_on_wake_log.jsonl" if folder else None

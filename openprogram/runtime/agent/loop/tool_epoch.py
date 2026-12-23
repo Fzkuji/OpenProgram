@@ -98,15 +98,18 @@ def _stored(session_id: Optional[str], key: str) -> Optional[EpochRecord]:
 
 def withheld_now(tools: Any) -> frozenset[str]:
     """The tools a new epoch leaves out: every call of them is refused."""
+    from openprogram.runtime.permissions.state import one_reading
+
     out = set()
-    for tool in tools or ():
-        check: Optional[Callable[[], bool]] = getattr(tool, "_permission_epoch_visible", None)
-        if callable(check):
-            try:
-                if not check():
-                    out.add(tool.name)
-            except Exception:
-                continue
+    with one_reading():     # all tools are looked at with the settings of one moment
+        for tool in tools or ():
+            check: Optional[Callable[[], bool]] = getattr(tool, "_permission_epoch_visible", None)
+            if callable(check):
+                try:
+                    if not check():
+                        out.add(tool.name)
+                except Exception:
+                    continue
     return frozenset(out)
 
 

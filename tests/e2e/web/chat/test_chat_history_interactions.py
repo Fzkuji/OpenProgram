@@ -19,7 +19,7 @@ import {useHistoryWindow} from './components/chat/messages/list/use-history-wind
 import {useSessionStore,selectRow} from './lib/session-store';
 import {useSessionHistory,registerSessionHistory} from './lib/chat/history/session-history';
 import {loadSessionHistoryWindow,seedHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 import {PeerSessionPane} from './components/chat/pane/peer-session-pane';
 import {applyChatWsMessage} from './lib/net/ws/chat-stream';
 import {loadSessionData,renderSessionMessages} from './lib/runtime-bridge/session/conversations';
@@ -43,25 +43,25 @@ class Socket extends EventTarget {
 }
 window.failPrefetch=true;
 window.requests=[];window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
-window.seed=(id,start)=>{const r=result(id,start);runtimeState.conversations[id]={id,messages:r.messages};seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
+window.seed=(id,start)=>{const r=result(id,start);seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
 window.reply=(req,fail=false)=>{let start=req.history_latest?450:req.history_around?Number(req.history_around.split('-').at(-1))-25:req.history_before?Number(req.history_before.split('-').at(-1))-50:Number(req.history_after.split('-').at(-1))+1;socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session_history_page',data:{id:fail?'wrong':req.session_id,action:'load_session',request_id:req.request_id,...asWire(result(req.session_id,start))}})}));};
 window.loadHistory=loadSessionHistoryWindow;
 window.emit=frame=>socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(frame)}));
 window.acceptFresh=(req,id,start)=>acceptSessionLoad(socket,{id,request_id:req.request_id,...asWire(result(id,start))},loadSessionData);
 window.pageState=id=>useSessionHistory.getState().pages[id];
-runtimeState.currentSessionId='main';useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});window.seed('main',200);
+useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});window.seed('main',200);
 function Main(){const ids=useSessionStore(s=>s.messageOrder.main??[]);const {detached,jumpToLatest}=useChatAreaStick('main',ids.at(-1)??null,true);useHistoryWindow('main',true);return <><div id="chatArea" tabIndex={0}><div id="chatMessages">{ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}</div></div>{detached&&<button onClick={jumpToLatest}>Jump</button>}</>;}
 let root=createRoot(document.getElementById('mount'));root.render(<Main/>);
 window.unmount=()=>root.unmount();window.mount=()=>{root=createRoot(document.getElementById('mount'));root.render(<Main/>);};
 window.remount=()=>{window.unmount();window.mount();};
-window.readFixture=()=>{const old={id:'reply',role:'assistant',rowKind:'assistant',content:'Partial',status:'streaming'};runtimeState.conversations.read={id:'read',messages:[old]};useSessionStore.getState().applyRead('read',[old]);root.unmount();root=createRoot(document.getElementById('mount'));root.render(<TranscriptReadStatus sessionId="read"/>);};
+window.readFixture=()=>{const old={id:'reply',role:'assistant',rowKind:'assistant',content:'Partial',status:'streaming'};useSessionStore.getState().applyRead('read',[old]);root.unmount();root=createRoot(document.getElementById('mount'));root.render(<TranscriptReadStatus sessionId="read"/>);};
 window.read=()=>requestSessionLoad({action:'load_session',session_id:'read'});
 window.failRead=req=>failSessionLoad(socket,{request_id:req.request_id});
 window.acceptRead=req=>{const messages=[{id:'reply',role:'assistant',rowKind:'assistant',content:'Complete answer',status:'done'}];return acceptSessionLoad(socket,{id:'read',request_id:req.request_id,...asWire({messages,history:{head_id:'reply',before:null,after:null,start:0,end:1,total:1}})},loadSessionData);};
 window.liveRow=()=>useSessionStore.getState().applyLocalChange('read',{kind:'local_append',row:{id:'new-live',role:'assistant',rowKind:'assistant',content:'Progress after read',status:'streaming'}});
 window.readRows=()=>useSessionStore.getState().messageOrder.read;
 window.readReply=()=>selectRow('read','reply')(useSessionStore.getState());
-window.cachedRead=()=>renderSessionMessages(runtimeState.conversations.read,{preserveStore:true});
+window.cachedRead=()=>renderSessionMessages('read');
 window.peers=()=>{root.unmount();window.seed('left',200);window.seed('right',300);root=createRoot(document.getElementById('mount'));root.render(<QueryClientProvider client={queryClient}><div style={{display:'flex',height:500}}><PeerSessionPane tabId="left" sessionId="left" title="Left"/><PeerSessionPane tabId="right" sessionId="right" title="Right"/></div></QueryClientProvider>);};
 '''
     bundle = tmp_path / 'interactions.js'

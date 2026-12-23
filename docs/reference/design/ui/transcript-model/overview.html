@@ -5,7 +5,7 @@
 <p>The server is the only code that decides what a transcript looks like. A package, <code translate="no">transcript/</code>, turns store nodes into Turns: a prompt plus everything it owns. Ownership is settled before any page is cut, so a page edge cannot separate a card from its reply.</p>
 <p>A Row is the existing <code translate="no">ChatMsg</code>, built on the server with the same field names, so components keep drawing what they draw. Reads return whole turns fresh from the store at a numbered revision.</p>
 <p>Later changes reach the browser in two forms only: text and thinking stay on the existing <code translate="no">stream_event</code> frame, and everything else is a numbered <code translate="no">transcript_update</code> built by the same projection functions that serve history. The CLI, ACP, channels, <code translate="no">worker_turn</code> and bound replies read the same projection as flat rows.</p>
-<p>The browser does not fold, does not mint rows from misses and does not merge. It draws each row by the <code translate="no">rowKind</code> the server sent. Nothing is stored beyond the existing append-only log.</p>
+<p>The browser does not fold, does not mint rows from misses and does not merge. It draws each row by the <code translate="no">rowKind</code> the server sent. Nothing is stored beside the conversation's <a href="../../runtime/session/conversation-record.html">record</a>.</p>
 <p class="note">Every delivery step is built; <a href="#status">Implementation status</a> lists them.</p>
 <h2 id="pages">Pages of this record</h2>
 <table class="stack fixed">
@@ -23,7 +23,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Invariant</th><th scope="col">How it holds</th></tr></thead>
 <tbody>
-<tr><th scope="row">DAG meaning</th><td>The log stays append-only, <code translate="no">seq</code> stays the only sort key, <code translate="no">caller</code> and <code translate="no">predecessor</code> stay orthogonal. Display folding changes nothing in <code translate="no">render_context</code>, model replay, or <code translate="no">list_branches</code>.</td></tr>
+<tr><th scope="row">DAG meaning</th><td>The content and edges of a node are written once, <code translate="no">seq</code> stays the only sort key, <code translate="no">caller</code> and <code translate="no">predecessor</code> stay orthogonal. Display folding changes nothing in <code translate="no">render_context</code>, model replay, or <code translate="no">list_branches</code>.</td></tr>
 <tr><th scope="row">Stored history is never rewritten</th><td>Every old shape is read at display time (<a href="limits.html#old-data">Old data</a>).</td></tr>
 <tr><th scope="row">Row identity</th><td>Message ids, <code translate="no">tool_call_id</code> and <code translate="no">card_id</code> are stable. Anchors, measured heights, the arrival animation and the rail keep working. A replaced window restores by message id before paint.</td></tr>
 <tr><th scope="row">Scroll ownership</th><td><code translate="no">useChatAreaStick</code> alone writes follow position. <code translate="no">history-viewport</code> alone restores anchors. Loaders and WebSocket handlers do not scroll.</td></tr>

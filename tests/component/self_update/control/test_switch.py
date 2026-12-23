@@ -20,6 +20,7 @@ from openprogram.operations.self_update.control.switch import CommitIncomplete, 
 from openprogram.operations.self_update.versions import pointer as pointers
 from openprogram.operations.self_update.versions.impact import Impact
 from openprogram.host._platform.runtime_layout import Layout
+from openprogram.state.store.record import Record
 
 OLD, NEW = "old-version", "new-version"
 BASE = "py3.12-" + "a" * 16
@@ -1035,16 +1036,20 @@ def test_the_snapshot_before_a_destructive_migration_holds_the_conversations(mac
     chat = state / "projects" / "p" / "chats" / "s"
     chat.mkdir(parents=True)
     (chat / "main.jsonl").write_text('{"type":"message"}\n')
+    record = Record(state / "conversations" / "c", create=True)
+    with record.write() as w:
+        w.put("field", "title", "kept")
+    record.close()
     (state / "memory").mkdir()
     (state / "memory" / "note.md").write_text("remember\n")
     (state / "config.json").write_text("{}")
     (state / "revisions.jsonl").write_text('{"rows":[]}\n')
-    (state / "run_index.jsonl").write_text('{"e":"x","s":"s"}\n')
 
     backup = Path(switch.LiveHost(machine.store, machine.layout).snapshot_databases(UPDATE))
 
     assert (backup / "projects" / "p" / "chats" / "s" / "main.jsonl").read_text() == '{"type":"message"}\n'
-    assert (backup / "revisions.jsonl").is_file() and (backup / "run_index.jsonl").is_file()
+    assert Record(backup / "conversations" / "c").item("field", "title") == "kept"
+    assert (backup / "revisions.jsonl").is_file()
     assert (backup / "memory" / "note.md").read_text() == "remember\n"
     assert (backup / "config.json").is_file()
 

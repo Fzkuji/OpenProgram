@@ -15,11 +15,13 @@ import time
 from collections import Counter
 from typing import Any
 import uuid
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from openprogram.host._platform.filesystem import deep_directory, filesystem_path, is_link_metadata, plain_path
 
 from . import manifest
+from .operations import HALF_WAY, UNDECIDED, FileOperations
 from .paths import (
     first_spelling,
     names_one_file,
@@ -32,17 +34,13 @@ from .paths import (
 )
 from .prompt_checkpoints import current_mutation_sequence, record_writer
 from openprogram.host._platform.filesystem import (
-    publish_new_file, remove_file, replace_file, retry_sharing_violation, sync_directory,
+    publish_new_file, read_json_or_none, remove_file, replace_file, retry_sharing_violation, sync_directory,
 )
 
 _log = logging.getLogger(__name__)
 
 
 _STATS_MAX_BYTES = 1024 * 1024
-#: Intent directory → (inode, mtime) at which it held no unfinished rewind.
-_NO_UNFINISHED_REWIND: dict[str, tuple[int, int]] = {}
-#: The coarsest file time in use (FAT) is two seconds.
-_DIRECTORY_TIME_SETTLED_NS = 3 * 10**9
 # Matching takes up to 20 ms at this many line pairs, about what a git call costs.
 _STATS_MAX_PAIRS = 10_000
 _DIR_FD_APPLY_SUPPORTED = (
@@ -214,6 +212,8 @@ class CheckpointStore:
         # ``(turn id, path)`` of older records that do not say who wrote them
         # and that the conversation cannot attribute to an edit tool.
         self.unattributed: set[tuple[str, str]] = set()
+        #: What became of the rewinds, and of Undo and Redo of a turn's files, by the key of the request.
+        self.operations = FileOperations(self.session_dir if self.session_dir is not None else Path())
 
     def _provenance(self, turn_id: str, entry: dict) -> dict:
         row = with_provenance(entry)
@@ -619,6 +619,16 @@ class CheckpointStore:
             manifest_path = turn_manifest_path(self.session_dir, turn_id)
             manifest.abort(manifest_path, self._backup_name(manifest_path, abs_path), error)
 
+    def with_history(self, turn_ids: Iterable[str]) -> list[str]:
+        """Those of these turns that changed a file, each once. One look, however many turns there are."""
+        there: set[str] = set()
+        for folder in (session_backup_root(self.session_dir), Path(self.session_dir) / "file_backups"):
+            try:
+                there.update(os.listdir(folder))
+            except OSError:
+                continue
+        return [turn_id for turn_id in dict.fromkeys(turn_ids) if turn_id in there]
+
     def list_mutations(self, turn_id: str) -> list[dict]:
         rows: list[dict] = []
         for _backup_name, entry in manifest.entries(
@@ -943,10 +953,10 @@ class CheckpointStore:
         """Fold a related turn set into one reversible action per path."""
         if direction not in {"revert", "reapply"}:
             return {"status": "error", "error": f"unknown direction {direction!r}"}
+        ordered_turn_ids = self.with_history(turn_ids)
         folded: dict[str, dict] = {}
         unavailable: list[str] = []
         discontinuous: list[str] = []
-        ordered_turn_ids = list(dict.fromkeys(turn_ids))
         records = [
             (turn_id, mutation)
             for turn_id in reversed(ordered_turn_ids)
@@ -1061,28 +1071,6 @@ class CheckpointStore:
             "unavailable": [],
             "observed": sorted(observed),
         }
-
-    def _intent_path(self, turn_id: str, direction: str, key: str) -> Path:
-        digest = hashlib.sha256(f"{direction}\0{key}".encode()).hexdigest()[:24]
-        return turn_backup_dir(self.session_dir, turn_id) / "intents" / f"{digest}.json"
-
-    def _rewind_intent_path(self, key: str) -> Path:
-        digest = hashlib.sha256(f"rewind\0{key}".encode()).hexdigest()[:24]
-        return session_backup_root(self.session_dir) / "intents" / f"{digest}.json"
-
-    @contextmanager
-    def _rewind_intent_lock(self, key: str):
-        from openprogram.host._platform import locking
-
-        digest = hashlib.sha256(f"rewind\0{key}".encode()).hexdigest()[:24]
-        root = session_backup_root(self.session_dir) / "intent-locks"
-        root.mkdir(parents=True, exist_ok=True)
-        with (root / f"{digest}.lock").open("a+") as handle:
-            locking.flock(handle.fileno(), locking.LOCK_EX)
-            try:
-                yield
-            finally:
-                locking.flock(handle.fileno(), locking.LOCK_UN)
 
     def _workspace_lock_path(self) -> Path:
         from openprogram.state.paths import get_state_dir
@@ -1363,7 +1351,7 @@ class CheckpointStore:
         finally:
             os.close(descriptor)
 
-    def _discard_guards(self, intent: dict, intent_path: Path) -> None:
+    def _discard_guards(self, intent: dict, save: Callable[[], None]) -> None:
         """Remove what a finished transaction left beside the files it touched.
 
         A guard goes only while it still holds the state the transaction moved
@@ -1390,7 +1378,7 @@ class CheckpointStore:
                     # Absent unless the transaction was interrupted.
                     pass
             intent["guards_discarded"] = True
-            manifest.save(intent_path, intent)
+            save()
         except Exception:
             _log.warning("could not finish guard removal for %s", transaction_id, exc_info=True)
 
@@ -1428,6 +1416,26 @@ class CheckpointStore:
             _log.warning("could not put back %s", guard, exc_info=True)
             return False
         return True
+
+    def _remove_second_names(self, action: dict, transaction_id: str) -> None:
+        """Take away the names an apply that was killed left on a file beside its own.
+
+        A file with two names is no ordinary file, and is not judged. The copy an apply writes first, and a file
+        that was linked back from where it lay aside, are ours: their names hold the id of the transaction.
+        """
+        if str(action["path"]).startswith("mesh://"):
+            return
+        for each in (transaction_id, f"{transaction_id}_rollback"):
+            guard = self._sibling(action, each, "guard")
+            try:
+                linked_back = os.path.samefile(filesystem_path(guard), filesystem_path(action["path"]))
+            except OSError:
+                linked_back = False
+            for name in (self._sibling(action, each, "tmp").name, *((guard.name,) if linked_back else ())):
+                try:
+                    self._unlink_sibling(action, name)
+                except OSError:
+                    pass    # it is not there
 
     def _classify_interrupted_action(self, action: dict, transaction_id: str) -> str:
         """Where one action of an interrupted rewind stands on disk.
@@ -1470,16 +1478,7 @@ class CheckpointStore:
                 action["error"] = "external change prevents rollback"
                 return False
             if standing == "target":
-                rollback_guard = self._apply_state(
-                    action["path"], action["rollback"], backup_dir,
-                    transaction_id + "_rollback", action["target"],
-                )
-                if rollback_guard:
-                    action["rollback_guard_path"] = rollback_guard
-                if not self._state_matches(
-                    self._inspect_state(action["path"]), action["rollback"],
-                ):
-                    raise OSError("rollback verification failed")
+                self._put_back(action, transaction_id, backup_dir)
         except Exception as rollback_error:
             action["error"] = str(rollback_error)
             try:
@@ -1528,7 +1527,6 @@ class CheckpointStore:
             "source_branch_id": intent.get("source_branch_id"),
             "target_branch_id": intent.get("target_branch_id"),
             "target_msg_id": intent.get("target_msg_id"),
-            "user_text": intent.get("user_text", ""),
             "turn_ids": intent.get("turn_ids", []),
             # The outcome of the rewind, the same on every answer for its
             # key. ``replayed`` says this call did not apply it, for the
@@ -1543,177 +1541,115 @@ class CheckpointStore:
             "observed": intent.get("observed", []),
         }
 
-    def read_rewind_intent(self, key: str) -> dict | None:
-        return self._read_intent(self._rewind_intent_path(key))
+    def _take_back(self, intent: dict, save: Callable[[], None], backup_dir: Path) -> None:
+        """Put the files an interrupted operation touched back to what they were. The caller holds the workspace.
 
-    @staticmethod
-    def _read_intent(path: Path) -> dict | None:
+        Its head moves in the write that ends it, so one that has not ended has not moved anything but files.
+        """
+        transaction_id = str(intent.get("transaction_id") or "recovery")
+        actions = intent.get("actions") or []
+        for action in actions:
+            self._remove_second_names(action, transaction_id)
+        states = [self._classify_interrupted_action(action, transaction_id) for action in actions]
+        failed = "external" in states
+        intent["error"] = "external state prevents deterministic recovery" if failed else "interrupted operation was taken back"
+        for action in reversed(actions) if not failed else ():
+            if not self._roll_back_action(action, backup_dir, transaction_id):
+                failed = True
+                intent["error"] = "automatic rollback could not complete"
+        self._end(intent, save, failed)
+
+    def _put_back(self, action: dict, transaction_id: str, backup_dir: Path) -> None:
+        guard = self._apply_state(
+            action["path"], action["rollback"], backup_dir, transaction_id + "_rollback", action["target"])
+        if guard:
+            action["rollback_guard_path"] = guard
+        if not self._state_matches(self._inspect_state(action["path"]), action["rollback"]):
+            raise OSError("rollback verification failed")
+
+    def _end(self, intent: dict, save: Callable[[], None], failed: bool) -> None:
+        """Note that nothing was changed after all, or that somebody has to look at it."""
+        intent["status"] = "recovery_required" if failed else "rolled_back"
+        if failed:
+            intent["error_code"] = "RECOVERY_REQUIRED"
+        save()
+        if not failed:
+            self._discard_guards(intent, save)
+
+    def _apply_actions(self, intent: dict, save: Callable[[], None], backup_dir: Path,
+                       commit: Callable[[], None]) -> None:
+        """Bring every file to its target, check them all, and ``commit``; or put them all back.
+
+        The caller holds the workspace and has noted the operation as ``applying``. Where each file stands is read
+        from the disk when that is interrupted (:meth:`_classify_interrupted_action`), so nothing is noted in between.
+        """
+        transaction_id, touched = intent["transaction_id"], []
         try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, OSError, json.JSONDecodeError):
-            return None
-        if not isinstance(value, dict):
-            return None
-        if value.get("status") == "recovery_required" and not value.get("error_code"):
-            value["error_code"] = "RECOVERY_REQUIRED"
-            try:
-                manifest.save(path, value)
-            except OSError:
-                # The normalized result remains actionable even if a read-only
-                # or damaged profile prevents the migration write.
-                pass
-        return value
-
-    def read_history_intent(
-        self, turn_id: str, direction: str, key: str,
-    ) -> dict | None:
-        """Read one single-turn history receipt without applying it."""
-        return self._read_intent(self._intent_path(turn_id, direction, key))
-
-    def _recover_rewind_intent(
-        self,
-        intent_path: Path,
-        *,
-        get_head,
-        compare_and_set_head,
-    ) -> dict:
-        try:
-            initial = json.loads(intent_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return {"status": "error", "error": "invalid rewind intent"}
-        paths = [action["path"] for action in initial.get("actions", [])]
-        with self._workspace_lock(paths):
-            try:
-                intent = json.loads(intent_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                return {"status": "error", "error": "invalid rewind intent"}
-            if intent.get("status") in {
-                "committed", "rolled_back", "recovery_required", "aborted",
-            }:
-                return self._rewind_intent_result(intent, replayed=True)
-            actions = intent.get("actions") or []
-            head = get_head()
-            expected_head = intent.get("expected_head_id")
-            target_head = intent.get("target_head_id")
-            transaction_id = str(intent.get("transaction_id") or "recovery")
-            states = [
-                self._classify_interrupted_action(action, transaction_id)
-                for action in actions
-            ]
-            if all(state == "target" for state in states) and head == target_head:
-                if expected_head == target_head and not compare_and_set_head(
-                    intent, expected_head, target_head,
-                ):
-                    intent["status"] = "recovery_required"
-                    intent["error_code"] = "RECOVERY_REQUIRED"
-                    intent["error"] = "same-head transaction finalization failed"
-                    manifest.save(intent_path, intent)
-                    return self._rewind_intent_result(intent, replayed=True)
-                intent["status"] = "committed"
-                intent["error"] = None
-                manifest.save(intent_path, intent)
-                self._discard_guards(intent, intent_path)
-                return self._rewind_intent_result(intent, replayed=True)
-            if head not in {expected_head, target_head} or "external" in states:
-                intent["status"] = "recovery_required"
-                intent["error_code"] = "RECOVERY_REQUIRED"
-                intent["error"] = "external state prevents deterministic recovery"
-                manifest.save(intent_path, intent)
-                return self._rewind_intent_result(intent, replayed=True)
-            recovery_required = False
-            for action, state_name in reversed(list(zip(actions, states))):
-                if state_name == "source":
-                    action["state"] = "rolled_back"
-                    continue
-                try:
-                    action["state"] = "rolling_back"
-                    manifest.save(intent_path, intent)
-                    rollback_guard = self._apply_state(
-                        action["path"], action["rollback"], self.session_dir,
-                        str(intent.get("transaction_id") or "recovery") + "_rollback",
-                        action["target"],
-                    )
-                    if rollback_guard:
-                        action["rollback_guard_path"] = rollback_guard
-                    if not self._state_matches(
-                        self._inspect_state(action["path"]), action["rollback"],
-                    ):
-                        raise OSError("rollback verification failed")
-                    action["state"] = "rolled_back"
-                    manifest.save(intent_path, intent)
-                except Exception as exc:
-                    recovery_required = True
-                    action["error"] = str(exc)
-            if not recovery_required and head == target_head:
-                if not compare_and_set_head(intent, target_head, expected_head, rollback=True):
-                    recovery_required = True
-            intent["status"] = (
-                "recovery_required" if recovery_required else "rolled_back"
-            )
-            if recovery_required:
-                intent["error_code"] = "RECOVERY_REQUIRED"
-            intent["error"] = (
-                "automatic rollback could not complete"
-                if recovery_required else "interrupted rewind rolled back"
-            )
-            manifest.save(intent_path, intent)
-            if not recovery_required:
-                self._discard_guards(intent, intent_path)
-            return self._rewind_intent_result(intent, replayed=True)
+            for action in intent["actions"]:
+                touched.append(action)
+                if not self._state_matches(self._inspect_state(action["path"]), action["expected_current"]):
+                    raise OSError(f"stale current state for {action['path']}")
+                guard_path = self._apply_state(
+                    action["path"], action["target"], backup_dir, transaction_id, action["expected_current"])
+                if guard_path:
+                    action["guard_path"] = guard_path
+                if not self._state_matches(self._inspect_state(action["path"]), action["target"]):
+                    raise OSError(f"verification failed for {action['path']}")
+                if guard_path and not self._state_matches(self._inspect_state(guard_path), action["rollback"]):
+                    self._restore_changed_guard(action, guard_path, transaction_id)
+                    raise OSError(f"external writer changed moved inode for {action['path']}")
+                action["state"] = "verified"
+            for action in intent["actions"]:
+                if not self._state_matches(self._inspect_state(action["path"]), action["target"]):
+                    raise OSError(f"external change after apply for {action['path']}")
+            commit()
+        except Exception as error:  # noqa: BLE001 - whatever stopped it, nothing may stay half done
+            intent["status"] = "applying"
+            failed = False
+            for action in reversed(touched):
+                if not self._roll_back_action(action, backup_dir, transaction_id):
+                    failed = True
+            intent["error"] = str(error)
+            self._end(intent, save, failed)
+            return
+        self._discard_guards(intent, save)
 
     def has_unfinished_rewind(self) -> bool:
-        """Whether a rewind of this session stopped between its intent and its outcome.
+        """Whether an operation on files stopped between its beginning and its end."""
+        return bool(self.operations.left(HALF_WAY))
 
-        Every change of an intent renames a file into the directory and so
-        changes the directory's time; "none" is remembered with that time. A
-        time that is only just past could be shared by a change still to come
-        and is not relied on.
-        """
-        key = os.path.join(session_backup_root(self.session_dir), "intents")
-        try:
-            info = os.stat(key)
-        except OSError:
-            return False
-        stamp = (info.st_ino, info.st_mtime_ns)
-        if _NO_UNFINISHED_REWIND.get(key) == stamp:
-            return False
-        for path in Path(key).glob("*.json"):
+    def rewind_under_way(self) -> bool:
+        """Whether a rewind is being applied now, by any process or by this thread: who would finish
+        an unfinished one waits for the same lock."""
+        from openprogram.host._platform import locking
+
+        with self._workspace_lock_path().open("a+", encoding="utf-8") as handle:
             try:
-                value = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if isinstance(value, dict) and value.get("status") in {"prepared", "applying"}:
+                locking.flock(handle.fileno(), locking.LOCK_EX | locking.LOCK_NB)
+            except BlockingIOError:
                 return True
-        if time.time_ns() - info.st_mtime_ns > _DIRECTORY_TIME_SETTLED_NS:
-            if len(_NO_UNFINISHED_REWIND) >= 8192:
-                _NO_UNFINISHED_REWIND.clear()
-            _NO_UNFINISHED_REWIND[key] = stamp
+            locking.flock(handle.fileno(), locking.LOCK_UN)
         return False
 
-    def recover_rewind_intents(self, *, get_head, compare_and_set_head) -> list[dict]:
-        root = session_backup_root(self.session_dir) / "intents"
-        if not root.is_dir():
-            return []
+    def recover_operations(self) -> list[dict]:
+        """Take back what a killed process left half way, and remove what finished ones left beside the files."""
         results = []
-        for path in sorted(root.glob("*.json")):
-            try:
-                value = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if value.get("status") in {"prepared", "applying"}:
-                results.append(self._recover_rewind_intent(
-                    path,
-                    get_head=get_head,
-                    compare_and_set_head=compare_and_set_head,
-                ))
-            elif (
-                value.get("status") in {"committed", "rolled_back"}
-                and value.get("actions")
-                and not value.get("guards_discarded")
-            ):
-                with self._workspace_lock([action["path"] for action in value["actions"]]):
-                    self._discard_guards(value, path)
+        for key in self.operations.left():
+            with self._workspace_lock([]):
+                intent = self.operations.read(key)
+                if intent is None:
+                    continue
+                save = self._saving(key, intent)
+                if intent["status"] not in UNDECIDED:
+                    self._discard_guards(intent, save)
+                    continue
+                turn_id = intent.get("turn_id")
+                self._take_back(intent, save, turn_backup_dir(self.session_dir, turn_id) if turn_id else self.session_dir)
+                results.append(self._rewind_intent_result(intent, replayed=True))
         return results
+
+    def _saving(self, key: str, intent: dict) -> Callable[[], None]:
+        return lambda: self.operations.save(key, intent)
 
     def restored_writes(self) -> dict[tuple[str, str], int]:
         """Writes a committed rewind already took back.
@@ -1722,51 +1658,13 @@ class CheckpointStore:
         through which that turn's writes to the path are gone from the file.
         """
         restored: dict[tuple[str, str], int] = {}
-        root = session_backup_root(self.session_dir) / "intents"
-        try:
-            paths = sorted(root.glob("*.json"))
-        except OSError:
-            return restored
-        for path in paths:
-            try:
-                value = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(value, dict) or value.get("status") != "committed":
-                continue
-            through = int(value.get("restores_through") or 0)
-            for action in value.get("actions") or []:
+        for operation in self.operations.committed():
+            through = int(operation.get("restores_through") or 0)
+            for action in operation["actions"]:
                 for turn in action.get("turn_ids") or []:
                     key = (str(turn), path_key(str(action.get("path"))))
                     restored[key] = max(restored.get(key, 0), through)
         return restored
-
-    def recover_history_intents(self) -> list[dict]:
-        """Terminalize ordinary history intents left during a crash.
-
-        A single-turn intent has no separate recovery coordinator.  Startup
-        therefore preserves its manifest and records an explicit recovery
-        state instead of exposing it forever as an in-progress operation.
-        """
-        results = []
-        roots = (
-            session_backup_root(self.session_dir),
-            Path(self.session_dir) / "file_backups",
-        )
-        paths = sorted({path for root in roots for path in root.glob("*/intents/*.json")})
-        for path in paths:
-            try:
-                intent = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(intent, dict) or intent.get("status") not in {"prepared", "applying"}:
-                continue
-            intent["status"] = "recovery_required"
-            intent["error_code"] = "RECOVERY_REQUIRED"
-            intent["error"] = "incomplete history intent requires explicit recovery"
-            manifest.save(path, intent)
-            results.append(self._intent_result(intent))
-        return results
 
     def _validate_custom_history_actions(self, actions: list[dict]) -> dict:
         conflicts = []
@@ -1809,116 +1707,54 @@ class CheckpointStore:
         ).hexdigest()
 
     def _execute_history_intent(
-        self, intent: dict, intent_path: Path, backup_dir: Path, *, preflight=None,
+        self, intent: dict, save: Callable[[], None], backup_dir: Path, *, preflight=None,
     ) -> dict:
-        """Apply a prepared file intent using the shared guarded transaction."""
-        paths = [action["path"] for action in intent.get("actions", [])]
-        with self._workspace_lock(paths):
+        """Apply a prepared change of files as one: all of them or none."""
+        with self._workspace_lock([action["path"] for action in intent.get("actions", [])]):
             if preflight is not None:
-                current_plan = preflight()
-                if current_plan.get("status") != "ready":
-                    intent.update({
-                        "status": "aborted",
-                        "conflicts": current_plan.get("conflicts", []),
-                        "unavailable": current_plan.get("unavailable", []),
-                        "error": current_plan.get("error"),
-                    })
-                    manifest.save(intent_path, intent)
-                    return self._intent_result(intent)
-                if self._plan_hash(current_plan["actions"]) != intent.get("plan_hash"):
-                    intent.update({"status": "aborted", "error": "stale_plan"})
-                    manifest.save(intent_path, intent)
-                    return self._intent_result(intent)
-            conflicts = []
-            unavailable = []
-            for action in intent["actions"]:
-                if not self._state_matches(
-                    self._inspect_state(action["path"]),
-                    action.get("expected_current") or {},
-                ):
-                    conflicts.append(action["path"])
-                for state in (action.get("target") or {}, action.get("rollback") or {}):
-                    if state.get("kind") not in {"regular", "mesh_file"}:
-                        continue
-                    blob = Path(str(state.get("blob_path") or backup_dir / str(state.get("blob_ref") or "")))
-                    if not blob.is_file() or (state.get("digest") and _digest(blob) != state.get("digest")):
-                        unavailable.append(action["path"])
-            current = {
-                "status": "unavailable" if unavailable else "blocked" if conflicts else "ready",
-                "conflicts": sorted(set(conflicts)), "unavailable": sorted(set(unavailable)),
-                "error": "custom history target is unavailable" if unavailable else "current file state does not match the recorded source",
-            }
+                current = preflight()
+                if current.get("status") == "ready" and self._plan_hash(current["actions"]) != intent.get("plan_hash"):
+                    current = {"error": "stale_plan"}
+            else:
+                current = self._current_state_of(intent, backup_dir)
             if current.get("status") != "ready":
-                intent.update({
-                    "status": "aborted",
-                    "conflicts": current.get("conflicts", []),
-                    "unavailable": current.get("unavailable", []),
-                    "error": current.get("error"),
-                })
-                manifest.save(intent_path, intent)
+                self._abort(intent, save, current)
                 return self._intent_result(intent)
             intent["status"] = "applying"
-            manifest.save(intent_path, intent)
-            touched: list[dict] = []
-            try:
-                for action in intent["actions"]:
-                    touched.append(action)
-                    if not self._state_matches(
-                        self._inspect_state(action["path"]),
-                        action["expected_current"],
-                    ):
-                        raise OSError(f"stale current state for {action['path']}")
-                    guard_path = self._apply_state(
-                        action["path"], action["target"], backup_dir,
-                        intent["transaction_id"], action["expected_current"],
-                    )
-                    if guard_path:
-                        action["guard_path"] = guard_path
-                    if not self._state_matches(
-                        self._inspect_state(action["path"]), action["target"],
-                    ):
-                        raise OSError(f"verification failed for {action['path']}")
-                    if guard_path and not self._state_matches(
-                        self._inspect_state(guard_path), action["rollback"],
-                    ):
-                        self._restore_changed_guard(
-                            action, guard_path, intent["transaction_id"],
-                        )
-                        raise OSError(
-                            f"external writer changed moved inode for {action['path']}",
-                        )
-                    action["state"] = "verified"
-                    manifest.save(intent_path, intent)
-            except Exception as exc:
-                recovery_required = False
-                for action in reversed(touched):
-                    if not self._roll_back_action(action, backup_dir, intent["transaction_id"]):
-                        recovery_required = True
-                intent["status"] = (
-                    "recovery_required" if recovery_required else "rolled_back"
-                )
-                if recovery_required:
-                    intent["error_code"] = "RECOVERY_REQUIRED"
-                intent["error"] = str(exc)
-                manifest.save(intent_path, intent)
-                if not recovery_required:
-                    self._discard_guards(intent, intent_path)
-                return self._intent_result(intent)
-            try:
+            save()
+
+            def commit() -> None:
                 intent["status"] = "committed"
-                manifest.save(intent_path, intent)
-                self._discard_guards(intent, intent_path)
-            except Exception as exc:
-                # The target was changed, but durable completion was not recorded.
-                intent["status"] = "recovery_required"
-                intent["error_code"] = "RECOVERY_REQUIRED"
-                intent["error"] = f"history commit failed: {exc}"
-                try:
-                    manifest.save(intent_path, intent)
-                except Exception as save_error:
-                    intent["error"] = f"history commit failed: {exc}; state save failed: {save_error}"
-                return self._intent_result(intent)
+                save()
+            self._apply_actions(intent, save, backup_dir, commit)
         return self._intent_result(intent)
+
+    @staticmethod
+    def _abort(intent: dict, save: Callable[[], None], current: dict) -> None:
+        intent.update({
+            "status": "aborted", "conflicts": current.get("conflicts", []),
+            "unavailable": current.get("unavailable", []), "error": current.get("error"),
+        })
+        save()
+
+    def _current_state_of(self, intent: dict, backup_dir: Path) -> dict:
+        """Whether the files are as the operation expects them, and what it restores is there."""
+        conflicts, unavailable = set(), set()
+        for action in intent["actions"]:
+            if not self._state_matches(self._inspect_state(action["path"]), action.get("expected_current") or {}):
+                conflicts.add(action["path"])
+            for state in (action.get("target") or {}, action.get("rollback") or {}):
+                if state.get("kind") not in {"regular", "mesh_file"}:
+                    continue
+                blob = Path(str(state.get("blob_path") or backup_dir / str(state.get("blob_ref") or "")))
+                if not blob.is_file() or (state.get("digest") and _digest(blob) != state.get("digest")):
+                    unavailable.add(action["path"])
+        return {
+            "status": "unavailable" if unavailable else "blocked" if conflicts else "ready",
+            "conflicts": sorted(conflicts), "unavailable": sorted(unavailable),
+            "error": "custom history target is unavailable" if unavailable
+            else "current file state does not match the recorded source",
+        }
 
     def _manual_operation_path(self, operation_id: str) -> Path:
         if self.recovery_root is None:
@@ -2037,8 +1873,11 @@ class CheckpointStore:
                           "target": target_state, "rollback": before_state, "state": "pending", "error": None}],
             "before": self._manual_descriptor(before), "after": self._manual_descriptor(candidate),
         }
-        manifest.save(intent_path, intent)
-        result = self._execute_history_intent(intent, intent_path, operation_dir)
+
+        def save() -> None:
+            manifest.save(intent_path, intent)
+        save()
+        result = self._execute_history_intent(intent, save, operation_dir)
         if result.get("status") == "committed":
             intent["mtime"] = os.stat(native_target).st_mtime if os.path.exists(native_target) else None
             manifest.save(intent_path, intent)
@@ -2060,8 +1899,8 @@ class CheckpointStore:
             return
         with self._workspace_lock([str(target_path)]):
             for intent_path in operations.glob("*/intent.json"):
-                intent = self._read_intent(intent_path)
-                if intent is None or intent.get("status") in {"committed", "rolled_back", "aborted"}:
+                intent = read_json_or_none(intent_path)
+                if not isinstance(intent, dict) or intent.get("status") in {"committed", "rolled_back", "aborted"}:
                     continue
                 transaction_id = str(intent.get("transaction_id") or "")
                 for action in intent.get("actions") or []:
@@ -2141,24 +1980,13 @@ class CheckpointStore:
         *,
         idempotency_key: str | None = None,
     ) -> dict:
-        key = idempotency_key or uuid.uuid4().hex
-        transaction_id = f"{direction}_{uuid.uuid4().hex}"
-        intent_path = self._intent_path(turn_id, direction, key)
-        if intent_path.exists():
-            try:
-                existing = json.loads(intent_path.read_text(encoding="utf-8"))
-                if existing.get("status") in {
-                    "committed", "rolled_back", "recovery_required", "aborted",
-                }:
-                    return self._intent_result(existing)
-                return self._intent_result({
-                    **existing,
-                    "status": "recovery_required",
-                    "error_code": "RECOVERY_REQUIRED",
-                    "error": "incomplete durable intent requires recovery",
-                })
-            except (OSError, json.JSONDecodeError):
-                pass
+        key = self.turn_operation(turn_id, direction, idempotency_key or uuid.uuid4().hex)
+        existing = self.operations.read(key)
+        if existing is not None:
+            if existing["status"] in UNDECIDED:
+                self.recover_operations()
+                existing = self.operations.read(key) or existing
+            return self._intent_result(existing)
         plan = self.plan_history_operation(turn_id, direction)
         if plan.get("status") != "ready":
             return {
@@ -2167,9 +1995,8 @@ class CheckpointStore:
                 "restored_paths": [],
             }
         intent = {
-            "version": 1,
-            "transaction_id": transaction_id,
-            "idempotency_key": key,
+            "transaction_id": f"{direction}_{uuid.uuid4().hex}",
+            "idempotency_key": idempotency_key,
             "turn_id": turn_id,
             "direction": direction,
             "plan_hash": self._plan_hash(plan["actions"]),
@@ -2179,26 +2006,17 @@ class CheckpointStore:
             "unavailable": [],
             "error": None,
         }
-        manifest.save(intent_path, intent)
-        backup_dir = turn_backup_dir(self.session_dir, turn_id)
-        current_plan = self.plan_history_operation(turn_id, direction)
-        if current_plan.get("status") != "ready":
-            intent.update({
-                "status": "aborted",
-                "conflicts": current_plan.get("conflicts", []),
-                "unavailable": current_plan.get("unavailable", []),
-                "error": current_plan.get("error"),
-            })
-            manifest.save(intent_path, intent)
-            return self._intent_result(intent)
-        if self._plan_hash(current_plan["actions"]) != intent["plan_hash"]:
-            intent.update({"status": "aborted", "error": "stale_plan"})
-            manifest.save(intent_path, intent)
-            return self._intent_result(intent)
+        save = self._saving(key, intent)
+        save()
         return self._execute_history_intent(
-            intent, intent_path, backup_dir,
+            intent, save, turn_backup_dir(self.session_dir, turn_id),
             preflight=lambda: self.plan_history_operation(turn_id, direction),
         )
+
+    @staticmethod
+    def turn_operation(turn_id: str, direction: str, key: str) -> str:
+        """What a request to undo or redo the files of one turn is kept under."""
+        return f"{direction}:{turn_id}:{key}"
 
     def apply_rewind_operation(
         self,
@@ -2207,106 +2025,33 @@ class CheckpointStore:
         expected_head_id: str | None,
         target_head_id: str | None,
         get_head,
-        compare_and_set_head,
+        commit: Callable[[Callable[[], None]], bool],
         idempotency_key: str | None = None,
         target_msg_id: str | None = None,
-        user_text: str = "",
         source_branch_id: str | None = None,
         target_branch_id: str | None = None,
         expected_plan_hash: str | None = None,
         custom_actions: list[dict] | None = None,
-        forward_meta_update: dict | None = None,
-        rollback_meta_update: dict | None = None,
-        action_planner=None,
+        action_planner: Callable[[], Any] | None = None,
         intent_extra: dict | None = None,
     ) -> dict:
-        key = idempotency_key or uuid.uuid4().hex
-        with self._rewind_intent_lock(key):
-            return self._apply_rewind_operation_locked(
-                turn_ids,
-                expected_head_id=expected_head_id,
-                target_head_id=target_head_id,
-                get_head=get_head,
-                compare_and_set_head=compare_and_set_head,
-                idempotency_key=key,
-                target_msg_id=target_msg_id,
-                user_text=user_text,
-                source_branch_id=source_branch_id,
-                target_branch_id=target_branch_id,
-                expected_plan_hash=expected_plan_hash,
-                custom_actions=custom_actions,
-                forward_meta_update=forward_meta_update,
-                rollback_meta_update=rollback_meta_update,
-                action_planner=action_planner,
-                intent_extra=intent_extra,
-            )
+        """Apply one file plan, and move the head in the write that notes it as done.
 
-    def _apply_rewind_operation_locked(
-        self,
-        turn_ids: list[str],
-        *,
-        expected_head_id: str | None,
-        target_head_id: str | None,
-        get_head,
-        compare_and_set_head,
-        idempotency_key: str,
-        target_msg_id: str | None,
-        user_text: str,
-        source_branch_id: str | None,
-        target_branch_id: str | None,
-        expected_plan_hash: str | None,
-        custom_actions: list[dict] | None,
-        forward_meta_update: dict | None,
-        rollback_meta_update: dict | None,
-        action_planner,
-        intent_extra: dict | None,
-    ) -> dict:
-        """Apply one file plan and move HEAD only after verification.
+        ``commit(end)`` changes the conversation and calls ``end()`` inside
+        the same write; ``False`` when the conversation moved on, and then
+        every file is put back. Without files that write is all there is.
 
-        ``action_planner`` returns the actions for the current disk state; it
-        runs once before the intent is written and again under the workspace
-        lock, so a change in between aborts as a stale plan.
+        The plan is ``custom_actions``, or made here from the turns. ``action_planner``
+        returns the actions for the disk as it is; it runs under the lock of
+        the workspace, so a change in between aborts as a stale plan.
         """
-        key = idempotency_key
-        intent_path = self._rewind_intent_path(key)
-        if intent_path.exists():
-            try:
-                existing = json.loads(intent_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                existing = None
-            if isinstance(existing, dict):
-                if (
-                    target_msg_id != existing.get("target_msg_id")
-                    or (
-                        expected_plan_hash
-                        and expected_plan_hash != existing.get("preview_plan_hash")
-                    )
-                ):
-                    return {
-                        "status": "idempotency_conflict",
-                        "transaction_id": existing.get("transaction_id"),
-                        "restored_paths": [],
-                        "conflicts": [],
-                        "unavailable": [],
-                        "error": "idempotency key is bound to another rewind request",
-                        "new_head_id": None,
-                        "head_changed": False,
-                    }
-                if existing.get("status") in {
-                    "committed", "rolled_back", "recovery_required", "aborted",
-                }:
-                    return self._rewind_intent_result(existing, replayed=True)
-                return self._recover_rewind_intent(
-                    intent_path,
-                    get_head=get_head,
-                    compare_and_set_head=(
-                        lambda _intent, expected, target, rollback=False:
-                        compare_and_set_head(expected, target, rollback=rollback)
-                    ),
-                )
+        key = idempotency_key or uuid.uuid4().hex
+        existing = self.operations.read(key)
+        if existing is not None:
+            return self._answer_again(key, existing, target_msg_id, expected_plan_hash)
 
-        def current_file_plan() -> dict:
-            if action_planner is not None:
+        def file_plan(again: bool) -> dict:
+            if again and action_planner is not None:
                 planned = action_planner()
                 if isinstance(planned, dict):
                     return planned
@@ -2315,160 +2060,95 @@ class CheckpointStore:
                 return self._validate_custom_history_actions(custom_actions)
             return self.plan_rewind_operation(turn_ids)
 
-        plan = current_file_plan()
+        nothing = {"transaction_id": None, "restored_paths": [], "new_head_id": None, "head_changed": False}
+        plan = file_plan(False)
         if plan.get("status") != "ready":
-            return {
-                **plan,
-                "transaction_id": None,
-                "restored_paths": [],
-                "new_head_id": None,
-                "head_changed": False,
-            }
-        transaction_id = f"rewind_{uuid.uuid4().hex}"
-        plan_payload = {
+            return {**plan, **nothing}
+
+        def hash_of(actions: list[dict]) -> str:
+            return self.rewind_plan_hash(turn_ids, expected_head_id, target_head_id, actions, source_branch_id)
+
+        plan_hash = hash_of(plan["actions"])
+        if expected_plan_hash and expected_plan_hash != plan_hash:
+            return {"status": "aborted", "conflicts": [], "unavailable": [], "error": "stale_plan", **nothing}
+        intent = {
+            "transaction_id": f"rewind_{uuid.uuid4().hex}",
+            "idempotency_key": key,
             "turn_ids": turn_ids,
             "expected_head_id": expected_head_id,
             "target_head_id": target_head_id,
             "actions": plan["actions"],
-        }
-        preview_plan_hash = self.rewind_plan_hash(
-            turn_ids, expected_head_id, target_head_id, plan["actions"], source_branch_id,
-        )
-        if expected_plan_hash and expected_plan_hash != preview_plan_hash:
-            return {
-                "status": "aborted",
-                "transaction_id": None,
-                "restored_paths": [],
-                "conflicts": [],
-                "unavailable": [],
-                "error": "stale_plan",
-                "new_head_id": None,
-                "head_changed": False,
-            }
-        intent = {
-            "version": 1,
-            "transaction_id": transaction_id,
-            "idempotency_key": key,
-            **plan_payload,
             "target_msg_id": target_msg_id,
-            "user_text": user_text,
             "source_branch_id": source_branch_id,
             "target_branch_id": target_branch_id,
-            "preview_plan_hash": preview_plan_hash,
-            "plan_hash": "sha256:" + hashlib.sha256(
-                json.dumps(plan_payload, sort_keys=True).encode(),
-            ).hexdigest(),
+            "plan_hash": plan_hash,
             "status": "prepared",
-            "forward_meta_update": forward_meta_update,
-            "rollback_meta_update": rollback_meta_update,
             "conflicts": [],
             "unavailable": [],
             "error": None,
             **(intent_extra or {}),
         }
-        manifest.save(intent_path, intent)
-        paths = [action["path"] for action in intent["actions"]]
-        with self._workspace_lock(paths):
+        save = self._saving(key, intent)
+
+        def end() -> None:
+            intent["status"] = "committed"
+            save()
+
+        def move() -> None:
+            try:
+                moved = commit(end)
+            except Exception:
+                # What is told after the write may fail; the write itself stands.
+                if (self.operations.read(key) or {}).get("status") != "committed":
+                    raise
+                _log.warning("the rewind %s is done, but not everyone was told", key, exc_info=True)
+                return
+            if not moved:
+                raise OSError("stale_head")
+
+        if not intent["actions"]:
+            intent["restores_through"] = current_mutation_sequence()
+            try:
+                move()
+            except OSError as error:
+                self._abort(intent, save, {"error": str(error)})
+            return self._rewind_intent_result(intent)
+        save()
+        with self._workspace_lock([action["path"] for action in intent["actions"]]):
             if get_head() != expected_head_id:
-                intent.update({"status": "aborted", "error": "stale_head"})
-                manifest.save(intent_path, intent)
-                return self._rewind_intent_result(intent)
-            current_plan = current_file_plan()
-            current_payload = {
-                "turn_ids": turn_ids,
-                "expected_head_id": expected_head_id,
-                "target_head_id": target_head_id,
-                "actions": current_plan.get("actions", []),
-            }
-            current_hash = "sha256:" + hashlib.sha256(
-                json.dumps(current_payload, sort_keys=True).encode(),
-            ).hexdigest()
-            if current_plan.get("status") != "ready":
-                intent.update({
-                    "status": "aborted",
-                    "conflicts": current_plan.get("conflicts", []),
-                    "unavailable": current_plan.get("unavailable", []),
-                    "error": current_plan.get("error"),
-                })
-                manifest.save(intent_path, intent)
-                return self._rewind_intent_result(intent)
-            if current_hash != intent["plan_hash"]:
-                intent.update({"status": "aborted", "error": "stale_plan"})
-                manifest.save(intent_path, intent)
+                current = {"error": "stale_head"}
+            else:
+                current = file_plan(True)
+                if current.get("status") == "ready" and hash_of(current["actions"]) != plan_hash:
+                    current = {"error": "stale_plan"}
+            if current.get("status") != "ready":
+                self._abort(intent, save, current)
                 return self._rewind_intent_result(intent)
             intent["status"] = "applying"
             # Every write up to here is one this restore takes back.
             intent["restores_through"] = current_mutation_sequence()
-            manifest.save(intent_path, intent)
-            touched: list[dict] = []
-            head_moved = False
-            try:
-                for action in intent["actions"]:
-                    touched.append(action)
-                    if not self._state_matches(
-                        self._inspect_state(action["path"]),
-                        action["expected_current"],
-                    ):
-                        raise OSError(f"stale current state for {action['path']}")
-                    action["state"] = "applying"
-                    manifest.save(intent_path, intent)
-                    guard_path = self._apply_state(
-                        action["path"], action["target"], self.session_dir,
-                        transaction_id, action["expected_current"],
-                    )
-                    if guard_path:
-                        action["guard_path"] = guard_path
-                    action["state"] = "applied"
-                    action["applied_digest"] = action["target"].get("digest")
-                    manifest.save(intent_path, intent)
-                    if not self._state_matches(
-                        self._inspect_state(action["path"]), action["target"],
-                    ):
-                        raise OSError(f"verification failed for {action['path']}")
-                    if guard_path and not self._state_matches(
-                        self._inspect_state(guard_path), action["rollback"],
-                    ):
-                        self._restore_changed_guard(
-                            action, guard_path, transaction_id,
-                        )
-                        raise OSError(
-                            f"external writer changed moved inode for {action['path']}",
-                        )
-                    action["state"] = "verified"
-                    manifest.save(intent_path, intent)
-                if not compare_and_set_head(expected_head_id, target_head_id):
-                    raise OSError("stale_head")
-                head_moved = True
-                for action in intent["actions"]:
-                    if not self._state_matches(
-                        self._inspect_state(action["path"]), action["target"],
-                    ):
-                        raise OSError(
-                            f"external change after apply for {action['path']}",
-                        )
-                intent["status"] = "committed"
-                manifest.save(intent_path, intent)
-                self._discard_guards(intent, intent_path)
-                return self._rewind_intent_result(intent)
-            except Exception as exc:
-                recovery_required = False
-                if head_moved and not compare_and_set_head(
-                    target_head_id, expected_head_id, rollback=True,
-                ):
-                    recovery_required = True
-                for action in reversed(touched):
-                    if not self._roll_back_action(action, self.session_dir, transaction_id):
-                        recovery_required = True
-                intent["status"] = (
-                    "recovery_required" if recovery_required else "rolled_back"
-                )
-                if recovery_required:
-                    intent["error_code"] = "RECOVERY_REQUIRED"
-                intent["error"] = str(exc)
-                manifest.save(intent_path, intent)
-                if not recovery_required:
-                    self._discard_guards(intent, intent_path)
-                return self._rewind_intent_result(intent)
+            save()
+            self._apply_actions(intent, save, self.session_dir, move)
+        return self._rewind_intent_result(intent)
+
+    def _answer_again(self, key: str, existing: dict, target_msg_id: str | None, expected_plan_hash: str | None) -> dict:
+        """The first result of a request that came again."""
+        if target_msg_id != existing.get("target_msg_id") or (
+                expected_plan_hash and expected_plan_hash != existing.get("plan_hash")):
+            return {
+                "status": "idempotency_conflict",
+                "transaction_id": existing.get("transaction_id"),
+                "restored_paths": [],
+                "conflicts": [],
+                "unavailable": [],
+                "error": "idempotency key is bound to another rewind request",
+                "new_head_id": None,
+                "head_changed": False,
+            }
+        if existing["status"] in UNDECIDED:
+            self.recover_operations()
+            existing = self.operations.read(key) or existing
+        return self._rewind_intent_result(existing, replayed=True)
 
     def restore_turn(self, turn_id: str) -> list[str]:
         """Legacy best-effort restore; task B replaces this execution path."""

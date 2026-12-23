@@ -8,6 +8,7 @@ import { typesetMath } from "@/lib/runtime-bridge/dom/markdown-render";
 import { renderMermaidLazily } from "@/lib/chat/markdown/mermaid-lazy";
 import { mountVisualsIn } from "@/lib/chat/markdown/visual-frames";
 import { partOpen, partWritten } from "@/lib/chat/markdown/written-parts";
+import { openBlockWriter, type OpenBlockWriter } from "@/lib/chat/markdown/open-block-writer";
 import { MarkdownChunks } from "@/lib/chat/markdown/streaming-blocks";
 import { renderMarkdown } from "./markdown";
 
@@ -38,6 +39,10 @@ interface DrawnMarkdown {
   /** The chunks in the DOM: where each lies in the text, its nodes, and the
    *  part of the column that holds them. */
   chunks: { start: number; end: number; nodes: ChildNode[]; part: HTMLElement }[];
+  /** What goes on with the last chunk in place, once it is a long block. */
+  writer: OpenBlockWriter | null;
+  /** The length from which the last chunk is tried for a writer again. */
+  tryAt: number;
 }
 
 /** Blocks of one part of the column. A long text is a row of parts, each a
@@ -74,7 +79,8 @@ function partFor(host: HTMLElement, next: Element | null): HTMLElement {
 
 /** Text a reply writes, or has written while it was drawn here. Finished
  *  top-level chunks keep their DOM (typeset math included); each delta reads
- *  what it adds and re-renders the open last chunk. The reply's end adds
+ *  what it adds and re-renders the open last chunk, or goes on with it in
+ *  place when it is a long code block or list (open-block-writer.ts). The reply's end adds
  *  nothing, so it draws nothing. */
 function WrittenMarkdown({ text, className }: { text: string; className: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -85,14 +91,36 @@ function WrittenMarkdown({ text, className }: { text: string; className: string 
     if (drawn.current?.host !== host) {
       host.replaceChildren();
       newPart(host);
-      drawn.current = { host, split: new MarkdownChunks(), chunks: [] };
+      drawn.current = { host, split: new MarkdownChunks(), chunks: [], writer: null, tryAt: 0 };
     }
     const { split, chunks } = drawn.current;
-    const { starts, grew } = split.of(text);
+    const { starts, grew, open: openChunk } = split.of(text);
+    let hasDiagram = false, hasVisual = false;
+    const draw = (src: string, cache = false): Element => {
+      const box = document.createElement("div");
+      box.innerHTML = renderMarkdown(src, { cache, deferLocalImages: true });
+      typesetMath(box);
+      hasDiagram ||= !!box.querySelector("code.language-mermaid");
+      hasVisual ||= !!box.querySelector(".op-visual");
+      return box.firstElementChild?.classList.contains("md-rendered") ? box.firstElementChild : box;
+    };
+    const mount = () => {
+      if (hasDiagram) renderMermaidLazily(host);
+      if (hasVisual) mountVisualsIn(host);
+    };
+    const current = drawn.current, last = chunks.at(-1);
     const endOf = (at: number) => starts[at + 1] ?? text.length;
     // In a text that only grew, a chunk in the same place is the same chunk.
     let kept = grew ? Math.min(chunks.length, starts.length) : 0;
     while (kept > 0 && (chunks[kept - 1].start !== starts[kept - 1] || chunks[kept - 1].end !== endOf(kept - 1))) kept--;
+    if (grew && last && kept === chunks.length - 1 && starts.length === chunks.length && last.start === starts[kept]
+      && current.writer?.write(text, openChunk)) {
+      last.end = text.length;
+      mount();
+      return;
+    }
+    if (kept < chunks.length || starts.length > chunks.length) current.writer = null;
+    if (last?.start !== starts.at(-1)) current.tryAt = 0;
     const open = chunks[kept]?.part;
     for (const chunk of chunks.splice(kept)) chunk.nodes.forEach((node) => node.remove());
     // What is written again goes on in the part it was in.
@@ -102,18 +130,18 @@ function WrittenMarkdown({ text, className }: { text: string; className: string 
     }
     for (let at = kept; at < starts.length; at += 1) {
       const start = starts[at], end = endOf(at);
-      const box = document.createElement("div");
-      box.innerHTML = renderMarkdown(text.slice(start, end), { cache: at < starts.length - 1, deferLocalImages: true });
-      typesetMath(box);
-      const hasDiagram = !!box.querySelector("code.language-mermaid"), hasVisual = !!box.querySelector(".op-visual");
-      const rendered = box.firstElementChild?.classList.contains("md-rendered") ? box.firstElementChild : box;
+      const rendered = draw(text.slice(start, end), at < starts.length - 1);
       const nodes = Array.from(rendered.childNodes);
       const part = partFor(host, rendered.firstElementChild);
       part.append(...nodes);
       chunks.push({ start, end, nodes, part });
-      if (hasDiagram) renderMermaidLazily(host);
-      if (hasVisual) mountVisualsIn(host);
+      if (at === starts.length - 1 && end >= current.tryAt) {
+        current.writer = openBlockWriter(nodes, text, start, openChunk, draw);
+        // Trying costs as much as drawing: not at every piece.
+        if (!current.writer) current.tryAt = end + (end - start) / 2;
+      }
     }
+    mount();
   }, [text]);
   return <div ref={ref} className={className} />;
 }

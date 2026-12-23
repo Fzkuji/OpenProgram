@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+from collections import Counter
 
 from openprogram.state.store.project import project_store as projects
 from openprogram.state.store.session.session_store import SessionStore
@@ -61,8 +62,8 @@ def test_a_listing_touches_no_project_folder(tmp_path, monkeypatch):
     """Answering made a folder check and a marker read per project. Each of
     those calls hands the interpreter to whichever thread is computing, so
     126 projects took 4 to 6 seconds beside one busy thread. The answer
-    reads the registry file and nothing under any project's folder, however
-    many projects there are and whether their folders exist."""
+    looks at the project's own file once and at nothing under any project's
+    folder, whether that folder exists or not."""
     import builtins
     import os
     import threading
@@ -106,15 +107,17 @@ def test_a_listing_touches_no_project_folder(tmp_path, monkeypatch):
         return snapshot, [path for thread, path in calls if thread == here and path.startswith(str(tmp_path))]
 
     register(4)
-    ws_project._projects_snapshot(None)  # the registry file is read once
+    ws_project._projects_snapshot(None)  # the files are read once
     few, few_calls = listing_calls()
     register(20)
     ws_project._projects_snapshot(None)
     many, many_calls = listing_calls()
 
     assert len(many["projects"]) == len(few["projects"]) + 20
-    assert few_calls, "the registry file itself is read"
-    assert len(many_calls) == len(few_calls)
+    looks = Counter(many_calls)
+    for project in projects.list_projects():
+        assert looks[str(tmp_path / "state" / "projects" / project.id / "project.json")] <= (4 if project.is_default else 2)
+    assert len(many_calls) - len(few_calls) <= 2 * 20
     states = {row["path"]: row for row in many["projects"] if row["path"].startswith(str(work))}
     assert sorted({row["location_state"] for row in states.values()}) == ["available", "missing"]
     assert all(row["path_missing"] == (row["location_state"] == "missing") for row in states.values())

@@ -150,3 +150,15 @@ def test_nobody_watching_gets_no_progress(monkeypatch):
     monkeypatch.setattr("sys.stdout", screen)
     run.output_format = "stream-json"
     assert print_progress.for_run(run) is None
+
+
+def test_a_running_mcp_call_says_how_far_it_is(progress):
+    shown, screen = progress()
+    shown.event({"type": "tool_use", "tool": "tracker__sync", "input": {}, "tool_call_id": "m"})
+    shown.event({"type": "tool_progress", "tool": "tracker__sync", "tool_call_id": "m",
+                 "text": "45/100 · Reading issues", "progress": 45, "total": 100})
+    assert screen.lines()[-1].endswith("45/100 · Reading issues")
+    shown.event({"type": "tool_result", "tool": "tracker__sync", "tool_call_id": "m", "result": "ok"})
+    before = screen.lines()
+    shown.event({"type": "tool_progress", "tool": "tracker__sync", "tool_call_id": "m", "text": "late"})
+    assert screen.lines() == before

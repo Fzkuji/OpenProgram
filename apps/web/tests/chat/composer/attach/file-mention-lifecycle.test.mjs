@@ -1,28 +1,17 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
-import { registerHooks } from 'node:module';
-import { existsSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 import React, { act, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
+import { installLoader } from '../../../_support/load.mjs';
 const rootURL = new URL('../../../../', import.meta.url);
-const hooks = registerHooks({
-    resolve(s, c, next) {
-        const mocks = { '@/lib/i18n': 'export const useTranslation=()=>({text:x=>x});', '@/components/files/file-type-icon': 'export const FileTypeIcon=()=>null;', '@/components/solar-icons': 'export const SolarIcon=()=>null;', '@/components/center-tabs/strip/tab-favicon': 'export const TabFavicon=()=>null;' };
-        if (mocks[s])
-            return { url: 'data:text/javascript,' + encodeURIComponent(mocks[s]), shortCircuit: true };
-        const base = s.startsWith('@/') ? new URL(s.slice(2), rootURL) : s.startsWith('.') ? new URL(s, c.parentURL) : null;
-        if (base)
-            for (const ext of ['.ts', '.tsx'])
-                if (existsSync(new URL(base.href + ext)))
-                    return { url: base.href + ext, shortCircuit: true };
-        return next(s, c);
-    },
-    load(url, c, next) { if (url.endsWith('.tsx'))
-        return { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(new URL(url), 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext } }).outputText }; return next(url, c); }
-});
-after(() => hooks.deregister());
+installLoader({ stubs: {
+    '@/lib/i18n': 'export const useTranslation=()=>({text:x=>x});',
+    '@/components/files/file-type-icon': 'export const FileTypeIcon=()=>null;',
+    '@/components/solar-icons': 'export const SolarIcon=()=>null;',
+    '@/components/center-tabs/strip/tab-favicon': 'export const TabFavicon=()=>null;',
+} });
 const { useFileMention } = await import(new URL('components/chat/composer/attach/mention/use-file-mention.ts', rootURL));
 const { useComposerKeyDown } = await import(new URL('components/chat/composer/input/use-composer-keydown.ts', rootURL));
 const { FileMenu } = await import(new URL('components/chat/composer/attach/mention/file-menu.tsx', rootURL));

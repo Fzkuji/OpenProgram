@@ -261,10 +261,10 @@ def test_ws_subscribe_sessions_and_replay_frames_actions_and_broadcast_seq():
             assert qws._raw_websocket.sent[-1]["type"] == "error"
 
             await handle_subscribe_sessions(qws, {"action": "subscribe_sessions", "session_ids": ["sa"]})
-            assert qws.subscribed_sessions == frozenset({"sa"})
+            assert qws.text_sessions == frozenset({"sa"})
             assert qws._raw_websocket.sent[-1] == {"type": "sessions_subscribed", "data": {"session_ids": ["sa"]}}
 
-            await handle_replay_frames(qws, {"action": "replay_frames", "after_seq": 0})
+            await handle_replay_frames(qws, {"action": "replay_frames", "after_seq": 0, "session_ids": ["sa"]})
             replayed = qws._raw_websocket.sent[-1]
             assert replayed["type"] == "frames_replayed"
             payloads = [json.loads(f["payload"]) for f in replayed["data"]["frames"]]

@@ -111,7 +111,7 @@ test("a broadcast of the same type during a transfer does not answer the request
 test("a disconnect in the middle of a transfer ends the request, and the next connection starts clean", async () => {
   await withOpenChat(stored.cold, async ({ deliverTogether, sent }) => {
     const { wsRequest, wsDispatcherAttached } = await import("../../../lib/net/ws/ws-request.ts");
-    const { getSocket } = await import("../../../lib/runtime-bridge/state.ts");
+    const { getSocket } = await import("../../../lib/net/ws/socket.ts");
     const ask = () => wsRequest("get_full_tool_output", {}, "full_tool_output", { requestId: true });
     const reply = (request_id) => fragments({ type: "full_tool_output", data: { action: "get_full_tool_output", request_id, large } });
     const first = getSocket();
@@ -172,7 +172,7 @@ test("page reads that keep failing wait longer each time; an answered one starts
       }
       return realTimeout(callback, delay, ...rest);
     };
-    const { setSocket, getSocket } = await import("../../../lib/runtime-bridge/state.ts");
+    const { setSocket, getSocket } = await import("../../../lib/net/ws/socket.ts");
     const socket = getSocket();
     try {
       for (let failure = 0; failure < 3; failure += 1) {

@@ -10,6 +10,7 @@ import zstandard
 
 from openprogram.state.store import SessionStore
 from openprogram.state.store.session.external_import import app_sync, deepseek_harness
+from tests.support.sources import converted, entry_of, put_entry
 
 
 def _cc(uuid, parent, kind, content, ts):
@@ -77,7 +78,7 @@ def store(tmp_path):
 
 
 def _sync(apps, store, tmp_path):
-    return app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=apps.items())
+    return app_sync.sync(store=store, agent_id="main", found=apps.items())
 
 
 def _texts(store, session_id):
@@ -262,22 +263,19 @@ def test_a_conversation_synced_before_its_engine_is_put_on_it(apps, store, tmp_p
 def test_turns_an_earlier_reading_counted_do_not_stop_the_sync(apps, store, tmp_path) -> None:
     """An earlier reading counted a turn this one does not (Claude Code's interruption note):
     the app's new turns still come, numbered past what was written."""
-    from openprogram.state.store.session.external_import.ledger import locked
     from openprogram.state.store.session.external_import.writer import node_prefix, user_id
     apps.claude("cli-1", 2)
     [created] = _sync(apps, store, tmp_path)
     session_id = created["session_id"]
-    # As an earlier reading wrote it: a Stop's note as a third turn, last in the ledger.
+    # As an earlier reading wrote it: a Stop's note as a third turn, the last one that was read.
     note = user_id(node_prefix("claude-code", "cli-1"), 2)
     head = store.get_session(session_id)["head_id"]
     store.append_message(session_id, {"id": note, "role": "user", "content": "[Request interrupted by user]",
                                       "parent_id": head, "caller": "ROOT", "predecessor": head,
                                       "created_at": 1500, "import_fingerprint": "note"})
     store.set_head(session_id, note)
-    with locked(tmp_path / "ledger") as ledger:
-        entry = ledger.get("claude-code", "cli-1")
-        ledger.put("claude-code", "cli-1", {**entry, "turns": 3, "last_fingerprint": "note",
-                                            "last_node_id": note + "_reply", "last_digest": "note"})
+    put_entry(store, session_id, "claude-code", "cli-1", converted(
+        entry_of(store, "claude-code", "cli-1"), turns=3, last_node_id=note + "_reply"))
     apps.claude("cli-1", 3, activity=3000)
     [result] = _sync(apps, store, tmp_path)
     assert (result["status"], result["turns_added"]) == ("appended", 1)
@@ -299,9 +297,8 @@ def test_a_rewind_in_the_app_leaves_the_conversation_as_it_is(apps, store, tmp_p
 def test_a_turn_still_running_after_a_note_is_completed(apps, store, tmp_path) -> None:
     """An earlier reading wrote A, a Stop's note, then B while B was still running: B's answer still comes."""
     from openprogram.state.store.session.external_import import claude_code
-    from openprogram.state.store.session.external_import.codex_sync import _write_records
-    from openprogram.state.store.session.external_import.ledger import locked
-    from openprogram.state.store.session.external_import.writer import node_prefix, reply_id, user_id, write_turns
+    from openprogram.state.store.session.external_import.bring import _write_records
+    from openprogram.state.store.session.external_import.writer import node_prefix, reply_id, user_id
     apps.claude("cli-1", 1)
     [created] = _sync(apps, store, tmp_path)
     session_id = created["session_id"]
@@ -314,16 +311,16 @@ def test_a_turn_still_running_after_a_note_is_completed(apps, store, tmp_path) -
                                       "import_fingerprint": "note"})
     apps.claude("cli-1", 2)
     session = claude_code.parse(apps.claude_home / "projects" / "-work-repo" / "cli-1.jsonl")
-    session.turns[1].blocks = []
-    last = write_turns(store, session_id, session, indices=[1], predecessor=note, offset=1)
-    assert last == reply_id(prefix, 2)
+    waiting, last = user_id(prefix, 2), reply_id(prefix, 2)
+    store.append_message(session_id, {"id": waiting, "role": "user", "content": "question 1", "parent_id": note,
+                                      "caller": "ROOT", "predecessor": note, "created_at": 1600,
+                                      "import_fingerprint": session.turns[1].fingerprint()})
+    store.append_message(session_id, {"id": last, "role": "assistant", "content": "", "parent_id": waiting, "caller": "ROOT",
+                                      "predecessor": waiting, "created_at": 1600, "status": "completed"})
     store.set_head(session_id, last)
     _write_records(store, session_id, "cli-1", head, last, provider="claude-code-harness")
-    with locked(tmp_path / "ledger") as ledger:
-        entry = ledger.get("claude-code", "cli-1")
-        ledger.put("claude-code", "cli-1", {**entry, "turns": 3, "offset": 0, "last_node_id": last,
-                                            "last_fingerprint": session.turns[1].fingerprint(),
-                                            "last_digest": session.turns[1].digest()})
+    put_entry(store, session_id, "claude-code", "cli-1", converted(
+        entry_of(store, "claude-code", "cli-1"), turns=3, last_node_id=last))
     apps.claude("cli-1", 3, activity=3000)
     [result] = _sync(apps, store, tmp_path)
     assert result["status"] == "appended"
@@ -377,7 +374,7 @@ def test_an_antigravity_conversation_the_engine_started_gets_the_apps_later_turn
     _antigravity(home, "c1", _ag_turn("one", "first") + _ag_turn("two", "second"))
     found = app_sync.items(claude_app=tmp_path / "none", claude_homes=[tmp_path / "none"], dsh_home=tmp_path / "none",
                            antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
-    [result] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    [result] = app_sync.sync(store=store, agent_id="main", found=found)
     assert result["session_id"] == "mine" and result["turns_added"] == 1
     assert _texts(store, "mine") == ["one", "first", "two", "second"]
     assert [s["id"] for s in store.list_sessions(limit=10)] == ["mine"]
@@ -386,12 +383,11 @@ def test_an_antigravity_conversation_the_engine_started_gets_the_apps_later_turn
 def _ag_sync(home, store, tmp_path, *, live=None):
     found = app_sync.items(claude_app=tmp_path / "none", claude_homes=[tmp_path / "none"], dsh_home=tmp_path / "none",
                            antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
-    return app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found, live=live)
+    return app_sync.sync(store=store, agent_id="main", found=found, live=live)
 
 
 def test_rewind_and_continue_branches_from_common_ancestor_and_syncs_new_turns(store, tmp_path) -> None:
     """Rewinding a turn in Antigravity and continuing branches past the shared ancestor cleanly."""
-    from openprogram.state.store.session.external_import.ledger import Ledger
     from openprogram.state.store.session.external_import.writer import node_prefix, user_id
 
     home = tmp_path / "antigravity"
@@ -419,7 +415,7 @@ def test_rewind_and_continue_branches_from_common_ancestor_and_syncs_new_turns(s
     assert (appended["status"], appended["turns_added"]) == ("appended", 2)
     assert _texts(store, sid) == ["q0", "a0", "q1", "a1", "q2 new", "a2 new", "q3 new", "a3 new"]
     assert store.message_exists(sid, old_turn2_id)
-    assert Ledger(tmp_path / "ledger").load().get("antigravity", "c1").get("open") is None
+    assert entry_of(store, "antigravity", "c1").get("open") is None
 
     # A subsequent turn after the rewind appends normally onto the new branch.
     continued = rewound + [
@@ -479,39 +475,38 @@ def test_rewind_from_turn_zero_branches_from_root(store, tmp_path) -> None:
 
 
 def test_pure_truncation_keeps_branch_and_clears_stale_open(apps, store, tmp_path) -> None:
-    from openprogram.state.store.session.external_import.ledger import Ledger
 
     apps.claude("cli-1", 3)
-    [created] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main",
+    [created] = app_sync.sync(store=store, agent_id="main",
                               found=apps.items(), live={"cli-1": True})
-    assert Ledger(tmp_path / "ledger").load().get("claude-code", "cli-1").get("open") is True
+    assert entry_of(store, "claude-code", "cli-1").get("open") is True
     before = _texts(store, created["session_id"])
 
     apps.claude("cli-1", 2, activity=3000)
-    app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=apps.items())
+    app_sync.sync(store=store, agent_id="main", found=apps.items())
     assert _texts(store, created["session_id"]) == before
-    assert Ledger(tmp_path / "ledger").load().get("claude-code", "cli-1").get("open") is None
+    assert entry_of(store, "claude-code", "cli-1").get("open") is None
 
 
 def test_missing_cwd_defers_project_placement_until_available(monkeypatch, store, tmp_path) -> None:
-    from openprogram.state.store.session.external_import import codex_sync
+    from openprogram.state.store.session.external_import import placing
 
     seen_cwds = []
-    monkeypatch.setattr(codex_sync, "_folder_project", lambda cwd: seen_cwds.append(cwd) or None)
+    monkeypatch.setattr(placing, "folder_project", lambda cwd: seen_cwds.append(cwd) or None)
     home = tmp_path / "antigravity"
     _antigravity(home, "c1", _ag_turn("q0", "a0"))
     found = app_sync.items(claude_app=tmp_path / "none", claude_homes=[tmp_path / "none"], dsh_home=tmp_path / "none",
                            antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
     assert len(found) == 1
     found[0].cwd = None
-    [created] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    [created] = app_sync.sync(store=store, agent_id="main", found=found)
     sid = created["session_id"]
     assert seen_cwds == []
     assert store.get_session(sid)["imported_from"].get("placed") is False
 
-    # Later, cwd is populated by the app: _place_once runs and records placed=True.
+    # Later, cwd is populated by the app: place_once runs and records placed=True.
     found[0].cwd = str(tmp_path / "repo")
-    app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    app_sync.sync(store=store, agent_id="main", found=found)
     assert seen_cwds == [str(tmp_path / "repo")]
     row = store.get_session(sid)
     assert row["imported_from"].get("placed") is True
@@ -520,33 +515,33 @@ def test_missing_cwd_defers_project_placement_until_available(monkeypatch, store
 
 def test_place_once_relocates_legacy_placed_without_cwd_and_respects_retry_cap(monkeypatch, store, tmp_path) -> None:
     from openprogram.state.store.project import project_store as _projects
-    from openprogram.state.store.session.external_import import codex_sync
+    from openprogram.state.store.session.external_import import placing
 
     target = tmp_path / "target-project"
     target.mkdir()
     proj = _projects.resolve_project(target)
-    monkeypatch.setattr(codex_sync, "_folder_project", lambda cwd: proj.id if cwd == str(target) else None)
+    monkeypatch.setattr(placing, "folder_project", lambda cwd: proj.id if cwd == str(target) else None)
 
     home = tmp_path / "antigravity"
     _antigravity(home, "c1", _ag_turn("q0", "a0"))
     found = app_sync.items(claude_app=tmp_path / "none", claude_homes=[tmp_path / "none"], dsh_home=tmp_path / "none",
                            antigravity_homes=[home], cursor_homes=[], hermes_homes=[])
     found[0].cwd = None
-    [created] = app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    [created] = app_sync.sync(store=store, agent_id="main", found=found)
     sid = created["session_id"]
 
     # Simulate an older worker that stamped placed=True with cwd=None before c296f73e4.
     row = store.get_session(sid)
     store.update_session(sid, imported_from={**row["imported_from"], "placed": True, "cwd": None})
     found[0].cwd = str(target)
-    app_sync.sync(store=store, ledger_root=tmp_path / "ledger", agent_id="main", found=found)
+    app_sync.sync(store=store, agent_id="main", found=found)
     updated = store.get_session(sid)
     assert updated["project_id"] == proj.id
     assert updated["imported_from"].get("cwd") == str(target)
 
     # A session that already exhausted _PLACE_TRIES stays put even without cwd.
-    store.create_session("capped", "main", imported_from={"placed": True, "cwd": None, "place_tries": codex_sync._PLACE_TRIES})
-    codex_sync._place_once(store, "capped", store.get_session("capped"), str(target))
+    store.create_session("capped", "main", imported_from={"placed": True, "cwd": None, "place_tries": placing._PLACE_TRIES})
+    placing.place_once(store, "capped", store.get_session("capped"), str(target))
     assert (store.get_session("capped").get("project_id") or "default") == "default"
 
 
@@ -592,14 +587,16 @@ def test_app_sync_incremental_redaction_skips_prior_turns_on_append(apps, store,
     [created] = _sync(apps, store, tmp_path)
     sid = created["session_id"]
 
-    seen_starts: list[int] = []
-    real_remove_secrets = app_sync.remove_secrets
+    from openprogram.state.store.session.external_import import shown
 
-    def spy_remove_secrets(session, *, start: int = 0):
-        seen_starts.append(start)
-        return real_remove_secrets(session, start=start)
+    searched: list[object] = []
+    real_remove_secret_values = shown.remove_secret_values
 
-    monkeypatch.setattr(app_sync, "remove_secrets", spy_remove_secrets)
+    def spy_remove_secret_values(value):
+        searched.append(value)
+        return real_remove_secret_values(value)
+
+    monkeypatch.setattr(shown, "remove_secret_values", spy_remove_secret_values)
 
     # Append turn 2 with a credential in the new turn and ensure prior turns are not re-scanned.
     records = _claude_turns(2)
@@ -639,7 +636,7 @@ def test_app_sync_incremental_redaction_skips_prior_turns_on_append(apps, store,
 
     [appended] = _sync(apps, store, tmp_path)
     assert appended["status"] == "appended" and appended["turns_added"] == 1
-    assert seen_starts == [1]  # started at done - 1 instead of 0
+    assert "answer 1" in searched and "answer 0" not in searched  # from the last one written on
     branch = store.get_branch(sid)
     assert "[secret removed]" in branch[-2]["content"]
     assert "[secret removed]" in branch[-1]["content"]
@@ -650,7 +647,7 @@ def test_app_sync_incremental_redaction_skips_prior_turns_on_append(apps, store,
 def test_a_conversation_synced_with_the_apps_additions_is_shown_as_typed(apps, store, tmp_path, monkeypatch) -> None:
     """Messages synced while they kept what the Claude app adds around them lose it, their
     title too, and stay the turns they were: the app's next turn follows, with no branch."""
-    from openprogram.state.store.session.external_import import claude_code, codex_sync
+    from openprogram.state.store.session.external_import import claude_code, shown
     from openprogram.state.store.session.external_import.sanitize import identity_text
 
     viewed = '<artifact-view-context artifact="a1">\n{"context":{}}\n</artifact-view-context>\n\ndo it'
@@ -669,14 +666,13 @@ def test_a_conversation_synced_with_the_apps_additions_is_shown_as_typed(apps, s
             record.update(entrypoint="cli", sessionId="term-1")
         path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
 
-    # As a sync read it before: the first cleaner alone, and no mark of this repair.
+    # As a sync read it before: the first cleaner alone, by the rules of that time.
     write([viewed, ended])
     os.utime(path, (1000, 1000))
     with monkeypatch.context() as before:
         before.setattr(claude_code._user_message, "__defaults__", (identity_text,))
         before.setattr(claude_code, "shown_user_text", lambda text: "")
-        marks = {k: v for k, v in codex_sync.REPAIRED.items() if k != "cleaned"}
-        before.setattr(app_sync, "REPAIRED", marks)
+        before.setattr(shown, "RULES", shown.RULES - 1)
         [created] = _sync(apps, store, tmp_path)
     session_id = created["session_id"]
     assert _texts(store, session_id) == [viewed, "answer 0", ended, "answer 1"]
@@ -689,7 +685,7 @@ def test_a_conversation_synced_with_the_apps_additions_is_shown_as_typed(apps, s
     assert _texts(store, session_id) == ["do it", "answer 0", "[Background sessions finished]", "answer 1",
                                          "and then", "answer 2"]
     row = store.get_session(session_id)
-    assert row["title"] == "do it" and row["imported_from"]["cleaned"] is True
+    assert row["title"] == "do it"
     assert sum(1 for m in store.get_messages(session_id) if m["role"] == "user" and m.get("content")) == 3
 
 

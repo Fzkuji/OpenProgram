@@ -32,7 +32,6 @@ globalThis.WebSocket = window.WebSocket = class FakeSocket extends window.EventT
 globalThis.CloseEvent ??= class extends Event {};
 
 const { createElement } = await import("react");
-const { runtimeState } = await import("../../../lib/runtime-bridge/state.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { useSendQueue, forgetQueuedSends, selectedSendBranch } = await import("../../../lib/chat/send/send-queue.ts");
 const { useWS } = await import("../../../lib/net/ws/use-ws.ts");
@@ -97,8 +96,6 @@ beforeEach(async () => {
   sid = `branch-${count += 1}`;
   sequence = 0;
   store().upsertConversation({ id: sid, title: "chat" });
-  runtimeState.conversations[sid] = { id: sid, title: "chat", messages: [] };
-  runtimeState.currentSessionId = sid;
   store().setCurrentConv(sid);
   requestSessionLoad({ action: "load_session", session_id: sid });
   await receive(loaded("A", reads()[0]));
@@ -108,7 +105,6 @@ afterEach(() => {
   forgetQueuedSends([sid]);
   store().setRunningTaskFor(sid, null, "always");
   store().removeConversation(sid);
-  delete runtimeState.conversations[sid];
 });
 after(async () => { await view?.unmount(); });
 

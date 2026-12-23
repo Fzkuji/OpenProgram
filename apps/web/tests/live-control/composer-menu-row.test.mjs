@@ -144,6 +144,8 @@ test("a closing decision stays visible but inert and late replies cannot replace
     }],
   });
   let view;
+  // A drawer stays mounted while it closes only where elements can be animated.
+  window.HTMLElement.prototype.animate = () => Object.assign(new window.EventTarget(), { cancel() {} });
   try {
     useLiveControlStore.setState({ active: true, snapshot: snapshot("first") });
     view = await render(createElement(LiveControlDecision));
@@ -187,6 +189,7 @@ test("a closing decision stays visible but inert and late replies cannot replace
     assert.equal(view.container.querySelector("[data-live-control-decision]"), null);
   } finally {
     await view?.unmount();
+    delete window.HTMLElement.prototype.animate;
     globalThis.fetch = originalFetch;
     useLiveControlStore.setState(previous, true);
   }

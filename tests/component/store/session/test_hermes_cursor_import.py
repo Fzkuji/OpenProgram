@@ -407,7 +407,7 @@ def test_a_hermes_turn_is_written_running_then_done_here(tmp_path, store, monkey
     con.commit()
     follower = Follower(claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
                         codex_home=tmp_path / "codex", antigravity_homes=[], cursor_homes=[], hermes_homes=[home],
-                        store=store, ledger_root=tmp_path / "ledger")
+                        store=store)
     _changed, activity = follower.wake(everything=True)
     [(session_id, doing)] = activity.items()
     assert (doing["state"], doing["tool"], doing["app"]) == ("tool", "terminal", "Hermes")

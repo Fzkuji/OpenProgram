@@ -74,8 +74,8 @@ class Runtime(HistoryOperations, QuestionsOperations, ExecutionOperations, Provi
                          to the next when one is limited or refused.
             skills:      Skill discovery for the system prompt. Three shapes:
                          - None (default) or False → skills disabled
-                         - True → the four external sources
-                           (openprogram.extensions.skills.list_skills)
+                         - True → the skills the conversation offers
+                           (runtime.extension_link.offered_skills)
                          - list[str] → explicit directory list
                          When enabled, the <available_skills> block is
                          appended to system_prompt on every exec() call.
@@ -116,12 +116,8 @@ class Runtime(HistoryOperations, QuestionsOperations, ExecutionOperations, Provi
             False  # True if last_usage accumulates across calls (e.g. Codex CLI)
         )
         self.api_key = api_key
-        # Skills config: resolved to a (possibly empty) list of dirs at
-        # first use; actual SKILL.md loading is lazy and cached so we
-        # don't rescan the filesystem every exec().
+        # Which skills the prompt lists; read on each exec() (``_skills_block``).
         self._skills_config = skills
-        self._skills_cache_key: object = None
-        self._skills_prompt_block: str = ""
         # Unified reasoning knob, matches pi-ai's ThinkingLevel:
         #   "off" | "low" | "medium" | "high" | "xhigh"
         # API runtimes pass this straight through to AgentSession → provider

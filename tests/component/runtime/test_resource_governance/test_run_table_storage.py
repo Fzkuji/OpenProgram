@@ -37,8 +37,8 @@ def _admit(governor, job_id, session="s1"):
 
 
 def _restart(governor):
-    """A new process: the same log folded into new tables."""
-    tables = RunTables(governor.ledger.run_tables().log)
+    """A new process: the same records read into new tables."""
+    tables = RunTables(governor.ledger.run_tables().records)
     governor.ledger._run_tables = tables  # noqa: SLF001
     governor._opened_tables = None  # noqa: SLF001
     governor._tables()  # noqa: SLF001

@@ -9,10 +9,10 @@ from pathlib import Path
 from openprogram.interfaces.server.transcript import schema
 from scripts.generators.wire_types import render_typescript
 
-TARGET = Path(__file__).resolve().parents[2] / "apps/web/lib/chat/transcript/wire-types.generated.ts"
+TARGET = Path(__file__).resolve().parents[2] / "apps/web/lib/chat/transcript/model/wire-types.generated.ts"
 _ALIASES = {"RowKind": schema.RowKind, "RowStatus": schema.RowStatus, "RowOrigin": schema.RowOrigin}
 _RECORDS = (
-    schema.Block, schema.Row, schema.Turn, schema.Window, schema.TurnUpsert, schema.RowUpsert, schema.ItemUpsert,
+    schema.Block, schema.Row, schema.ChangedCall, schema.Kept, schema.HeldReply, schema.Since, schema.Turn, schema.Window, schema.TurnUpsert, schema.RowUpsert, schema.ItemUpsert,
     schema.RowPatch, schema.WindowStale, schema.TranscriptUpdate,
 )
 

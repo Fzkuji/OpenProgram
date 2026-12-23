@@ -79,7 +79,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">Store</th><td>One <code translate="no">jobs.json</code> document per session, <code translate="no">{"jobs": {id: Job}, "version": 1}</code>; each write is one line of the session log</td></tr>
+<tr><th scope="row">Store</th><td>One <code translate="no">jobs.json</code> document per session, <code translate="no">{"jobs": {id: Job}, "version": 1}</code>; each write is one transaction of the conversation's record</td></tr>
 <tr><th scope="row">Locking</th><td>One lock per session: read, mutate, write</td></tr>
 <tr><th scope="row">Worker lost</th><td>A non-terminal Job with no current attempt or accepted command becomes <code translate="no">errored</code>, <code translate="no">worker died before completion</code>. One with a canonical attempt follows <a href="control.html#restart-window">restart recovery</a>.</td></tr>
 <tr><th scope="row">Notices</th><td>Pending in <code translate="no">&lt;caller-session-dir&gt;/notices.json</code>, so a restart keeps them. Those a notice turn carries count as told once that turn is admitted; otherwise they are tried again, with a wait that doubles up to 60 s, and after eight tries the conversation gets an error row naming them. A crash before queuing one is covered in <a href="#handoffs">Hand-offs across a crash</a></td></tr>

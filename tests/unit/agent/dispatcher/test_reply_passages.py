@@ -247,7 +247,7 @@ def test_text_then_a_tool_then_text_reads_as_two_paragraphs_everywhere(db, probe
                     [("TextContent", "Created and attached.")]]
 
 
-def test_the_stream_log_only_ever_adds_to_the_reply_and_a_cold_read_matches(db, probe) -> None:
+def test_a_running_reply_is_only_added_to_and_a_cold_read_matches(db, probe) -> None:
     from openprogram.runtime.conversation.turn_runtime.stream_tap import make_stream_tap
     from openprogram.state.store import SessionNodeWriter
     from openprogram.state.store.session.nodes import Call
@@ -273,18 +273,16 @@ def test_the_stream_log_only_ever_adds_to_the_reply_and_a_cold_read_matches(db, 
     assert final == whole == reply_text(ordered) == reply_text(tap.blocks) == _streamed(events)
     live = next(n for n in db.get_nodes("c1") if n.id == "u_reply")
     assert live.output == whole
-    # The reply was never closed by a whole write: a process reading the log
-    # cold folds the stream lines to the same text.
+    # The reply was never closed by a whole write: a process that reads the
+    # record puts the pieces together to the same text.
     cold = next(n for n in _reloaded(db).get_nodes("c1") if n.id == "u_reply")
     assert cold.output == whole
     assert [b.get("text") for b in json.loads(cold.metadata["extra"])["blocks"] if b["type"] == "text"] == [
         "Looking.", "Found it."]
-    lines = [json.loads(line.rsplit("\t", 1)[0]) if "\t" in line else json.loads(line)
-             for path in db.test_root.rglob("*.jsonl") for line in path.read_text().splitlines()
-             if '"node.stream"' in line]
-    stream_lines = [line["data"] for line in lines if line.get("type") == "node.stream"]
-    assert stream_lines and not any("output" in data for data in stream_lines)
-    assert "".join(data.get("output_tail", "") for data in stream_lines).endswith("\n\nFound it.")
+    pieces, bodies = db._open("c1")[0].ask(lambda log: (
+        [text for text, in log.execute("SELECT text FROM stream ORDER BY idx, frame")],
+        log.execute("SELECT count(*) FROM body WHERE id/16=(SELECT n FROM node WHERE id='u_reply')").fetchone()[0]))
+    assert bodies == 0 and "".join(pieces).endswith("Found it.") and "Looking." not in pieces[-1]
 
 
 def test_text_then_reasoning_then_text_in_one_response(db, probe) -> None:

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import threading
-import time
 
 import pytest
 
@@ -18,12 +17,14 @@ from openprogram.runtime.execution.run_control import wakeups
 from openprogram.runtime.execution.run_control.tokens import CancellationToken
 
 
-def test_a_token_stop_cuts_a_pending_read_within_milliseconds() -> None:
+def test_a_token_stop_cuts_a_pending_read_without_the_poll(monkeypatch) -> None:
     from openprogram.runtime.agent.loop.lifecycle import _attach_cancellable_producer
-    from openprogram.runtime.conversation.turn_runtime.loop_runner import _wake_on_stop
+    from openprogram.runtime.conversation.turn_runtime import loop_runner
 
+    # The turn also looks from time to time. Without that, only the callback can end the read.
+    monkeypatch.setattr(loop_runner, "_STOP_BACKSTOP_S", 3600.0)
     token = CancellationToken("s1", "e1")
-    took: list[float] = []
+    cut: list[bool] = []
 
     class _Stream:
         def attach_producer(self, producer) -> None:
@@ -31,28 +32,20 @@ def test_a_token_stop_cuts_a_pending_read_within_milliseconds() -> None:
 
     async def turn() -> None:
         loop_cancel = asyncio.Event()
-        done = _wake_on_stop(token.event, loop_cancel)
+        done = loop_runner._wake_on_stop(token.event, loop_cancel)
         stream = _Stream()
         _attach_cancellable_producer(stream, asyncio.Event().wait(), loop_cancel)
         await asyncio.sleep(0)
-        stopped_at: list[float] = []
-
-        def stop() -> None:
-            # A stop from another thread, as the server's command handler.
-            stopped_at.append(time.perf_counter())
-            token.cancel()
-
-        stopper = asyncio.get_running_loop().run_in_executor(None, stop)
-        try:
-            await stream.producer
-        except asyncio.CancelledError:
-            took.append(time.perf_counter() - stopped_at[0])
+        # A stop from another thread, as the server's command handler.
+        stopper = asyncio.get_running_loop().run_in_executor(None, token.cancel)
+        ended, _reading = await asyncio.wait({stream.producer}, timeout=10)
+        cut.append(bool(ended) and stream.producer.cancelled())
         await stopper
         done()
 
     asyncio.run(turn())
 
-    assert took and took[0] < 0.005, took
+    assert cut == [True]
 
 
 def test_a_turn_starts_no_thread_for_its_stop() -> None:

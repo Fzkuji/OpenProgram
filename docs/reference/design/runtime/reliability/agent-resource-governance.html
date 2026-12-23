@@ -213,12 +213,12 @@
 </tbody>
 </table>
 <ul>
-<li>A claim needs <code translate="no">owner_instance_id</code> and the worker lock, checked by probing the real advisory lock. Writes are fenced by <code translate="no">lease_generation</code>. The reconcile loop runs after another thread commits to the run tables and at durable-wait deadlines, passes at least 5 seconds apart, with a 60-second resync.</li>
+<li>A claim needs <code translate="no">owner_instance_id</code> and the worker lock, checked by probing the real advisory lock. Writes are fenced by <code translate="no">lease_generation</code>. The reconcile loop runs after another thread commits to the run tables and at durable-wait deadlines, passes at least 5 seconds apart, with a 60-second resync. A pass reads conversations with an open Job, and ended Jobs every five minutes.</li>
 <li>A lease proves worker ownership, not rollback of external side effects.</li>
 <li>One resource-intent pass runs at a time in a Worker. A caller that writes an intent and reconciles (a release at a pause or a terminal, a step's claim) sees it consumed on return, even when the dispatcher's or reconciler's pass held it.</li>
 <li>A manual first step and a scheduled Job use the same executor slot, maintenance gate, budget check and release path. A step with no capacity stays queued. A step with capacity can return its paused result to the caller.</li>
-<li>Run tables are in-memory tables in the process that owns the profile. Each transaction appends one line to the session's log, and tables are rebuilt from it. <code translate="no">budget_scopes</code> use one global log. Unique keys make admission and reservation idempotent.</li>
-<li><code translate="no">jobs.json</code> is one document per session, in its log, written under a per-session lock and <code translate="no">flock</code>.</li>
+<li>The rows of the run tables are <a href="../session/storage.html#run-state">values of their conversation</a>. <code translate="no">budget_scopes</code> are lines of <code translate="no">revisions.jsonl</code>. Unique keys make admission and reservation idempotent.</li>
+<li><code translate="no">jobs.json</code> is one document per session, in its record, written under a per-session lock and <code translate="no">flock</code>.</li>
 <li>No cluster consensus or remote scheduler. Multiple workers would need leader election, clock assumptions and external-runtime fencing.</li>
 </ul>
 

@@ -8,6 +8,7 @@
 - **`capability_proxy.py`** — Zero-Secret P2P Capability Credential Proxy & Ephemeral Loopback Egress Broker
 - **`continuity.py`** — Live Multi-Device Session Presence, Turn-Steering Lease & DLP-Scrubbed Universal Clipboard
 - **`coordinator.py`** — Symmetric N-computer mesh coordinator: mutual pairing, transitive auto-mesh, any-node routing & CRDT sync
+- **`ending.py`** — Ending the tasks a mesh connection started
 - **`lan_discovery.py`** — Zero-config local-network (mDNS/UDP) peer auto-discovery and automatic DHCP route healing
 - **`llm_mesh_bridge.py`** — Zero-cost peer GPU local-LLM inference pool discovery & TenantProviderPoolStore bridge
 - **`p2p_nat.py`** — Serverless P2P NAT traversal helpers: Global IPv6 discovery, dual CN/Global RFC 5389 STUN & NAT-PMP/UPnP

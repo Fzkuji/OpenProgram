@@ -1,7 +1,7 @@
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 
 interface DeleteWait {
   owner: WebSocket;

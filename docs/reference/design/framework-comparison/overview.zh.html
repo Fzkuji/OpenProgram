@@ -19,7 +19,7 @@
 <tr><th scope="row">工具输出截断</th><td>每个结果约 4 万字符，bash 约 3 万；保留 60% 开头、40% 结尾，全文落到文件；请求放得下时不修剪</td><td>紧：Alma bash 3.8k、Maka 7.5 KB、Cline CLI 请求中 8k 字符、Codex CLI 10k token。宽：Hermes Agent 和 KimiCode 5 万字符、DeepSeek Harness 12.5k token</td><td>宽松</td></tr>
 <tr><th scope="row">子智能体</th><td><code translate="no">agent</code> 工具，深度 1，每个对话同时运行 6 个；基础提示说没被要求就不委派</td><td>大多有。没有：Pi、mini-SWE-agent、Exo、评测预设下的 Cline CLI。群体：KimiCode 128、Oh My Pi 32</td><td>相当</td></tr>
 <tr><th scope="row">权限</th><td>五种模式，默认 <code translate="no">auto</code>（可配 <code translate="no">bypass</code>）；规则；<code translate="no">tool.before</code> 关卡；auto 模式用 LLM 分类器；Seatbelt 和 bubblewrap 默认关；Docker、SSH 后端</td><td>Codex CLI、Grok Build、GitHub Copilot CLI、MiniMax Code 的系统沙箱默认关。LLM 审批：Codex CLI、GitHub Copilot CLI、Antigravity CLI、Hermes Agent、Alma</td><td>相当</td></tr>
-<tr><th scope="row">会话</th><td>每个会话一份追加日志：user、llm、code 节点组成的 DAG，带分支 head；可导入 Claude Code 和 Codex</td><td>树：Pi、Oh My Pi。事件日志：Maka、DeepSeek Harness、Exo。导入：Maka 四个来源、Cline CLI 三个、Hermes Agent 和 Oh My Pi 两个</td><td>code 节点领先</td></tr>
+<tr><th scope="row">会话</th><td>每个会话一个 SQLite 记录：user、llm、code 节点组成的 DAG，带分支 head；可导入 Claude Code 和 Codex</td><td>树：Pi、Oh My Pi。事件日志：Maka、DeepSeek Harness、Exo。导入：Maka 四个来源、Cline CLI 三个、Hermes Agent 和 Oh My Pi 两个</td><td>code 节点领先</td></tr>
 <tr><th scope="row">扩展</th><td>MCP client 和 server、ACP、skills、插件、51 个事件、<code translate="no">/v1/chat/completions</code></td><td>MCP、skills、插件、钩子已是标配；DeepSeek Harness 一切由插件组成</td><td>相当</td></tr>
 <tr><th scope="row">界面</th><td>TUI、Web、Electron 桌面版、iPhone App、Discord、Slack、Telegram、WeChat；<code translate="no">-p</code> 输出 text、json、stream-json；Python SDK</td><td>渠道：Hermes Agent 约 25、Maka 8、Cline CLI 6、Alma 4。IDE 扩展：Claude Code、KimiCode、Cline CLI、OpenCode</td><td>渠道和 IDE 落后</td></tr>
 <tr><th scope="row">服务商</th><td>约 28 个适配器、六种线协议、跨服务商历史归一化。Chat Completions 把过往推理放回它来时的字段发回</td><td>Pi、KimiCode、Maka 在 Chat Completions 上把推理发回；Exo 丢掉</td><td>一致</td></tr>
@@ -59,7 +59,7 @@
 <tr><th scope="row">输出上限</th><td>10k token，保留头尾</td><td>30 KB，之后落文件</td><td>5 万字符，之后落文件</td><td>12.5k token，之后落文件</td></tr>
 <tr><th scope="row">压缩</th><td>245K，本地摘要</td><td>约 166K；90% 时先清旧结果</td><td>约 212K，交接摘要</td><td>约 839K：从不触发</td></tr>
 <tr><th scope="row">通过率手段</th><td>“持续到解决为止”，验证一节</td><td>最后一段规则；长度截断后续写</td><td>“交付工作”验证；重复熔断</td><td>重复提醒；缓存稳定的工具目录</td></tr>
-<tr><th scope="row">会话</th><td>JSONL rollout、fork、SQLite 状态</td><td>SQLite、fork、连文件一起回退</td><td>事件日志、fork、搜索</td><td>追加日志、fork</td></tr>
+<tr><th scope="row">会话</th><td>JSONL rollout、fork、SQLite 状态</td><td>SQLite、fork、连文件一起回退</td><td>事件日志、fork、搜索</td><td>SQLite 记录、fork</td></tr>
 </tbody>
 </table>
 </details>

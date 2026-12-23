@@ -7,6 +7,7 @@ const read = (path) => readFileSync(new URL(path, root), "utf8");
 
 const runtimeFiles = [
   "components/app-shell.tsx",
+  "components/app-core.tsx",
   "components/chat/messages/bubbles/markdown.ts",
   "components/settings/providers/icons/provider-icon.tsx",
   "lib/format-utils/markdown.tsx",

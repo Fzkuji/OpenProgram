@@ -33,12 +33,13 @@ import os
 import re
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from . import _fast_json
 
-from .model import CLAUDE_CODE, Candidate, ExternalSession, ToolBlock, Turn, text_fingerprint
+from .model import CLAUDE_CODE, Candidate, ExternalSession, ToolBlock, Turn, changed, is_control, text_fingerprint
 from .sanitize import clean_user_text, identity_text, is_command, shown_user_text
 from .timeparse import fallback_title, last_message_time, parse_timestamp
 
@@ -447,7 +448,10 @@ class _Fold:
     def __init__(self, path: Path) -> None:
         self.session = ExternalSession(agent=CLAUDE_CODE, source_id=path.stem, path=path)
         self.turn: Optional[Turn] = None
-        self.pending: dict[str, ToolBlock] = {}
+        #: The calls whose result has not come, each with its turn.
+        self.pending: dict[str, tuple[Turn, ToolBlock]] = {}
+        #: The text of the first message, which names a conversation that has no other title.
+        self.opening = ""
 
     def feed(self, record: dict[str, Any]) -> None:
         session, turn = self.session, self.turn
@@ -460,10 +464,13 @@ class _Fold:
             if isinstance(content, list):
                 for block in content:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
-                        tool = self.pending.pop(str(block.get("tool_use_id") or ""), None)
-                        if tool is not None:
+                        found = self.pending.pop(str(block.get("tool_use_id") or ""), None)
+                        if found is not None:
+                            answered, tool = found
                             tool.result = _result_text(block.get("content"))
                             tool.is_error = bool(block.get("is_error"))
+                            if answered is not turn:
+                                changed(session, answered)
             # Whether the record is a turn, and which, goes by the text the first cleaner
             # left (``identity_text``): a turn synced before is found again by it, however
             # much more of the host's additions is taken out of what the message shows.
@@ -482,8 +489,9 @@ class _Fold:
                             command=is_command(raw), images=images,
                             source_fingerprint=None if text == known else text_fingerprint(ts, known))
                 # Known by its message until an answer comes (an engine sends that uuid itself).
-                turn.turn_id = str(record.get("uuid") or "") or None
-                self.pending.clear()
+                turn.message_id = turn.turn_id = str(record.get("uuid") or "") or None
+                if session.turns and is_control(session.turns[-1]):
+                    session.turns.pop()
                 session.turns.append(turn)
                 self.turn = turn
             elif turn is not None and ts:
@@ -512,21 +520,21 @@ class _Fold:
                     arguments=block.get("input") if block.get("input") is not None else {},
                     timestamp=ts,
                 )
-                self.pending[tool.call_id] = tool
+                self.pending[tool.call_id] = turn, tool
                 turn.blocks.append(tool)
         if ts:
             turn.ended_at = ts
 
-    def view(self, titles: dict[str, str], cwd: Optional[str], complete: Optional[int] = None) -> ExternalSession:
-        """The session as read so far, its turns (the first ``complete``) in a list of their own."""
-        folded = self.session
-        session = ExternalSession(agent=folded.agent, source_id=folded.source_id, path=folded.path,
-                                  cwd=cwd, model=folded.model)
-        # A built-in command (/clear, /model …) with nothing after it is a
-        # control action, not a conversation turn.
-        session.turns = [t for t in folded.turns[:complete] if t.blocks or not t.command]
-        first_user = session.turns[0].user_text if session.turns else ""
-        session.title = _pick_title(titles, first_user)
+    def view(self, titles: dict[str, str], cwd: Optional[str]) -> ExternalSession:
+        """The session as read so far."""
+        session = self.session
+        session.cwd = cwd
+        if not session.first:
+            first = next((turn for turn in session.turns if not is_control(turn)), None)
+            self.opening = first.user_text if first is not None else ""
+        session.title = _pick_title(titles, self.opening)
+        if session.turns and is_control(session.turns[-1]):
+            return replace(session, turns=session.turns[:-1])
         return session
 
 
@@ -540,8 +548,8 @@ def parse_parts(path: Path, characters: Optional[int]) -> Iterator[ExternalSessi
     """The transcript as :func:`parse` reads it, after each ``characters`` or so of it: the
     session with the turns that are complete by then (``more``), at last with all of them.
 
-    The turns are the same objects each time. The caller lets go of what it no longer needs
-    (``Turn.let_go``), so a long transcript is never held whole."""
+    It is the same session each time. The caller lets go of the turns it no longer needs
+    (``shown.let_go``), so a long transcript is never held whole."""
     transcript = Transcript()
     with open(path, "rb") as fh:
         for count, line in enumerate(fh, 1):
@@ -551,12 +559,16 @@ def parse_parts(path: Path, characters: Optional[int]) -> Iterator[ExternalSessi
     fold = _Fold(path)
     chain = transcript.chain()
     model, read = transcript.model(chain), 0
+    session = fold.session
     for record, length in transcript.records(path, chain):
-        turns = len(fold.session.turns)
+        last = fold.turn
         fold.feed(record)
-        if characters is not None and read >= characters and turns and len(fold.session.turns) > turns:
-            session = fold.view(transcript.titles, transcript.cwd, complete=turns)
-            session.model, session.more, read = model, True, 0
+        if characters is not None and read >= characters and fold.turn is not last and len(session.turns) > 1:
+            begun, read = session.turns.pop(), 0
+            fold.view(transcript.titles, transcript.cwd)
+            session.model, session.more = model, True
             yield session
+            session.turns.append(begun)
         read += length
+    session.more = False
     yield fold.view(transcript.titles, transcript.cwd)

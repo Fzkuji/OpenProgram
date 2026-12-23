@@ -9,7 +9,6 @@ and writes an invocation trace line to
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,8 @@ from typing import Iterable
 
 from openprogram.host._platform.filesystem import filesystem_path, written_file_uri_path
 
-from .loader import get_skill, resolve, skill_text
+from .loader import Skill, resolve, skill_text, text_sha256
+from .trust import refusal
 
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
@@ -49,37 +49,37 @@ def _append_log(entry: dict) -> None:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def invoke(name: str, cwd: str | None = None) -> str:
+def invoke(name: str, project: str | os.PathLike | None = None) -> str:
     """Return the full SKILL.md text for ``name`` and record the call.
 
     ``name`` may be a full hierarchical path (``research/literature/survey``)
     or any short form the resolver accepts (alias / leaf / suffix /
     unambiguous substring). Ambiguous matches raise
-    :class:`AmbiguousSkillError` with the candidate list.
+    :class:`AmbiguousSkillError` with the candidate list. ``project`` is the
+    folder of the conversation's project, whose skills are looked up too.
     """
-    skill = get_skill(name, cwd=cwd) or resolve(name, cwd=cwd)
+    skill = resolve(name, project)
     if skill is None:
         raise KeyError(f"skill not found: {name}")
-    text = _read_skill_text(skill)
-    full_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    if skill.source in {"remote-cache", "project"} or skill.source.startswith("openprogram:"):
-        from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
+    return open_skill(skill, query=name)
 
-        pin_mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "strict").strip().lower() or "strict"
-        pin_ok, pin_reason = get_extension_supply_chain_store().verify_pin(
-            "skill",
-            f"{skill.source}:{skill.name}",
-            full_sha,
-            auto_pin_missing=(skill.source == "remote-cache"),
-            source=skill.source,
-        )
-        if not pin_ok and pin_mode != "warn":
-            raise PermissionError(pin_reason)
+
+def open_skill(skill: Skill, *, query: str = "") -> str:
+    """The SKILL.md text of ``skill`` as it is now, with the call recorded.
+
+    The text read here is checked against its pin (``trust.py``) even though
+    a lookup already leaves out what may not be opened: the file can change
+    between the two.
+    """
+    text = _read_skill_text(skill)
+    full_sha = text_sha256(text)
+    if why := refusal(skill, full_sha, first_opening=True):
+        raise PermissionError(why)
     md_hash = full_sha[:16]
     _append_log({
         "ts": time.time(),
         "skill": skill.name,
-        "query": name,
+        "query": query or skill.name,
         "source": skill.source,
         "md_hash": md_hash,
         "sha256": full_sha,
@@ -117,10 +117,10 @@ class SkillTool:
     description = "Load a skill's SKILL.md into context"
 
     @staticmethod
-    def invoke(name: str, cwd: str | None = None) -> str:
-        return invoke(name, cwd=cwd)
+    def invoke(name: str, project: str | None = None) -> str:
+        return invoke(name, project)
 
     @staticmethod
-    def names(cwd: str | None = None) -> Iterable[str]:
-        from .loader import list_skills
-        return [s.name for s in list_skills(cwd=cwd)]
+    def names(project: str | None = None) -> Iterable[str]:
+        from .loader import offered_skills
+        return [s.name for s in offered_skills(project)]

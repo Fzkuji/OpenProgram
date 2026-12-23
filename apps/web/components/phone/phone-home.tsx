@@ -64,7 +64,7 @@ import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
 import { cachedProjects, cacheProjects } from "@/lib/mobile/session-list-cache";
 import { chatTime } from "@/lib/mobile/chat-time";
 import { preloadSession, sessionHeld } from "@/lib/tabs/navigation/preload-session";
-import { requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
+import { requestMoreSessions } from "@/lib/net/ws/session-list-requests";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 

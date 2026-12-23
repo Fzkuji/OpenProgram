@@ -42,7 +42,7 @@ const PhoneComposerBar = dynamic(
 );
 import { useAwaitingAnswer } from "@/lib/chat/decisions/answer-wait";
 import { useSessionScope } from "@/lib/session-store/session-scope";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { useTranslation } from "@/lib/i18n";
 
@@ -112,7 +112,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /* Single shared WebSocket, owned by `lib/net/ws/use-ws.ts` and reached
-   through `runtime-bridge/state`'s `getSocket()`. When the WS layer is
+   through `lib/net/ws/socket`'s `getSocket()`. When the WS layer is
    migrated (next slice), this helper is replaced by ``useWS().send``
    and the call sites stay identical. */
 export function wsSend(payload: unknown): boolean {
@@ -483,6 +483,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     textareaRef,
     send,
     openContextPanel: () => setContextPanelOpen(true),
+    chat: mentionScope,
     outsideHarness,
   });
 

@@ -26,7 +26,7 @@ import {
 } from "@/lib/browser/control/browser-control";
 import { hasNavigate, navigate } from "@/lib/nav/navigate";
 import type { DesktopWebTabApi } from "@/lib/desktop/desktop-bridge-types";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { type DesktopBridge } from "./bridge-api";
 import { ensureWebView, nativeCueOperations, webTabGeometryRevisions } from "./bridge-state";
 

@@ -117,10 +117,8 @@ async def run(mode, folder, policy, store, control):
             if time.monotonic() > deadline:
                 raise TimeoutError(str(execution.to_dict()))
             await asyncio.sleep(0.01)
-    log = store.function_log(execution.execution_id)
-    log.nodes("")  # read what the subprocess appended
-    incompatible = [value.get("reason", "") for (kind, _key), value in log._saved.items()
-                    if kind == "function.incompatible"]
+    steps = store.function_steps(execution.execution_id)
+    incompatible = [row["value"].get("reason", "") for row in steps._items("saved/function.incompatible/").values()]
     print(json.dumps({"status": execution.status.value, "incompatible": incompatible}))
 
 

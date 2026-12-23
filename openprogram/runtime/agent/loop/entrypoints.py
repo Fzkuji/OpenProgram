@@ -211,6 +211,7 @@ def agent_loop_resume(
                     round_id=round_id,
                     context_window=getattr(config.model, "context_window", None),
                     tool_output_weight=getattr(config.model, "tool_output_weight", None),
+                    model_id=getattr(config.model, "id", None),
                     history=current_context.messages,
                     failure_results=getattr(continuation, "failure_results", None),
                 )

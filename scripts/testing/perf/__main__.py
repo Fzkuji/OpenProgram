@@ -7,8 +7,9 @@
     python -m scripts.testing.perf coverage        only: every shell route has a scenario
     python -m scripts.testing.perf worker          only: the counted work of the Worker's paths (work_check.py)
     python -m scripts.testing.perf page            only: the counted work of the page's paths, no build needed
+    python -m scripts.testing.perf first-screen    only: what each page loads up to its first screen (first_screen.py)
 
-The bundle budget checks the production export in apps/web/out (it must be
+The bundle and first-screen budgets check the production export in apps/web/out (it must be
 built first, as the development deploy does). Design and budgets:
 docs/reference/design/ui/performance-architecture.html.
 """
@@ -25,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import budgets as budget_file
-from . import coverage
+from . import coverage, first_screen
 from .scenarios import FLOWS, declared
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -144,6 +145,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import page_work, work_check, work_paths
         paths = work_paths if argv[0] == "worker" else page_work
         return work_check.main(argv[0], paths.PATHS, paths.measure, argv[1:])
+    if argv[:1] == ["first-screen"]:
+        ok, message = first_screen.check(WEB / "out")
+        print(("first screen: " if ok else "first screen FAILED: ") + message)
+        return 0 if ok else 1
     if argv[:1] == ["_flow"]:
         from .scenarios import run_flow
         flow, scale, out = argv[1], argv[2], Path(argv[3])
@@ -174,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_bundle:
         ok, message = bundle_budget(WEB)
         print(("bundle budget: " if ok else "bundle budget FAILED: ") + message)
+        failed |= not ok
+        ok, message = first_screen.check(WEB / "out")
+        print(("first screen: " if ok else "first screen FAILED: ") + message)
         failed |= not ok
     if not args.no_build:
         build_profiling(WEB)

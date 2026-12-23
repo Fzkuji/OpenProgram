@@ -145,7 +145,7 @@ def resolve_foreground_execution(session_id: str) -> str | None:
 
     store = default_db()
     try:
-        nodes = store.get_nodes(session_id)
+        nodes = store.graph(session_id).running()
     except Exception:
         return None
     active = [
@@ -183,7 +183,8 @@ def cancel_session_executions(session_id: str) -> list[dict[str, Any]]:
 
     store = default_db()
     try:
-        nodes = store.get_nodes(session_id)
+        graph = store.graph(session_id)
+        nodes = graph.running()
     except Exception:
         return results
     roots = [
@@ -194,9 +195,7 @@ def cancel_session_executions(session_id: str) -> list[dict[str, Any]]:
     if not roots and not results:
         foreground = resolve_foreground_execution(session_id)
         if foreground:
-            roots = [
-                node for node in nodes if node.id == foreground
-            ]
+            roots = [graph.nodes[foreground]] if foreground in graph.nodes else []
     token = _cancel_reason.set("cancel.session")
     try:
         for node in roots:

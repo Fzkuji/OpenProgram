@@ -9,7 +9,15 @@ precedence:
        provider — ``~/.openprogram/cache/openprogram-remotes/<id>/``
        (``remote_library.py``)
     4. User        — ``~/.openprogram/skills/<name>/``
-    5. Project     — ``<cwd>/skills/<name>/``
+    5. Project     — ``<project>/skills/<name>/``, for a conversation of
+    that project only (``state.store.project.current``). The process's own
+    working directory is never a source: one Worker serves conversations of
+    many projects.
+
+A skill is offered only when its text may be opened: a project's skill has
+to be trusted first, and a skill of a pinned source has to be the text that
+was pinned (``trust.py``). :func:`all_skills` gives the others too, for the
+interface that shows them to the person.
 
 Conflict policy: on a name collision the later source wins, so what the
 user wrote beats what a plugin or a registry pull installed, and both
@@ -28,16 +36,21 @@ the listing is for discovery, the ``skill`` tool loads the full body.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import os
 import time
 from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 from typing import Iterable
 
-from openprogram.host._platform.filesystem import deep_directory, filesystem_path
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path, remove_file, remove_tree, write_json_atomic
+from openprogram.host._platform.locking import advisory_lock
 from openprogram.state.files import frontmatter as _h
-from openprogram.state.files.text_encoding import read_text, text_or_none
+from openprogram.state.files.text_encoding import read_text
 
+_log = logging.getLogger(__name__)
 
 SOURCES = ("playbook", "remote-cache", "plugin", "user", "project")
 
@@ -69,6 +82,8 @@ class Skill:
     path: str  # absolute path to SKILL.md
     body: str = ""
     aliases: list[str] = field(default_factory=list)
+    sha256: str = ""  # of the SKILL.md text; what a pin names
+    trusted: bool = True  # whether the text may be opened (``trust.py``)
 
     @property
     def path_segments(self) -> list[str]:
@@ -115,8 +130,8 @@ def user_dir() -> Path:
     return get_state_dir() / "skills"
 
 
-def project_dir(cwd: str | os.PathLike | None = None) -> Path:
-    return Path(cwd or os.getcwd()) / "skills"
+def project_dir(project: str | os.PathLike) -> Path:
+    return Path(project).expanduser().resolve() / "skills"
 
 
 def remote_cache_dir() -> Path:
@@ -124,8 +139,9 @@ def remote_cache_dir() -> Path:
     return get_state_dir() / "cache" / "skills"
 
 
-def _source_dirs(cwd: str | os.PathLike | None = None) -> list[tuple[str, Path]]:
-    """Source roots in precedence order, lowest first. See module docstring."""
+def _source_dirs(project: str | os.PathLike | None = None) -> list[tuple[str, Path]]:
+    """Source roots in precedence order, lowest first; a project's only when
+    ``project`` names its folder. See module docstring."""
     out: list[tuple[str, Path]] = [("remote-cache", remote_cache_dir())]
     for plugin_name, d in _PLUGIN_SKILL_DIRS.items():
         out.append((f"plugin:{plugin_name}", d))
@@ -133,7 +149,8 @@ def _source_dirs(cwd: str | os.PathLike | None = None) -> list[tuple[str, Path]]
     for provider_id, d in taken_dirs():
         out.append((f"openprogram:{provider_id}", d))
     out.append(("user", user_dir()))
-    out.append(("project", project_dir(cwd)))
+    if project is not None:
+        out.append(("project", project_dir(project)))
     return out
 
 
@@ -159,10 +176,13 @@ def skill_text(path: str | os.PathLike) -> str:
 
 
 def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
-    text = text_or_none(path)
-    if text is None:
+    try:
+        text = skill_text(path)
+    except (OSError, UnicodeError):
+        # One file that is no text must not take the other skills away.
+        _log.warning("skill file cannot be read: %s", path, exc_info=True)
         return None
-    fm, body = _h.parse_frontmatter(text)
+    fm, body = _h.parse_frontmatter(text.removeprefix("\ufeff"))
     # Hierarchical name from directory layout relative to the source root.
     rel_dir = path.parent.relative_to(root)
     name = rel_dir.as_posix() if str(rel_dir) != "." else (fm.get("name") or path.parent.name)
@@ -202,7 +222,25 @@ def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
         path=str(path),
         body=body,
         aliases=aliases,
+        sha256=text_sha256(text),
     )
+
+
+def text_sha256(text: str) -> str:
+    """What a pin of a SKILL.md holds."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+#: Directories that hold no skill of their own: a project's ``skills`` folder
+#: can carry installed packages, and each directory costs a ``stat`` per listing.
+_SKIPPED_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv"})
+
+
+def walk_skill_files(root: str | os.PathLike) -> Iterable[tuple[str, bool]]:
+    """``(directory, whether it holds a SKILL.md)`` for ``root`` and below."""
+    for folder, names, files in os.walk(root):
+        names[:] = [name for name in names if name not in _SKIPPED_DIRS]
+        yield folder, "SKILL.md" in files
 
 
 #: What a walk of one source found, with what it saw: every directory's and
@@ -247,6 +285,16 @@ def _unchanged(directories: dict[str, int], files: dict[str, tuple[int, int]]) -
     return True
 
 
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether ``path`` is in ``folder`` once its links are followed."""
+    try:
+        # Both in the spelling of the walk, which on Windows has a prefix
+        # that ``resolve`` keeps.
+        return deep_directory(path).resolve().is_relative_to(deep_directory(folder).resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
 def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
     """Yield every ``SKILL.md`` found anywhere under ``root``.
 
@@ -262,22 +310,27 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
     top = deep_directory(root)
     if not top.is_dir():
         return
+    # A repository can hold links. One that leads out of the project would have
+    # a turn walk any folder of this computer, or show any file as a skill.
+    project = root.parent if source == "project" else None
+    if project is not None and not _inside(root, project):
+        return
     key = (source, str(root))
     known = _walked.get(key)
     if known is None or not _unchanged(known[0], known[1]):
         directories: dict[str, int] = {}
         files: dict[str, tuple[int, int]] = {}
         found: list[Path] = []
-        for folder, _names, names in os.walk(top):
+        for folder, holds_skill in walk_skill_files(top):
             try:
                 directories[folder] = change_time(os.stat(folder))
             except OSError:
                 continue
-            if "SKILL.md" in names:
+            if holds_skill:
                 found.append(Path(folder) / "SKILL.md")
         skills: list[Skill] = []
         for md in sorted(found):
-            if not md.is_file():
+            if not md.is_file() or (project is not None and not _inside(md, project)):
                 continue
             try:
                 seen = md.stat()
@@ -330,24 +383,97 @@ def _iter_distilled_playbook_skills(workspace_id: str = "default") -> Iterable[S
         )
 
 
-def list_skills(
-    cwd: str | os.PathLike | None = None,
+def all_skills(
+    project: str | os.PathLike | None = None,
     *,
     workspace_id: str | None = None,
 ) -> list[Skill]:
-    """Return merged list of skills from all sources.
+    """Every skill of every source, lowest precedence first, with
+    ``trusted`` telling which of them may be opened."""
+    from .trust import may_open
 
-    Later sources override earlier ones on name conflict.
-    """
-    by_name: dict[str, Skill] = {}
     eff_ws = str(workspace_id or "default").strip() or "default"
-    for skill in _iter_distilled_playbook_skills(workspace_id=eff_ws):
-        by_name[skill.name] = skill
-    for source, root in _source_dirs(cwd):
+    found = list(_iter_distilled_playbook_skills(workspace_id=eff_ws))
+    for source, root in _source_dirs(project):
         for skill in _iter_source_skills(source, root):
-            by_name[skill.name] = skill
+            skill.trusted = may_open(skill)
+            found.append(skill)
+    return found
+
+
+def merged(skills: Iterable[Skill]) -> list[Skill]:
+    """One skill per name, the last of each, in listing order."""
+    by_name = {skill.name: skill for skill in skills}
     # Stable order: category then name.
     return sorted(by_name.values(), key=lambda s: (s.category or "~", s.name))
+
+
+def list_skills(
+    project: str | os.PathLike | None = None,
+    *,
+    workspace_id: str | None = None,
+) -> list[Skill]:
+    """The skills that may be opened, merged from all sources; with
+    ``project`` (a folder) that project's too.
+
+    Later sources override earlier ones on name conflict. A skill that may
+    not be opened takes no part: it hides no other of its name.
+    """
+    return merged(s for s in all_skills(project, workspace_id=workspace_id) if s.trusted)
+
+
+def offered_skills(
+    project: str | os.PathLike | None = None,
+    *,
+    workspace_id: str | None = None,
+) -> list[Skill]:
+    """:func:`list_skills` without the ones switched off on the Skills page:
+    what a prompt, the ``skill`` tool and the slash commands offer."""
+    disabled = disabled_names()
+    return [s for s in list_skills(project, workspace_id=workspace_id) if s.name not in disabled]
+
+
+def _switches_path() -> Path:
+    from openprogram.state.paths import get_state_dir
+    return get_state_dir() / "skills.json"
+
+
+# ``skills.json`` as last read, with the file it was read from: every listing asks for it.
+_read_switches: tuple[tuple[str, int, int, int], frozenset[str]] | None = None
+
+
+def disabled_names() -> set[str]:
+    """The names switched off for every Agent (``skills.json``)."""
+    global _read_switches
+    path = _switches_path()
+    try:
+        found = path.stat()
+        seen = (str(path), found.st_ino, found.st_mtime_ns, found.st_size)
+        held = _read_switches
+        if held is not None and held[0] == seen:
+            return set(held[1])
+        data = json.loads(path.read_text(encoding="utf-8"))
+        names = frozenset(str(name) for name in data.get("disabled", []))
+        _read_switches = (seen, names)
+        return set(names)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
+
+
+def set_disabled_names(disabled: Iterable[str]) -> None:
+    write_json_atomic(_switches_path(), {"disabled": sorted(disabled)})
+
+
+def switch(name: str, enabled: bool | None = None) -> bool:
+    """Switch one skill on or off (without ``enabled``, the other way) and
+    return which. Read and write are one step: two switches at once, from
+    two requests or two processes, must both count."""
+    path = _switches_path()
+    with advisory_lock(path.with_name(f"{path.name}.lock")):
+        disabled = disabled_names()
+        want = name in disabled if enabled is None else enabled
+        set_disabled_names(disabled - {name} if want else disabled | {name})
+    return want
 
 
 def load_skills(dirs: Iterable[str | os.PathLike]) -> list[Skill]:
@@ -359,17 +485,12 @@ def load_skills(dirs: Iterable[str | os.PathLike]) -> list[Skill]:
     ``openprogram skills list --dir``. Missing directories are skipped so a
     caller can pass candidate locations without checking each one.
     """
-    by_name: dict[str, Skill] = {}
-    for d in dirs:
-        root = Path(d)
-        for skill in _iter_source_skills("explicit", root):
-            by_name[skill.name] = skill
-    return sorted(by_name.values(), key=lambda s: (s.category or "~", s.name))
+    return merged(skill for d in dirs for skill in _iter_source_skills("explicit", Path(d)))
 
 
-def get_skill(name: str, cwd: str | os.PathLike | None = None) -> Skill | None:
+def get_skill(name: str, project: str | os.PathLike | None = None) -> Skill | None:
     """Exact name lookup (full hierarchical path)."""
-    for skill in list_skills(cwd):
+    for skill in list_skills(project):
         if skill.name == name:
             return skill
     return None
@@ -388,7 +509,7 @@ class AmbiguousSkillError(LookupError):
 
 def resolve(
     query: str,
-    cwd: str | os.PathLike | None = None,
+    project: str | os.PathLike | None = None,
     skills: list[Skill] | None = None,
 ) -> Skill | None:
     """Resolve a short / fuzzy ``query`` to a single :class:`Skill`.
@@ -408,7 +529,7 @@ def resolve(
     q = (query or "").strip().strip("/")
     if not q:
         return None
-    pool = skills if skills is not None else list_skills(cwd)
+    pool = skills if skills is not None else list_skills(project)
 
     # 1. exact full path
     for s in pool:
@@ -442,6 +563,15 @@ def resolve(
     if len(sub_matches) > 1:
         raise AmbiguousSkillError(q, [s.name for s in sub_matches])
     return None
+
+
+def untrusted_match(query: str, project: str | os.PathLike | None = None) -> Skill | None:
+    """The skill ``query`` names among those that may not be opened, for a
+    reply that tells the person why."""
+    try:
+        return resolve(query, skills=[s for s in all_skills(project) if not s.trusted])
+    except AmbiguousSkillError:
+        return None
 
 
 def _escape_xml(s: str) -> str:
@@ -536,6 +666,18 @@ def format_skills_for_prompt(skills: list[Skill]) -> str:
     lines += _entries(skills)
     lines.append("</available_skills>")
     return "\n".join(lines)
+
+
+def delete_files(skill: Skill) -> None:
+    """Remove ``skill`` from disk: its folder, or only its SKILL.md when that
+    folder is a source's root or holds other skills, which stay."""
+    md = Path(skill.path)
+    folder = deep_directory(md.parent)
+    at_root = not md.parent.as_posix().endswith("/" + skill.name)
+    if at_root or any(holds and Path(path) != folder for path, holds in walk_skill_files(folder)):
+        remove_file(folder / md.name, read_only=True)
+    else:
+        remove_tree(folder, ignore_errors=True)
 
 
 def skill_resource_tree(skill: Skill) -> list[str]:

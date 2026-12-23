@@ -10,7 +10,7 @@
 
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { onChanged } from "@/lib/net/ws/changes";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 
 export type EmbedMode = "stream" | "native";

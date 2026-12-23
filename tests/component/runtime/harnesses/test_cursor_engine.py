@@ -234,10 +234,9 @@ def test_a_picture_is_not_passed_on_and_the_message_says_so(cursor_agent):
 
 def test_the_sync_writes_only_the_turns_made_in_the_terminal(cursor_agent, monkeypatch):
     """The engine's turn is not written twice; one typed in ``cursor-agent`` later follows it."""
-    from openprogram.state.store.session.external_import import app_sync
+    from openprogram.state.store.session.external_import import app_sync, bring
     from openprogram.state.store.session.external_import.model import CURSOR
-    monkeypatch.setitem(app_sync.ENGINES, CURSOR, ("cursor-harness", "cursor"))
-    monkeypatch.setattr(app_sync, "FOLLOWED", (*app_sync.FOLLOWED, CURSOR))
+    monkeypatch.setitem(bring.ENGINES, CURSOR, ("cursor-harness", "cursor"))
     store = cursor_agent.sessions
     cursor_agent.script([[_say("first")], [_say("second")]])
     _run(_request("one"))
@@ -253,7 +252,7 @@ def test_the_sync_writes_only_the_turns_made_in_the_terminal(cursor_agent, monke
     found = app_sync.items(claude_app=cursor_agent.tmp / "none", claude_homes=[cursor_agent.tmp / "none"],
                            dsh_home=cursor_agent.tmp / "none", antigravity_homes=[],
                            cursor_homes=[cursor_agent.home], hermes_homes=[])
-    [result] = app_sync.sync(store=store, ledger_root=cursor_agent.tmp / "ledger", agent_id="main", found=found)
+    [result] = app_sync.sync(store=store, agent_id="main", found=found)
     assert result["session_id"] == "s1" and result["turns_added"] == 1
     head = store.get_session("s1")["head_id"]
     texts = [m["content"] for m in store.get_branch("s1", head) if m["role"] in ("user", "assistant")]
@@ -262,15 +261,15 @@ def test_the_sync_writes_only_the_turns_made_in_the_terminal(cursor_agent, monke
 
 def test_only_cursor_agent_chats_go_on_in_the_engine(cursor_agent, monkeypatch):
     """The editor's chats cannot be resumed by ``cursor-agent``: they stay on OpenProgram's own engine."""
-    from openprogram.state.store.session.external_import import app_sync
+    from openprogram.state.store.session.external_import import app_sync, bring
     from openprogram.state.store.session.external_import.model import CURSOR
-    monkeypatch.setitem(app_sync.ENGINES, CURSOR, ("cursor-harness", "cursor"))
+    monkeypatch.setitem(bring.ENGINES, CURSOR, ("cursor-harness", "cursor"))
     cursor_agent.script([[_say("ok")]])
     _run(_request("one"))
     [item] = app_sync._cursor_items([cursor_agent.home])
-    assert item.engine and app_sync._provider(item) == "cursor-harness"
+    assert item.engine and item.provider == "cursor-harness"
     editor = app_sync.Item(CURSOR, "e1", "", None, 0.0, lambda: None, engine=False)
-    assert app_sync._provider(editor) is None
+    assert editor.provider is None
 
 
 #: What cmd.exe would cut at the line break, replace or run.

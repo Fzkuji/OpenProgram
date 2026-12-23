@@ -167,7 +167,13 @@ def test_sdk_cancel_targets_the_admitted_execution_and_next_send_completes(real_
                     await options.signal.wait()
                     if not late_first:
                         return
-                    await asyncio.to_thread(h.provider.release.wait)
+                    # A stopped reply gets a short grace and is then cut. How far the
+                    # second message is by then is the machine's matter; that this one
+                    # still speaks when it is cut is what is tested.
+                    try:
+                        await asyncio.to_thread(h.provider.release.wait)
+                    except asyncio.CancelledError:
+                        pass
                     late_output.set()
                 yield event
         finally:
@@ -204,10 +210,10 @@ def test_sdk_cancel_targets_the_admitted_execution_and_next_send_completes(real_
             assert second.text == "second reply" and second.status == "completed"
             assert "".join(deltas) == second.text
             await asyncio.to_thread(chat._wait, first_closed.is_set)
+            assert late_output.is_set() is late_first
             await asyncio.to_thread(
                 chat._wait, lambda: len(h.outcomes) == 2 and not h.server._is_run_active(h.session_id),
             )
-            assert late_output.is_set() is late_first
             assert calls == [first.execution_id, second.execution_id]
             commands = [frame["command"] for frame in peers[0].frames if frame["type"] == "execution.command.updated"]
             assert [(command["kind"], command["execution_id"]) for command in commands] == [

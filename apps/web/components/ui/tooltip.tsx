@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { Slot } from "@radix-ui/react-slot"
 import * as TooltipPrimitive from "@radix-ui/react-tooltip"
 
 import { cn } from "@/lib/utils"
@@ -11,12 +12,6 @@ import { cn } from "@/lib/utils"
 // ref (React 18), the app's type tier instead of text-xs, and
 // a z-index above the app's dialogs. HoverTip / TipBody below are the
 // app's wrapper around it.
-
-const TooltipProvider = TooltipPrimitive.Provider
-
-const Tooltip = TooltipPrimitive.Root
-
-const TooltipTrigger = TooltipPrimitive.Trigger
 
 const TooltipContent = React.forwardRef<
   React.ElementRef<typeof TooltipPrimitive.Content>,
@@ -41,9 +36,9 @@ const TooltipContent = React.forwardRef<
 ))
 TooltipContent.displayName = TooltipPrimitive.Content.displayName
 
-/** Convenience wrapper: <HoverTip label="..."> {children}. 包成 Provider/
- *  Root/Trigger/Content 链, 消费方只用关心 label 字符串。message-actions
- *  这种用 label 跟 children 一锅出的位置批量用. */
+/** <HoverTip label="..."> around a control names it while the pointer rests
+ *  on it. The control itself is all that is mounted: the tip's parts come
+ *  with the tip and go when it has closed, and a window shows one at a time. */
 interface HoverTipProps {
   label: React.ReactNode
   children: React.ReactElement
@@ -59,56 +54,152 @@ interface HoverTipProps {
  *  over the controls never flashes tips, short enough to still help. */
 const HOVER_TIP_DELAY_MS = 1500
 
+/** A tip that closed opens again without the dwell for this long; its parts
+ *  stay as long, which is longer than they take to fade out. */
+const REOPEN_MS = 300
+
+type TipState = "closed" | "delayed-open" | "instant-open"
+
+/** The tip that is open in this window: another one that opens closes it. */
+let shown: { close: () => void } | null = null
+
 function HoverTip({ label, children, side = "top", avoidCollisions, disabled = false }: HoverTipProps) {
-  const [open, setOpen] = React.useState(false)
-  const triggerRef = React.useRef<HTMLElement | null>(null)
-  // 指针是否真的悬在 trigger 上。radix 在 trigger 拿到焦点时也会请求
-  // 打开提示——弹层里选完选项后焦点回到 trigger，就是"选完反而冒
-  // 提示"的来源。纯 focus（指针不在）一律不冒。
-  const pointerInside = React.useRef(false)
+  const id = React.useId()
+  const [state, setState] = React.useState<TipState>("closed")
+  // The control, while the tip's parts are mounted.
+  const [trigger, setTrigger] = React.useState<HTMLElement | null>(null)
+  // What the pointer does. Nothing of it is drawn, so passing over a control
+  // renders nothing.
+  const pointer = React.useRef({
+    // 指针是否真的悬在 trigger 上。trigger 拿到焦点时也会请求打开提示——
+    // 弹层里选完选项后焦点回到 trigger，就是"选完反而冒提示"的来源。
+    // 纯 focus（指针不在）一律不冒。
+    inside: false,
+    moved: false,
+    pressed: false,
+    open: false,
+    recent: false,
+    disabled,
+    dwell: 0,
+    rest: 0,
+    close: () => {},
+  })
+
+  const close = () => {
+    const at = pointer.current
+    window.clearTimeout(at.dwell)
+    if (!at.open) return
+    at.open = false
+    if (shown === at) shown = null
+    setState("closed")
+    window.clearTimeout(at.rest)
+    at.rest = window.setTimeout(() => {
+      at.recent = false
+      setTrigger(null)
+    }, REOPEN_MS)
+  }
+  const open = (control: HTMLElement, as: TipState) => {
+    const at = pointer.current
+    window.clearTimeout(at.dwell)
+    if (at.open) return
+    window.clearTimeout(at.rest)
+    at.recent = true
+    // trigger 挂着已打开的弹层（PopoverTrigger/Menu 会标
+    // aria-expanded="true"）时不再冒提示——弹窗里自带解释，
+    // 提示只会和弹窗叠在一起。页面上任何菜单/弹层开着时也不
+    // 冒（轻量守卫，替代 modal 的全页交互屏蔽）。
+    if (
+      at.disabled ||
+      !at.inside ||
+      control.getAttribute("aria-expanded") === "true" ||
+      // A tip on a wrapper (a Select keeps its own trigger) stays
+      // away while the control inside has its popup open.
+      control.querySelector('[aria-expanded="true"]') != null ||
+      document.querySelector(
+        '[data-radix-popper-content-wrapper] :is([role="dialog"],[role="menu"])',
+      ) != null
+    ) {
+      return
+    }
+    shown?.close()
+    at.open = true
+    at.close = close
+    shown = at
+    setTrigger(control)
+    setState(as)
+  }
+  React.useEffect(() => { pointer.current.disabled = disabled }, [disabled])
+  React.useEffect(() => {
+    const at = pointer.current
+    return () => {
+      window.clearTimeout(at.dwell)
+      window.clearTimeout(at.rest)
+      at.open = false
+      if (shown === at) shown = null
+    }
+  }, [])
+
   return (
-    <TooltipProvider delayDuration={HOVER_TIP_DELAY_MS}>
-      <Tooltip
-        open={open}
-        onOpenChange={(next) => {
-          // trigger 挂着已打开的弹层（PopoverTrigger/Menu 会标
-          // aria-expanded="true"）时不再冒提示——弹窗里自带解释，
-          // 提示只会和弹窗叠在一起。页面上任何菜单/弹层开着时也不
-          // 冒（轻量守卫，替代 modal 的全页交互屏蔽）。
-          if (
-            next &&
-            (disabled ||
-              triggerRef.current?.getAttribute("aria-expanded") === "true" ||
-              // A tip on a wrapper (a Select keeps its own trigger) stays
-              // away while the control inside has its popup open.
-              triggerRef.current?.querySelector('[aria-expanded="true"]') != null ||
-              !pointerInside.current ||
-              document.querySelector(
-                '[data-radix-popper-content-wrapper] :is([role="dialog"],[role="menu"])',
-              ) != null)
-          ) {
-            return
-          }
-          setOpen(next)
+    <>
+      <Slot
+        data-state={state}
+        aria-describedby={state === "closed" ? undefined : id}
+        onPointerEnter={(event: React.PointerEvent) => {
+          // A finger has no hover: a tap never leaves a tip standing.
+          pointer.current.inside = event.pointerType !== "touch"
         }}
+        onPointerMove={(event: React.PointerEvent<HTMLElement>) => {
+          const at = pointer.current
+          if (event.defaultPrevented || event.pointerType === "touch" || at.moved) return
+          at.moved = true
+          const control = event.currentTarget
+          if (at.recent) open(control, "instant-open")
+          else {
+            window.clearTimeout(at.dwell)
+            at.dwell = window.setTimeout(() => open(control, "delayed-open"), HOVER_TIP_DELAY_MS)
+          }
+        }}
+        onPointerLeave={() => {
+          const at = pointer.current
+          at.inside = false
+          at.moved = false
+          // An open tip closes once the pointer is on neither (TooltipContent).
+          window.clearTimeout(at.dwell)
+        }}
+        onPointerDown={(event: React.PointerEvent) => {
+          if (event.defaultPrevented) return
+          const at = pointer.current
+          if (at.open) close()
+          at.pressed = true
+          document.addEventListener("pointerup", () => { at.pressed = false }, { once: true })
+        }}
+        onFocus={(event: React.FocusEvent<HTMLElement>) => {
+          if (!event.defaultPrevented && !pointer.current.pressed) open(event.currentTarget, "instant-open")
+        }}
+        onBlur={(event: React.FocusEvent) => { if (!event.defaultPrevented) close() }}
+        onClick={(event: React.MouseEvent) => { if (!event.defaultPrevented) close() }}
       >
-        <TooltipTrigger
-          asChild
-          ref={triggerRef as React.Ref<HTMLButtonElement>}
-          onPointerEnter={(event) => {
-            // A finger has no hover: a tap never leaves a tip standing.
-            pointerInside.current = event.pointerType !== "touch"
-          }}
-          onPointerLeave={() => {
-            pointerInside.current = false
-          }}
-        >
-          {children}
-        </TooltipTrigger>
-        {disabled ? null : <TooltipContent side={side} avoidCollisions={avoidCollisions}>{label}</TooltipContent>}
-      </Tooltip>
-    </TooltipProvider>
+        {children}
+      </Slot>
+      {trigger && !disabled ? (
+        <TooltipPrimitive.Provider>
+          <TooltipPrimitive.Root open={state !== "closed"} onOpenChange={(next) => { if (!next) close() }}>
+            <TooltipPrimitive.Trigger asChild>
+              <TriggerElement element={trigger} />
+            </TooltipPrimitive.Trigger>
+            <TooltipContent id={id} data-state={state} side={side} avoidCollisions={avoidCollisions}>{label}</TooltipContent>
+          </TooltipPrimitive.Root>
+        </TooltipPrimitive.Provider>
+      ) : null}
+    </>
   )
+}
+
+/** Stands for the control where the tip looks for its trigger: the control is
+ *  mounted already, outside the tip's own parts. */
+function TriggerElement({ element, ref }: { element: HTMLElement; ref?: React.Ref<HTMLElement> }) {
+  React.useImperativeHandle(ref, () => element, [element])
+  return null
 }
 
 /** The one hover-tip layout for controls: a bright first line saying what
@@ -123,4 +214,4 @@ function TipBody({ title, detail }: { title: React.ReactNode; detail?: React.Rea
   )
 }
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, HoverTip, TipBody, HOVER_TIP_DELAY_MS }
+export { HoverTip, TipBody, HOVER_TIP_DELAY_MS }

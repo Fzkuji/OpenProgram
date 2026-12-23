@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,7 +14,8 @@ from openprogram.interfaces.server.transcript import publisher, turn_index
 from openprogram.interfaces.server.websocket_actions import merge as merge_actions
 from openprogram.operations.self_update.delivery import owner_notice
 from openprogram.runtime.conversation.peer_agents.merge import MergeTurnResult
-from openprogram.state.store.session.files import session_log
+from openprogram.state.store.session import change_notices
+from tests.support.transcript.client import Client, read_now
 from tests.support.transcript.chat_scenarios import sync_sub_agent
 from tests.support.transcript.live_server import RecordingSocket, live_chat
 from tests.support.transcript.old_shapes import Rows
@@ -270,29 +272,27 @@ def test_the_observer_only_queues(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_a_forked_child_never_fires_the_observer(chat, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list = []
-    session_log.set_record_observer(lambda *args: seen.append(args))
-    monkeypatch.setattr(session_log.os, "getpid", lambda: -1)
+    change_notices.set_record_observer(lambda *args: seen.append(args))
+    monkeypatch.setattr(change_notices, "os", SimpleNamespace(getpid=lambda: -1))
     chat.sessions.append_message(chat.session_id, {"id": "x", "role": "user", "content": "x", "timestamp": time.time()})
     assert seen == []
 
 
-def test_a_server_without_the_worker_lock_still_publishes(chat, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``python -m openprogram.interfaces.server`` never takes the lock, and its reloads are dropped all the same."""
+def test_a_card_added_beside_the_chain_is_published(chat) -> None:
     rows = _opened(chat)
-    monkeypatch.setattr(session_log, "is_main_writer", lambda: False)
     rows.add("card", "assistant", "agent", chain=False, predecessor="a_reply", display="runtime", function="attach",
              attach={"session_id": chat.session_id, "status": "running"})
     chat.wait_published()
     assert [change["kind"] for change in _changes(chat)] == ["item_upsert"]
 
 
-def test_a_streaming_write_does_not_reach_the_observer(chat, tmp_path: Path) -> None:
+def test_a_streaming_write_does_not_reach_the_observer(chat) -> None:
     seen: list = []
-    log = session_log.SessionLog(tmp_path / "s")
-    session_log.set_record_observer(lambda *args: seen.append(args[1]))
-    log.write_history(0, "user", "n", {"id": "n", "role": "user"})
-    log.patch_node("n", {"content": "more"}, quiet=True)
-    assert seen == ["node.put"]
+    change_notices.set_record_observer(lambda *args: seen.append(args[1]))
+    chat.sessions.append_message(chat.session_id, {"id": "n", "role": "assistant", "content": ""}, advance_head=False)
+    told = list(seen)
+    chat.sessions.update_stream_progress(chat.session_id, "n", output="more", change={"output_tail": "more"})
+    assert told[0] == "node.put" and seen == told
 
 
 def test_a_card_written_once_and_read_again_has_the_same_position(chat) -> None:
@@ -379,9 +379,10 @@ def test_a_running_replys_call_goes_out_again_when_the_step_it_belongs_to_change
     assert (change["item"]["tool_call_id"], change["item"]["task"], change["item"]["step"]) == ("c4", "T3", "15")
 
 
-def test_open_imported_reply_publishes_row_upserts_while_running_and_settles(chat) -> None:
+def test_an_open_imported_reply_grows_by_its_new_text_and_settles_whole(chat) -> None:
     from openprogram.state.store.session.external_import.model import ExternalSession, Turn
-    from openprogram.state.store.session.external_import.writer import node_prefix, reply_id, write_turns
+    from openprogram.state.store.session.external_import.writer import node_prefix, reply_id
+    from tests.support.sources import bring_in, put_entry
 
     def make_session(blocks: list[dict], *, ended_at: float | None = None) -> ExternalSession:
         return ExternalSession(
@@ -401,36 +402,70 @@ def test_open_imported_reply_publishes_row_upserts_while_running_and_settles(cha
         )
 
     rid = reply_id(node_prefix("antigravity", "ag-live-1"), 0)
-    write_turns(chat.sessions, chat.session_id, make_session([{"type": "thinking", "text": "Looking..."}]),
-                indices=[0], open_turn=0)
-    chat.sessions.set_head(chat.session_id, rid)
-    chat.client_read("open")
-    chat.wait_published()
+    put_entry(chat.sessions, chat.session_id, "antigravity", "ag-live-1", {"imported_at": 1.0})
+    [row] = bring_in(chat.sessions, make_session([{"type": "thinking", "text": "Looking..."}]), at=101.0, running=True)
+    assert (row["session_id"], chat.sessions.get_session(chat.session_id)["head_id"]) == (chat.session_id, rid)
+    client = Client(chat)
     chat.timeline.clear()
+    client.at = 0
 
-    # Subsequent live sync update while still running streams compactly and pushes full row_upsert.
-    write_turns(chat.sessions, chat.session_id, make_session([
+    # The next look at the other program's file: only what the reply gained is sent.
+    bring_in(chat.sessions, make_session([
         {"type": "thinking", "text": "Looking... found it."},
         {"type": "text", "text": "Partial answer"},
-    ]), indices=[0], open_turn=0)
+    ]), at=102.0, running=True)
     chat.wait_published()
-    upserts = [c for c in _changes(chat) if c["kind"] == "row_upsert" and c["row"]["id"] == rid]
-    assert upserts
-    assert upserts[-1]["row"]["status"] == "running"
-    assert upserts[-1]["row"]["thinking"] == "Looking... found it."
-    assert upserts[-1]["row"]["content"] == "Partial answer"
+    assert not [c for c in _changes(chat) if c["kind"] == "row_upsert"]
+    client.follow()
+    reply = client.rows()[-1]
+    assert (reply["id"], reply["status"], reply["thinking"], reply["content"]) == (
+        rid, "running", "Looking... found it.", "Partial answer")
+    assert client.rows() == read_now(chat) and client.reads == 1
 
-    # Finalize the turn (open_turn=None): settles cleanly as done.
+    # The turn is over: it settles cleanly as done.
     chat.timeline.clear()
-    write_turns(chat.sessions, chat.session_id, make_session([
+    client.at = 0
+    bring_in(chat.sessions, make_session([
         {"type": "thinking", "text": "Looking... found it."},
         {"type": "text", "text": "Partial answer\n\nAll done."},
-    ], ended_at=105.0), indices=[0], open_turn=None)
+    ], ended_at=105.0), at=105.0)
     chat.wait_published()
     settled = [c for c in _changes(chat) if c["kind"] == "row_upsert" and c["row"]["id"] == rid]
     assert settled
     assert settled[-1]["row"]["status"] == "done"
     assert settled[-1]["row"]["content"] == "Partial answer\n\nAll done."
+    client.follow()
+    assert client.rows() == read_now(chat) and client.reads == 1
+
+
+@pytest.mark.parametrize("calls", [10, 400])
+def test_an_open_imported_reply_sends_its_new_part_whatever_its_length(chat, calls) -> None:
+    from openprogram.state.store.session.external_import.model import ExternalSession, ToolBlock, Turn
+    from tests.support.sources import bring_in, put_entry
+
+    def look(blocks: list, at: float) -> int:
+        """One pass over the other program's file; the bytes its client was sent for it."""
+        chat.timeline.clear()
+        bring_in(chat.sessions, ExternalSession(
+            agent="antigravity", source_id="ag-long", path=Path("/tmp/transcript.jsonl"), cwd="/work/repo", title="Long", model="gemini-pro",
+            turns=[Turn(user_text="go", blocks=blocks, model="gemini-pro", timestamp=100.0)]), at=at, running=True)
+        publisher.current().notice_look((chat.session_id,))      # what the notice of the changed file does
+        chat.wait_published()
+        return sum(len(json.dumps(step["frame"])) for step in chat.timeline)
+
+    put_entry(chat.sessions, chat.session_id, "antigravity", "ag-long", {"imported_at": 1.0})
+    blocks: list = [ToolBlock(f"k{at}", "lookup", "{}", "found " * 100) for at in range(calls)]
+    look(blocks, 101.0)
+    client = Client(chat)
+    more = [{"type": "text", "text": "A thought."}, ToolBlock("late", "lookup", "{}", None), ToolBlock("late", "lookup", "{}", "found"),
+            {"type": "thinking", "text": "Next."}]
+    for at, block in enumerate(more):
+        blocks = [*(blocks[:-1] if at == 2 else blocks), block]
+        client.at = 0
+        assert look(blocks, 102.0 + at) < 1_024, block
+        assert not [change for change in _changes(chat) if change["kind"] in ("row_upsert", "turn_upsert")]
+        client.follow()
+        assert client.rows() == read_now(chat)[-len(client.rows()):] and client.reads == 1
 
 
 def test_a_long_turn_that_ends_goes_out_as_an_update_not_a_gap(chat) -> None:

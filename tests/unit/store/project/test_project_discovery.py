@@ -1,16 +1,18 @@
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
 
 import pytest
 
 from openprogram.state.store.project import project_store as projects
 from openprogram.state.store.project.discovery import reconcile_registered_projects
+from tests.support.conversations import put_in_project
 
 
 def test_discovers_renamed_folder_preserving_project(tmp_path, monkeypatch):
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: tmp_path / 'state')
-    monkeypatch.setattr('openprogram.state.store.session.session_store.default_store', lambda: type('Store', (), {'relocate_project_sessions': lambda *args, **kwargs: 0})())
     old = tmp_path / 'old'; old.mkdir()
     project = projects.resolve_project(old)
     new = tmp_path / 'renamed'; old.rename(new)
@@ -28,14 +30,13 @@ def test_ambiguous_session_copies_are_not_claimed(tmp_path, monkeypatch):
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: tmp_path / 'state')
     old = tmp_path / 'old'; old.mkdir()
     project = projects.resolve_project(old)
-    projects.bind_session('s1', project.id)
+    put_in_project('s1', project.id)
     (old / '.openprogram/sessions/s1').mkdir(parents=True)
     shutil.copytree(old, tmp_path / 'copy')
     old.rename(tmp_path / 'moved')
     relocated = reconcile_registered_projects()
     assert relocated == []
     assert Path(projects.get_project(project.id).path) == old
-    monkeypatch.setattr('openprogram.state.store.session.session_store.default_store', lambda: type('Store', (), {'relocate_project_sessions': lambda *args, **kwargs: 0})())
     projects.relocate_project(project.id, tmp_path / 'moved', require_identity=True)
     assert Path(projects.get_project(project.id).path) == (tmp_path / 'moved')
     copy = projects.resolve_project(tmp_path / 'copy')
@@ -56,10 +57,10 @@ def test_missing_folder_keeps_session_evidence_during_list_refresh(tmp_path, mon
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: tmp_path / 'state')
     old = tmp_path / 'old'; old.mkdir()
     project = projects.resolve_project(old)
-    projects.bind_session('s1', project.id)
+    put_in_project('s1', project.id)
     old.rename(tmp_path / 'new')
-    assert projects.prune_sessions(set()) == 0
-    assert projects.get_project(project.id).session_ids == ['s1']
+    reconcile_registered_projects(max_directories=1)
+    assert projects.conversation_ids(project.id) == ['s1']
 
 
 def test_a_removed_project_made_again_takes_the_new_name(tmp_path, monkeypatch):
@@ -81,7 +82,6 @@ def test_many_missing_projects_share_one_walk(tmp_path, monkeypatch):
     from openprogram.state.store.project import discovery
     from openprogram.state.store.project.location import reconcile_registered_projects
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: tmp_path / 'state')
-    monkeypatch.setattr('openprogram.state.store.session.session_store.default_store', lambda: type('Store', (), {'relocate_project_sessions': lambda *args, **kwargs: 0})())
     work = tmp_path / 'work'; work.mkdir()
     made = []
     for index in range(6):
@@ -120,36 +120,11 @@ def test_no_walk_when_every_folder_is_where_it_was(tmp_path, monkeypatch):
     assert reconcile_registered_projects() == []
 
 
-def test_pruning_with_nothing_to_remove_never_takes_the_registry(tmp_path, monkeypatch):
-    """The pass behind every listing held the registry lock, which a turn
-    binding its conversation waits on, while it checked every folder."""
-    monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: tmp_path / 'state')
-    here = tmp_path / 'here'; here.mkdir()
-    gone = tmp_path / 'gone'; gone.mkdir()
-    kept = projects.resolve_project(here)
-    lost = projects.resolve_project(gone)
-    projects.bind_session('s1', kept.id)
-    projects.bind_session('s2', lost.id)
-    shutil.rmtree(gone)
-
-    def refuse():
-        raise AssertionError('registry lock taken')
-
-    with monkeypatch.context() as patch:
-        patch.setattr(projects, '_registry_transaction', refuse)
-        # s2 is unknown, but its project's folder is gone: no evidence.
-        assert projects.prune_sessions({'s1'}) == 0
-    assert projects.prune_sessions(set()) == 1
-    assert projects.get_project(kept.id).session_ids == []
-    assert projects.get_project(lost.id).session_ids == ['s2']
-
-
 @pytest.fixture
 def registry(tmp_path, monkeypatch):
     """A registry of its own; ``walks`` counts the searches of the disk."""
     from openprogram.state.store.project import discovery
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: tmp_path / 'state')
-    monkeypatch.setattr('openprogram.state.store.session.session_store.default_store', lambda: type('Store', (), {'relocate_project_sessions': lambda *args, **kwargs: 0})())
     monkeypatch.setattr(discovery, '_last_walk', None)
     walks = []
     walk = discovery.walk_markers
@@ -181,13 +156,25 @@ def test_one_large_folder_does_not_hide_a_move_elsewhere(registry, tmp_path, mon
     assert projects.get_project(stays.id).location_state == 'missing'
 
 
-def test_a_move_beside_a_folder_of_ten_thousand_entries_is_found(registry, tmp_path):
+def test_a_move_beside_a_folder_of_ten_thousand_entries_is_found(registry, tmp_path, monkeypatch):
+    # The number of entries is what is tested; the search's other limit is seconds of the real clock.
+    monkeypatch.setattr(registry.discovery, 'WALK_SECONDS', 3600.0)
     crowd = tmp_path / 'work/files'; crowd.mkdir(parents=True)
-    for index in range(10_000):
-        (crowd / str(index)).touch()
+    scandir, listed = os.scandir, []
+
+    def with_a_crowd(folder='.'):
+        """Listed as holding 10,000 files, which would take most of a minute to create on a busy disk."""
+        if Path(folder) != crowd.resolve():
+            return scandir(folder)
+        listed.append(folder)
+        return nullcontext([SimpleNamespace(name=str(index), path=str(crowd / str(index)),
+                                            is_dir=lambda follow_symlinks=True: False) for index in range(10_000)])
+
+    monkeypatch.setattr(os, 'scandir', with_a_crowd)
     moved = registry('work/before')
     (tmp_path / 'work/before').rename(tmp_path / 'work/after')
     assert reconcile_registered_projects() == [moved.id]
+    assert len(listed) == 1
 
 
 def test_a_project_not_found_is_not_searched_for_again_until_its_parent_changes(registry, tmp_path, monkeypatch):

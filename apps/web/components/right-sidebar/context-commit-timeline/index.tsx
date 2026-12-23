@@ -1,17 +1,17 @@
 "use client";
 
 /**
- * Context-commit timeline — right-dock "Context" view.
+ * Requests timeline — right-dock "Context" view.
  *
- * Lists this session's context commits (newest first). Clicking a row
- * expands its items so the user can see exactly what the LLM was given
- * on that turn (rendered text + per-item state). Parallel commits at
- * the same DAG fork point collapse into a single row with an attempt
+ * Lists the requests the model was sent in this session, one per round
+ * (newest first). Clicking a row expands its items so the user can see
+ * what the LLM was given then (rendered text + per-item state). Requests
+ * behind the same DAG fork point collapse into a single row with a
  * switcher (CommitGroupRow). Item list is paginated (ItemList).
  *
  * Talks to the backend via the shared app socket (`getSocket()`):
  *   send  → {action:"list_context_commits", session_id}
- *           {action:"get_context_commit_detail", commit_id}
+ *           {action:"get_context_commit_detail", session_id, commit_id}
  *   recv  → {type:"context_commits_list",  data:{session_id, commits}}
  *           {type:"context_commit_detail", data:{id, items, ...}}
  *
@@ -30,7 +30,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 
 import { CommitGroupRow } from "./rows/commit-group-row";
 import type { CommitDetail, CommitMeta } from "./types";
@@ -162,13 +162,13 @@ export function ContextCommitTimeline() {
     let timer = 0;
     const askLater = () => {
       timer = window.setTimeout(() => {
-        wsSend({ action: "get_context_commit_detail", commit_id: id });
+        wsSend({ action: "get_context_commit_detail", session_id: sessionId, commit_id: id });
         askLater();
       }, retryDelay(failures++));
     };
     askLater();
     return () => window.clearTimeout(timer);
-  }, [expanded, expandedAnswered]);
+  }, [expanded, expandedAnswered, sessionId]);
 
   // Auto-refresh. Fires on any of:
   //   - session change (currentSessionId)
@@ -200,7 +200,7 @@ export function ContextCommitTimeline() {
     }
     setExpanded(id);
     if (!details[id] && !refused.has(id)) {
-      wsSend({ action: "get_context_commit_detail", commit_id: id });
+      wsSend({ action: "get_context_commit_detail", session_id: sessionId, commit_id: id });
     }
   }
 
@@ -265,7 +265,7 @@ export function ContextCommitTimeline() {
         )}
         {sessionId && readSession === sessionId && commits.length === 0 && (
           <div style={{ padding: 14, color: "var(--text-muted)" }}>
-            {text("No commits yet.", "暂无上下文提交记录。")}
+            {text("No model requests yet.", "还没有发给模型的请求。")}
           </div>
         )}
         {groupCommits(commits).map((g) => (

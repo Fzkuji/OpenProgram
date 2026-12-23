@@ -70,6 +70,22 @@
 </table>
 <h2 id="reconnect">Reconnect</h2>
 <p>Transcript read at the anchor, then execution recovery, snapshot-only. Local rows and overlays survive.</p>
+<h3 id="since">What changed since</h3>
+<p>Every window and every update has a <code translate="no">stamp</code>: which record it is of, and up to which change of it. The stamp is on the disk, so it also holds after a Worker restart. A client that lost its connection sends the last one with <code translate="no">load_session</code>. The terminal and the Web page do, the page in the first read of each conversation on the new connection.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">since</code></th><td><code translate="no">stamp</code>; <code translate="no">first</code> and <code translate="no">last</code>, the turns the client holds; <code translate="no">replies</code>, for each reply it holds unfinished: how many blocks, the id of the last one, and the lengths of that block's text, of <code translate="no">content</code> and of <code translate="no">thinking</code>. Lengths are in UTF-16 units</td></tr>
+<tr><th scope="row">Answer</th><td>A <code translate="no">session_loaded</code> whose turns begin at the first changed one, or at the last one held. Every row of these turns is named, so the client sees whether it has each</td></tr>
+<tr><th scope="row">A row as it was</th><td><code translate="no">same</code>, with the fields the rows around it decide: order, version arrows, what covers or continues it</td></tr>
+<tr><th scope="row">A reply that went on</th><td><code translate="no">kept</code> says how much the client keeps. <code translate="no">blocks</code>, <code translate="no">tools</code> and the texts are what follows, and <code translate="no">kept.changed</code> has the earlier calls that changed. This also holds for a reply that has ended meanwhile</td></tr>
+<tr><th scope="row">A first read instead</th><td>When the record is another one, a held turn is not on the branch, rows were withdrawn, a summary was written, more than 6 turns are new, or the answer is over 128 KiB and larger than a first read</td></tr>
+<tr><th scope="row">Overlap</th><td>Changes of the 5 seconds before the stamp are looked at too: a change is sent a moment after it is written. Taking one twice changes nothing</td></tr>
+<tr><th scope="row"><code translate="no">window.joins</code></th><td>Is on the answer and not on a first read: the turns before it are as the client has them. A client that lost its connection or an update keeps older turns only before an answer with it, and otherwise replaces them</td></tr>
+<tr><th scope="row">A change that was not taken in</th><td>From then until the next read of the newest turns, the client keeps the stamp from before it, also when later updates are taken</td></tr>
+<tr><th scope="row">Client</th><td><code translate="no">model/resume.ts</code>: <code translate="no">positionOf</code> makes <code translate="no">since</code>, <code translate="no">wholeTurns</code> gives the turns with every row whole. When it does not hold a named row, or the answer is of another branch than the one it shows, the client reads again without <code translate="no">since</code></td></tr>
+</tbody>
+</table>
 <h2 id="split-pane">Split pane</h2>
 <p>Frames are delivered to every socket holding the view and applied regardless of focus. A pane reads when its view has no window. Both panes draw through one <code translate="no">TranscriptRows</code> and take session scope from the row list, not the focused session.</p>
 <h2 id="view-lifecycle">View lifecycle</h2>
@@ -86,7 +102,7 @@
 <thead><tr><th scope="col">Consumer</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Event path</th><td>CLI, ACP, channels, <code translate="no">worker_turn</code> and <code translate="no">bound_reply</code> keep <code translate="no">on_event</code> and <code translate="no">stream_event</code> untouched.</td></tr>
-<tr><th scope="row">CLI and rehearsal</th><td>The CLI (<code translate="no">history_version</code> absent) and <code translate="no">rehearsal</code> read <code translate="no">session_loaded.messages</code> built by <code translate="no">flat_rows.py</code>: <code translate="no">id</code>, <code translate="no">role</code>, <code translate="no">content</code>, the whole branch, no paging.</td></tr>
+<tr><th scope="row">Clients without <code translate="no">history_version</code></th><td><code translate="no">worker_turn</code>, a terminal of the release before and <code translate="no">rehearsal</code> read <code translate="no">session_loaded.messages</code> built by <code translate="no">flat_rows.py</code>: <code translate="no">id</code>, <code translate="no">role</code>, <code translate="no">content</code>, the whole branch, no paging.</td></tr>
 <tr><th scope="row">HTTP route</th><td>The HTTP command route (<code translate="no">CommandReply</code>, protocol 1) gets the same fields capped to the newest 6 turns or 128 KiB, with <code translate="no">history_before</code> and <code translate="no">history_after</code> still accepted, because <code translate="no">CommandReply</code> refuses replies over 4 MiB.</td></tr>
 </tbody>
 </table>

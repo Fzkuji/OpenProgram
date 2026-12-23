@@ -327,14 +327,14 @@ def _is_precompressed_media_type(value: str) -> bool:
     )
 
 
-def _accepts_gzip(value: str) -> bool:
-    """Select gzip with explicit coding precedence over ``*``."""
+def _accepts(value: str, wanted: str) -> bool:
+    """Whether an ``Accept-Encoding`` takes a coding; naming it has precedence over ``*``."""
     explicit: list[float] = []
     wildcard: list[float] = []
     for member in value.split(","):
         parts = [part.strip() for part in member.split(";")]
         coding = parts[0].lower()
-        if coding not in {"gzip", "*"}:
+        if coding not in {wanted, "*"}:
             continue
         quality = 1.0
         for parameter in parts[1:]:
@@ -347,9 +347,29 @@ def _accepts_gzip(value: str) -> bool:
                 if not 0.0 <= quality <= 1.0:
                     quality = 0.0
                 break
-        (explicit if coding == "gzip" else wildcard).append(quality)
+        (explicit if coding == wanted else wildcard).append(quality)
     selected = explicit if explicit else wildcard
     return bool(selected and max(selected) > 0.0)
+
+
+#: The compressed files a build leaves beside the export's own, in the order they are
+#: preferred (apps/web/scripts/runtime/compress-static.mjs).
+_STORED_CODINGS = (("br", ".br"), ("gzip", ".gz"))
+#: Pages are not among them: the content security policy names a page's scripts by
+#: their hashes and is made from the page's text on its way out (``owner_auth``).
+_STORED_FOR = frozenset({".js", ".css", ".json", ".svg"})
+
+
+def _stored_encoding(path: Path, accepted: str) -> tuple[Path, os.stat_result, str] | None:
+    """The compressed file to send in place of ``path``, or None when there is none the client takes."""
+    if path.suffix.lower() not in _STORED_FOR:
+        return None
+    for coding, suffix in _STORED_CODINGS:
+        if _accepts(accepted, coding):
+            stored = path.with_name(path.name + suffix)
+            with suppress(OSError):
+                return stored, stored.stat(), coding
+    return None
 
 
 def _scandir_max_mtime(path: Path) -> float:
@@ -480,7 +500,6 @@ class PageFileMiddleware:
 def mount_frontend(app) -> None:
     """Register static serving + SPA fallback. Call LAST in create_app()."""
     from collections import OrderedDict
-    import gzip
     import mimetypes
 
     from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
@@ -512,7 +531,7 @@ def mount_frontend(app) -> None:
                 await self.app(scope, receive, send)
                 return
             headers = Headers(scope=scope)
-            if _accepts_gzip(headers.get("Accept-Encoding", "")):
+            if _accepts(headers.get("Accept-Encoding", ""), "gzip"):
                 responder = _MimeAwareGZipResponder(
                     self.app,
                     self.minimum_size,
@@ -538,19 +557,14 @@ def mount_frontend(app) -> None:
     _root()
 
     register_web_media_types()
-    _cache_extensions = frozenset({".js", ".css", ".json", ".svg", ".txt", ".map"})
-    _cache_min_bytes = 500
     _cache_max_file_bytes = 4 * 1024 * 1024
     _cache_max_entries = 384
     _cache_max_total_bytes = 32 * 1024 * 1024
-    _static_cache: OrderedDict[tuple[str, int, int, str], tuple[bytes, str]] = OrderedDict()
+    _static_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
     _static_cache_bytes = 0
     _path_cache_lock = threading.Lock()
     _path_cache: OrderedDict[tuple[Path, str], Path] = OrderedDict()
     _path_cache_max = 512
-
-    def _compress_static_file(path: Path) -> bytes:
-        return gzip.compress(path.read_bytes(), compresslevel=1)
 
     def _file_headers(path: Path) -> dict[str, str]:
         if path.suffix == ".html":
@@ -657,52 +671,36 @@ def mount_frontend(app) -> None:
     ):
         nonlocal _static_cache_bytes
         headers = _file_headers(path)
-        if (
-            request is not None
-            and request.method == "GET"
-            and "/_next/static/" in path.as_posix()
-        ):
+        media_type = mimetypes.guess_type(str(path))[0]
+        content_hashed = "/_next/static/" in path.as_posix()
+        if request is not None and crosses_a_network(request.scope):
+            stored = await asyncio.to_thread(_stored_encoding, path, request.headers.get("Accept-Encoding", ""))
+            if stored is not None:
+                path, stat, coding = stored
+                headers = {**headers, "Content-Encoding": coding, "Vary": "Accept-Encoding"}
+        if request is not None and request.method == "GET" and content_hashed:
             if stat is None:
                 try:
                     stat = await asyncio.to_thread(path.stat)
                 except OSError:
                     stat = None
             if stat is not None and 0 < stat.st_size <= _cache_max_file_bytes:
-                use_gzip = (
-                    path.suffix.lower() in _cache_extensions
-                    and stat.st_size >= _cache_min_bytes
-                    and _accepts_gzip(request.headers.get("Accept-Encoding", ""))
-                    and crosses_a_network(request.scope)
-                )
-                encoding = "gzip" if use_gzip else "raw"
-                key = (str(path), stat.st_mtime_ns, stat.st_size, encoding)
-                entry = _static_cache.get(key)
-                if entry is not None:
+                key = (str(path), stat.st_mtime_ns, stat.st_size)
+                payload = _static_cache.get(key)
+                if payload is not None:
                     _static_cache.move_to_end(key)
-                    payload, media_type = entry
                 else:
-                    loader = _compress_static_file if use_gzip else Path.read_bytes
-                    payload = await asyncio.to_thread(loader, path)
-                    media_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-                    _static_cache[key] = (payload, media_type)
+                    payload = await asyncio.to_thread(path.read_bytes)
+                    _static_cache[key] = payload
                     _static_cache_bytes += len(payload)
                     while (
                         len(_static_cache) > _cache_max_entries
                         or _static_cache_bytes > _cache_max_total_bytes
                     ) and len(_static_cache) > 1:
-                        _, (dropped, _) = _static_cache.popitem(last=False)
+                        _, dropped = _static_cache.popitem(last=False)
                         _static_cache_bytes -= len(dropped)
-                resp_headers = (
-                    {**headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
-                    if use_gzip
-                    else headers
-                )
-                return Response(
-                    content=payload,
-                    media_type=media_type,
-                    headers=resp_headers,
-                )
-        return FileResponse(path, headers=headers, stat_result=stat)
+                return Response(content=payload, media_type=media_type or "application/octet-stream", headers=headers)
+        return FileResponse(path, headers=headers, media_type=media_type, stat_result=stat)
 
     _proxy_client_lock = asyncio.Lock()
     _proxy_client = None

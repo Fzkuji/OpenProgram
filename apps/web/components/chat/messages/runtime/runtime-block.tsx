@@ -1,4 +1,5 @@
 "use client";
+import { useFunctions } from "@/lib/abilities/functions-store";
 import { pendingBranchSettings } from "@/lib/agents/branch-settings";
 
 /**
@@ -20,7 +21,6 @@ import { useEffect, useRef, useState } from "react";
 import { surfaceOriginForChat } from "@/lib/desktop/desktop-bridge";
 import { formatUsageFooterLabel } from "@/lib/format-utils/format";
 import { renderMathIn } from "@/lib/format-utils/markdown";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { followCheckout, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import {
   selectRow,
@@ -35,7 +35,7 @@ import { startFunctionRetry } from "@/lib/runtime-bridge/actions/function-retry"
 import { optimisticAction } from "@/lib/runtime-bridge/optimistic-action";
 import { SECONDS, useNow } from "@/lib/clock/use-now";
 
-import { isLive, isStopped } from "@/lib/chat/transcript/row-status";
+import { isLive, isStopped } from "@/lib/chat/transcript/model/row-status";
 import { SystemAccessRecovery } from "./system-access-recovery";
 import { systemAccessRequired } from "@/lib/access/system-access-result";
 
@@ -272,7 +272,7 @@ export function RuntimeBlock({
   // fork 兄弟分支（旧运行保留在 ◀ N/M ▶ 里），语义 = 可改参数的重试。
   function editCall() {
     const root = tree;
-    const fn = (runtimeState.availableFunctions as AgenticFunction[]).find(
+    const fn = useFunctions.getState().functions.find(
       (f) => f.name === fnName,
     );
     if (!fn) {

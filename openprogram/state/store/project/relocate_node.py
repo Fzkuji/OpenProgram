@@ -90,4 +90,20 @@ def record_move(store: Any, session_id: str, *, old_project_id: str,
         return None
 
 
-__all__ = ["NODE_NAME", "MOVE_NODE_NAME", "record_relocate", "record_move"]
+def left_projects(session_id: str) -> list[str]:
+    """The projects a conversation was moved out of, oldest first, from its ``project/move`` nodes."""
+    from openprogram.state.store.record.database import StoreError
+    from openprogram.state.store.record.reading import json_cell
+    from openprogram.state.store.record.record import folder_name, visit
+
+    from .project_store import _conversations
+    try:
+        found = visit(_conversations() / folder_name(session_id), lambda db: db.execute(
+            "SELECT attrs FROM node WHERE name=? ORDER BY n", (MOVE_NODE_NAME,)).fetchall())
+    except (OSError, StoreError, ValueError):
+        return []
+    left = ((json_cell(cell) or {}).get("old_project_id") for cell, in found)
+    return [project_id for project_id in left if isinstance(project_id, str) and project_id]
+
+
+__all__ = ["NODE_NAME", "MOVE_NODE_NAME", "left_projects", "record_relocate", "record_move"]

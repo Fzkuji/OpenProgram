@@ -21,7 +21,7 @@ const TARGET = {
   mode: "edit", name: "files", transport: "local", command: "uvx mcp-files", env: "", storedEnvNames: [],
   url: "", headers: "", storedHeaderNames: [], authKind: "none", bearerToken: "", hasStoredBearerToken: false,
   oauthClientName: "", oauthScope: "", oauthClientId: "", oauthClientSecret: "", hasStoredClientSecret: false,
-  oauthRedirectPort: 0, enabled: true, timeout_seconds: 30, alwaysLoad: false,
+  oauthRedirectPort: 0, enabled: true, timeout_seconds: 30, toolTimeout: "", alwaysLoad: false,
 };
 
 const realFetch = globalThis.fetch;
@@ -57,4 +57,48 @@ test("a save refused for what is wrong with the body lists it", async () => {
   }, 422));
   assert.match(view.container.textContent, /command: Field required/);
   await view.unmount();
+});
+
+async function sent(target, press, reply = { ok: true, tools: [] }) {
+  const requests = [];
+  globalThis.fetch = async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return answer(reply, 200); };
+  const view = await render(createElement(EditDialog, { target: { ...TARGET, ...target }, onClose() {}, onSaved() {} }));
+  await view.act(async () => {
+    button(view.container, press).dispatchEvent(new window.Event("click", { bubbles: true }));
+    await new Promise((done) => setTimeout(done, 0));
+  });
+  const text = view.container.textContent;
+  const field = view.container.querySelector("#mcp-tool-timeout");
+  const shown = { value: field.value, placeholder: field.getAttribute("placeholder") };
+  await view.unmount();
+  return { requests, text, shown };
+}
+
+test("the tool call timeout is sent as a number, and an empty field asks for the default", async () => {
+  const set = await sent({ toolTimeout: "900" }, "Save");
+  assert.equal(set.requests[0].body.tool_timeout_seconds, 900);
+  assert.equal(set.shown.value, "900");
+  const empty = await sent({ timeout_seconds: 600 }, "Save");
+  assert.equal(empty.requests[0].body.tool_timeout_seconds, null);
+  assert.equal(empty.shown.placeholder, "600", "the default is never shorter than the start");
+  const wrong = await sent({ toolTimeout: "0" }, "Save");
+  assert.equal(wrong.requests.length, 0);
+  assert.match(wrong.text, /must be a number of seconds above 0/);
+});
+
+test("a command whose address hides a credential says what *** stands for", async () => {
+  const run = await sent({ command: "npx mcp-remote https://mcp.example/mcp?key=***" }, "Save");
+  assert.match(run.text, /\*\*\* stands for stored credentials/);
+  assert.deepEqual(run.requests[0].body.command, ["npx", "mcp-remote", "https://mcp.example/mcp?key=***"]);
+  assert.doesNotMatch((await sent({}, "Save")).text, /stands for stored credentials/);
+});
+
+test("an edit is tested as a change of the stored server, and the cause of a failure is shown", async () => {
+  const remote = { transport: "http", url: "https://mcp.example/mcp?key=***" };
+  const run = await sent(remote, "Test", { ok: false, error: "mcp_server_unavailable", error_detail: "HTTP 503 Service Unavailable (https://mcp.example)" });
+  assert.equal(run.requests[0].url, "/api/mcp/test");
+  assert.equal(run.requests[0].body.stored, "files");
+  assert.equal(run.requests[0].body.url, remote.url);
+  assert.match(run.text, /Test failed: HTTP 503 Service Unavailable/);
+  assert.match(run.text, /stands for stored credentials/);
 });

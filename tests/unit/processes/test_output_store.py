@@ -208,3 +208,81 @@ def test_what_was_read_is_stored_though_the_disk_is_slow_and_the_pipe_stays_open
         assert stored == [b"last words"]
     finally:
         released.set()
+
+
+class _Reader:
+    """Keeps an output as the web page does: settled text is only added to,
+    the unfinished line is replaced by each reading."""
+
+    def __init__(self, store, process_id):
+        self.store, self.id = store, process_id
+        self.next, self.settled, self.open, self.received = 0, "", "", 0
+
+    def read(self):
+        part = self.store.output_since(self.id, self.next)
+        assert part.start == self.next
+        at = part.start
+        for begin, end, text in part.segments:
+            self.settled += output.omitted(begin - at).decode() if begin > at else ""
+            self.settled += text
+            at = end
+        self.next, self.open = part.next, part.open
+        self.received += sum(len(text) for _, _, text in part.segments) + len(part.open)
+        return self.settled + self.open
+
+
+@pytest.mark.parametrize("step", (1, 7, 4096))
+def test_the_increments_add_up_to_the_whole_output(store, record, step):
+    printed = ("compiling é 漢字 🙂\n" * 40 + "10%\r20%\r30% 漢\n" + "last line 漢字").encode()
+    printed = printed if step > 1 else printed[-120:]
+    reader = _Reader(store, record["id"])
+    for at in range(0, len(printed), step):
+        store.append_output(record["id"], printed[at:at + step])
+        assert reader.read() == store.output(record["id"])
+    assert reader.settled.count("\ufffd") == 0
+
+
+def test_an_increment_does_not_repeat_what_the_reader_holds(store, record):
+    store.append_output(record["id"], _numbers(2 * MIB // 8))
+    reader = _Reader(store, record["id"])
+    reader.read()
+    reader.received = 0
+    for _ in range(8):
+        store.append_output(record["id"], b"x" * 127 + b"\n")
+        assert reader.read().endswith("x" * 127 + "\n")
+    assert reader.received == 1024
+    assert reader.read() == store.output(record["id"]) and reader.received == 1024
+
+
+def test_a_line_drawn_again_replaces_the_unfinished_line(store, record):
+    reader = _Reader(store, record["id"])
+    for shown in (b"start\n 10%", b"\r 20%", b"\r100%"):
+        store.append_output(record["id"], shown)
+        reader.read()
+        assert reader.settled == "start\n"
+    assert reader.open == "100%"
+    store.append_output(record["id"], b"\ndone\n")
+    assert reader.read() == "start\n100%\ndone\n"
+
+
+def test_an_increment_says_where_the_middle_is_missing(store, record):
+    reader = _Reader(store, record["id"])
+    store.append_output(record["id"], _numbers(MIB // 8))
+    reader.read()
+    printed = _numbers(5 * MIB // 8)
+    store.append_output(record["id"], printed[MIB:])
+    assert reader.read() == store.output(record["id"])
+
+
+def test_a_place_this_output_does_not_have_is_answered_from_the_beginning(store, record):
+    store.append_output(record["id"], b"one\ntwo\n")
+    for start in (-1, 9, 10**12):
+        part = store.output_since(record["id"], start)
+        assert (part.start, part.segments) == (0, ((0, 8, "one\ntwo\n"),))
+
+
+def test_increments_of_a_supervisor_of_an_earlier_version(store, record):
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE processes SET output=?,output_start=5", (b"line\n 10%",))
+    part = store.output_since(record["id"], 0)
+    assert part.segments == ((5, 10, "line\n"),) and (part.next, part.open, part.end) == (10, " 10%", 14)

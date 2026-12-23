@@ -24,10 +24,9 @@ const STATUS_CHAIN = new RegExp(`status\\w*\\s*===\\s*['"]${STATUS}['"]\\s*\\|\\
 
 /** Other vocabularies that share some words with a row's status. */
 const NOT_ROW_STATUS = new Set([
-  "lib/chat/transcript/row-status.ts", // the table itself
+  "lib/chat/transcript/model/row-status.ts", // the table itself
   "components/chat/messages/execution/gui-tool-view.ts", // a GUI run's execution status
   "lib/chat/send/steer-message.ts", // an execution snapshot's status
-  "lib/runtime-bridge/session/chat-handlers.ts", // terminalFunctionStatuses reads call-tree roots
 ]);
 
 test("no transcript row status list lives outside the status table", () => {
@@ -60,7 +59,7 @@ test("only the store, fed by the reducer, writes rows", () => {
   assert.deepEqual(matches(ROW_CODE, writes, new Set(["lib/session-store/index.ts"])), []);
   const unfed = ROW_CODE.flatMap(sources).filter((path) => {
     const source = code(path);
-    return /\.writeView\(/.test(source) && !/from "@\/lib\/chat\/transcript\/apply-transcript-update"/.test(source);
+    return /\.writeView\(/.test(source) && !/from "@\/lib\/chat\/transcript\/model\/apply-transcript-update"/.test(source);
   });
   assert.deepEqual(unfed, [], "writeView takes only what apply-transcript-update returned");
 });

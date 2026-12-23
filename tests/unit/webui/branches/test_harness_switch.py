@@ -35,7 +35,7 @@ def test_codex_takes_its_default_model_and_openprogram_comes_back(store, picked,
     assert status == 200, data
     row = store.get_session("s")
     assert (row["harness"], row["provider_override"], row["model_override"]) == ("codex", "codex-harness", "gpt-6-astra")
-    assert row["thinking_effort"] is None and row["harness_agent"] is None
+    assert row.get("thinking_effort") is None and row.get("harness_agent") is None
     assert row["harness_return"] == {"provider_override": "p", "model_override": "selected-model", "thinking_effort": "low"}
     assert "runtime" not in server._sessions["s"], "the next turn builds what the branch now runs"
     assert data["chat"]["harness"] == "codex"
@@ -49,7 +49,7 @@ def test_codex_takes_its_default_model_and_openprogram_comes_back(store, picked,
     assert status == 200
     row = store.get_session("s")
     assert (row["provider_override"], row["model_override"], row["thinking_effort"]) == ("p", "selected-model", "low")
-    assert (row["harness"], row["harness_agent"], row["harness_return"]) == (None, None, None)
+    assert (row.get("harness"), row.get("harness_agent"), row.get("harness_return")) == (None, None, None)
 
 
 def test_a_switch_on_a_branch_that_is_not_selected_writes_only_that_branch(store, picked, harness_routes):  # noqa: F811
@@ -81,4 +81,4 @@ def test_a_model_pick_keeps_the_harness_with_its_model(store, picked, harness_ro
     status, _ = picked.pick(transport, {"provider": "q", "model": "picked"})
     assert status == 200
     row = store.get_session("s")
-    assert (row["harness"], row["harness_return"], row["provider_override"]) == (None, None, "q")
+    assert (row.get("harness"), row.get("harness_return"), row["provider_override"]) == (None, None, "q")

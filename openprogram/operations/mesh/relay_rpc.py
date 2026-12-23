@@ -18,6 +18,7 @@ import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from openprogram.host.backend.mesh import register_mesh_relay_rpc_hook
+from openprogram.operations.mesh.ending import end_tasks
 from openprogram.operations.mesh.relay_tunnel import (
     E2EECryptoSession,
     MeshRelayBroker,
@@ -832,15 +833,7 @@ class MeshRelayRpcChannel:
         for r in relays:
             with contextlib.suppress(Exception):
                 await r.stop()
-        if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        for t in inflight:
-            if not t.done():
-                t.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await t
+        await end_tasks([task, *inflight])
         self.broker.disconnect_node(self.node_id, queue=self.queue)
         for _expected_peer, lp, fut in pending:
             if not fut.done() and not lp.is_closed():
@@ -1255,10 +1248,7 @@ class MeshRelayRpcChannel:
                         else:
                             await _emit(item)
                 finally:
-                    if not get_task.done():
-                        get_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await get_task
+                    await end_tasks([get_task])
 
             while not stream_q.empty():
                 trailing = stream_q.get_nowait()

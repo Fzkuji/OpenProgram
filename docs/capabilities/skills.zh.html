@@ -11,21 +11,24 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <p class="note">front matter 是 <code translate="no">key: value</code> 的 YAML 子集。较长的值可以在 <code translate="no">&gt;-</code> 或 <code translate="no">|</code> 之后用缩进的行续写。缺少 <code translate="no">name</code> 或 <code translate="no">description</code> 的目录被跳过。模型按 <code translate="no">description</code> 匹配。</p>
 <h2 id="how-it-works">如何加载</h2>
 <ol>
-<li>启动时扫描每个技能目录下的 <code translate="no">&lt;slug&gt;/SKILL.md</code>。</li>
+<li>扫描每个技能目录下的 <code translate="no">&lt;slug&gt;/SKILL.md</code>。</li>
 <li>所有名字和描述写进系统提示的技能块；agentic runtime 的 <code translate="no">&lt;available_skills&gt;</code> 还带每个文件的绝对路径。这一块最多 16,000 个字符：技能很多时先缩短长描述，再省去路径；名字都保留。</li>
 <li>任务匹配时，模型用 <code translate="no">skill</code> 工具加载全文。全文绝不自动注入。</li>
 </ol>
 <p class="note">技能本身不执行任何东西。旁边的脚本、参考资料和数据通过 <code translate="no">bash</code> 或 <code translate="no">execute_code</code> 使用。</p>
 <h2 id="lookup-paths">查找路径</h2>
-<p>同名时后面的、更本地的优先。系统提示、CLI 和斜杠命令用同样四个来源。</p>
+<p>同名时后面的、更本地的优先。系统提示、CLI 和斜杠命令用同样的来源。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">来源</th><th scope="col">路径</th></tr></thead>
 <tbody>
 <tr><th scope="row">远程缓存</th><td><code translate="no">~/.openprogram/cache/skills/</code></td></tr>
 <tr><th scope="row">插件</th><td><a href="plugins.zh.html">插件</a></td></tr>
 <tr><th scope="row">用户</th><td><code translate="no">~/.openprogram/skills/</code></td></tr>
-<tr><th scope="row">项目</th><td><code translate="no">&lt;cwd&gt;/skills/</code></td></tr>
+<tr><th scope="row">项目</th><td><code translate="no">&lt;project&gt;/skills/</code>，给该项目的对话用；命令行用当前所在文件夹</td></tr>
 </tbody></table>
+<h3 id="project-skills">随项目而来的技能</h3>
+<p>项目的技能由写这个仓库的人编写，所以在你信任它之前，Agent 用不到它。从该项目的对话打开<strong>技能</strong>，点<strong>阅读并信任</strong>，读过原文后点<strong>信任这个技能</strong>。</p>
+<p>在终端里，在项目文件夹中运行 <code translate="no">openprogram skills trust &lt;name&gt;</code>。文件变化后（例如拉取之后），技能重新等待你的信任。<code translate="no">SKILL.md</code> 旁边的文件不检查。</p>
 <p class="note">OpenProgram 不自带默认技能；产品工作流是 Program。</p>
 <h2 id="use-a-skill-in-chat">在聊天中使用</h2>
 <table class="stack fixed">
@@ -55,6 +58,7 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram skills list</code></th><td>按来源列出技能</td></tr>
 <tr><th scope="row"><code translate="no">openprogram skills doctor</code></th><td>扫描目录问题</td></tr>
+<tr><th scope="row"><code translate="no">openprogram skills trust &lt;name&gt;</code></th><td>显示项目技能的原文并信任它</td></tr>
 <tr><th scope="row"><code translate="no">openprogram skills search &lt;q&gt;</code></th><td>搜索发现源（默认 ClawHub）</td></tr>
 <tr><th scope="row"><code translate="no">openprogram skills install &lt;spec&gt;</code></th><td>slug（ClawHub）、<code translate="no">clawhub:&lt;slug&gt;</code> 或 <code translate="no">github:owner/repo</code>。<code translate="no">--source</code>：<code translate="no">clawhub://</code>、GitHub 仓库或 JSON 索引。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram skills update --all</code></th><td>比较 <code translate="no">SKILL.md</code> 哈希并重新拉取过期的，或指定一个名字</td></tr>

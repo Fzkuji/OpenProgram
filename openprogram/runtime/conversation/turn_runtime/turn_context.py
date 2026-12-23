@@ -276,7 +276,7 @@ class TurnBindings:
         # when the chat runtime is a different provider entirely) left
         # _store unbound for the whole turn. checkpoint_before_edit needs
         # _store AND _current_turn_id, so it silently no-op'd: no
-        # file_backups/, hence no per-turn file list, no diff, no undo.
+        # file-undo/, hence no per-turn file list, no diff, no undo.
         # The store needs a session, not a provider — so it binds regardless.
         from openprogram.runtime.context import Context
         ambient = Context.current()

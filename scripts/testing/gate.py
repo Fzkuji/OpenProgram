@@ -17,11 +17,13 @@ a hash of the changed blobs: an unrelated commit keeps the record valid,
 another change to the same file does not.
 
 A run has two parts: contracts, changed tests, what failed in the last run of
-this change and the short checks; then the rest, only if the first part broke
+this change, the tests that executed the change most directly and the short
+checks; then the rest, only if the first part broke
 nothing. What a finished run found is kept for a week beside the records, by
 the tree it tested. After a correction, a file that passed there and that the
 correction does not reach is not run again; a changed ``conftest.py``,
-lockfile, Python, Node or installed package makes everything run. What fails on
+lockfile, Python, Node or installed package makes everything run. What fails
+is run again by itself, never the whole selection: see ``_loose``. What fails on
 the parent as well is noted under the parent's tree and not tried again there.
 
 The pre-commit hook calls ``--check-staged``, which only looks the record up.
@@ -196,7 +198,9 @@ def _keep_run(common: Path, run: dict) -> None:
     """Written only when a run has judged what it started: one that ended early proves nothing."""
     folder = _store(common) / "runs"
     folder.mkdir(parents=True, exist_ok=True)
-    partial = folder / f"{time.time_ns():020d}.partial"
+    # The clock of Windows can stand still for 15 ms, and the names are the order of the runs.
+    last = max((int(kept.stem) for kept in folder.glob("*.json")), default=0)
+    partial = folder / f"{max(time.time_ns(), last + 1):020d}.partial"
     partial.write_text(json.dumps(run), encoding="utf-8")
     partial.rename(partial.with_suffix(".json"))
     for old in sorted(folder.glob("*.json"))[:-RUNS_KEPT]:
@@ -629,6 +633,19 @@ def _check(tree: CandidateTree, directory: str, command: list[str], environment:
         return _run(command, tree.path / directory, env=cli_environment(home))
 
 
+def _loose(failed: dict, passed_alone: list[str], untouched: list[str]) -> dict | None:
+    """The run that decides about tests which failed among others and passed by themselves.
+
+    One whose file executed nothing of the change has not failed because of it.
+    The files of the others run once more as they did at first, with the same
+    number of processes; what fails then too is asked of the parent in the same way.
+    """
+    files = sorted({name.partition("::")[0] for name in passed_alone} - set(untouched))
+    if "pytest" not in failed["command"] or not failed["complete"] or not files:
+        return None
+    return {**failed, "command": [part for part in failed["command"] if not part.startswith("tests/")] + files}
+
+
 @dataclass
 class Verdict:
     second_run: list[str] = field(default_factory=list)
@@ -667,8 +684,9 @@ def _judge_failures(tree: CandidateTree, parent: str, report: dict, environment:
         repeated = judge(failed["directory"], command, status, lines)
         verdict.numbers.update(numbers_of(command, lines))
         still: list[str] = []
+        alone: list[str] = []
         if repeated is None:
-            second_run += failed["failures"] or [_label(failed["command"])]
+            alone = failed["failures"] or [_label(failed["command"])]
         elif not repeated.complete:
             broken.append(f"{_label(failed['command'])}: exit {repeated.status} without naming what failed")
         elif not failed["complete"]:
@@ -680,7 +698,18 @@ def _judge_failures(tree: CandidateTree, parent: str, report: dict, environment:
                              if {file, f"{file}: {file}"} & set(failed["failures"]))
             still = [name for name in repeated.failures
                      if name in failed["failures"] or name.startswith(unloaded)]
-            second_run += [name for name in failed["failures"] if name not in repeated.failures]
+            alone = [name for name in failed["failures"] if name not in repeated.failures]
+        if loose := _loose(failed, alone, report.get("untouched", [])):
+            print("\ngate: running what passed alone once more beside the others", flush=True)
+            status, lines = _check(tree, loose["directory"], loose["command"], environment)
+            among_others = judge(loose["directory"], loose["command"], status, lines)
+            if among_others and not among_others.complete:
+                broken.append(f"{_label(loose['command'])}: exit {among_others.status} without naming what failed")
+            again = [name for name in alone if among_others and name in among_others.failures]
+            alone = [name for name in alone if name not in again]
+            if again:
+                remaining.append((loose, again))
+        second_run += alone
         if still:
             remaining.append(({**failed, "command": command}, still))
     if not remaining:
@@ -731,6 +760,7 @@ def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | N
     verdict = Verdict()
     run = {"commit": commit, "time": _now(), "environment": state, "change": change, "seconds": {},
            "passed": {"python": {}, "web": [], "commands": []}, "failed": []}
+    not_covered = 0
     for part in ("first", "rest"):
         began = time.monotonic()
         environment = tree.environment()  # with as many processes as there is room for now
@@ -739,12 +769,13 @@ def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | N
         report_file.unlink(missing_ok=True)
         status, _lines = _run(
             [_python(tree.main), "-m", "scripts.testing.affected_tests", "--base", parent, "--run", "--stage", part,
-             "--earlier", str(earlier), "--report", str(report_file)], tree.path, env=environment)
+             "--plan", str(tree.path.parent / "plan.json"), "--earlier", str(earlier), "--report", str(report_file)], tree.path, env=environment)
         if not report_file.is_file():
             raise GateError(f"affected_tests stopped before running tests (exit {status})")
         report = json.loads(report_file.read_text(encoding="utf-8"))
         if status != 0 and not report["failed"] and not report["unavailable"]:
             raise GateError(f"affected_tests failed (exit {status}) without naming a check")
+        not_covered += len(report["uncovered"])
         run["passed"]["python"].update(report["passed"]["python"])
         for kind in ("web", "commands"):
             run["passed"][kind] = sorted({*run["passed"][kind], *report["passed"][kind]})
@@ -761,7 +792,7 @@ def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | N
             break
     _keep_run(tree.common, run)
 
-    for title, names in (("passed only on the second run", verdict.second_run),
+    for title, names in (("passed alone, not counted", verdict.second_run),
                          ("already failing on the parent, not counted", verdict.already),
                          ("FAILED because of this change", verdict.broken)):
         if names:
@@ -773,7 +804,7 @@ def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | N
         return None
     if report["unavailable"]:
         raise GateError(f"some selected tests could not run: {report['unavailable']}")
-    return {"second_run": verdict.second_run, "already_failing": verdict.already, "not_covered": len(report["uncovered"])}
+    return {"second_run": verdict.second_run, "already_failing": verdict.already, "not_covered": not_covered}
 
 
 def ensure_tested(root: Path, parent: str, commit: str, branch: str = "") -> bool:

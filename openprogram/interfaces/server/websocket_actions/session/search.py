@@ -134,7 +134,7 @@ async def handle_search_messages(ws, cmd: dict):
 
         def _sess_meta(sid: str) -> dict:
             if sid not in meta_cache:
-                meta_cache[sid] = db.get_session(sid) or {}
+                meta_cache[sid] = db.listed_session(sid) or db.get_session(sid) or {}
             return meta_cache[sid]
 
         results: list[dict] = []

@@ -21,7 +21,7 @@ import { selectRow, useSessionStore } from "@/lib/session-store";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { hasPrimaryModifier } from "@/lib/shortcut-keys";
-import { runtimeState } from "@/lib/runtime-bridge/state";
+import { rowToShow } from "@/lib/chat/history/row-to-show";
 import { openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
 import {
   type AnimatedNavIconHandle,
@@ -57,7 +57,7 @@ export function SpawnedFromCard({ msg }: { msg: ChatMsg }) {
         .map((id) => selectRow(sessionId, id)(state))
         .find((row) => row?.role === "assistant" && row.calledBy === msg.id)?.id;
       if (firstReply) {
-        runtimeState._pendingExpandAttach = {
+        rowToShow.subAgent = {
           head: firstReply,
           anchor: sf.callerId,
         };

@@ -359,10 +359,10 @@ def _wrap_agentic_runtime_block(
                         cleanup_node_id = out.get("runtime_msg_id")
                         if not cleanup_node_id:
                             candidates = [
-                                node for node in db.get_nodes(req.session_id)
+                                node for node in await _asyncio.to_thread(
+                                    lambda: db.graph(req.session_id).called_by(_real_caller))
                                 if node.is_code()
                                 and node.name == tool_name
-                                and node.caller == _real_caller
                                 and node.created_at >= subprocess_started_at
                             ]
                             running = [
@@ -378,13 +378,7 @@ def _wrap_agentic_runtime_block(
                                 resume_cancel,
                             )
 
-                            cleanup_node = next(
-                                (
-                                    node for node in db.get_nodes(req.session_id)
-                                    if node.id == cleanup_node_id
-                                ),
-                                None,
-                            )
+                            cleanup_node = await _asyncio.to_thread(db.get_node, req.session_id, cleanup_node_id)
                             cleanup_metadata = (
                                 (cleanup_node.metadata or {})
                                 if cleanup_node is not None else {}

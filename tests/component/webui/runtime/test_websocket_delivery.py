@@ -973,3 +973,27 @@ def test_a_refused_frame_is_named_in_the_log_without_its_content(caplog) -> None
         asyncio.run(scenario())
     [line] = [record.getMessage() for record in caplog.records if record.name == ws_delivery.__name__]
     assert "session_loaded" in line and "private" not in line
+
+
+def test_a_slow_socket_gets_the_latest_progress_of_each_call() -> None:
+    async def scenario() -> list[dict]:
+        transport = _GateTransport()
+        socket = QueuedWebSocket(transport, asyncio.get_running_loop())
+        socket.start()
+        socket.enqueue_text_threadsafe(json.dumps({"type": "first"}))
+        await asyncio.wait_for(transport.started.wait(), 30)
+        for step in range(1000):
+            for call in ("a", "b"):
+                socket.enqueue_text_threadsafe(json.dumps({"type": "chat_response", "data": {
+                    "type": "stream_event", "session_id": "s1", "msg_id": "m1",
+                    "event": {"type": "tool_progress", "tool_call_id": call, "text": f"{step}/1000"}}}))
+        await asyncio.sleep(0)
+        assert socket.delivery_metrics["queue_frames"] <= 3
+        transport.release.set()
+        while len(transport.sent) < 3:
+            await asyncio.sleep(0)
+        await socket.stop()
+        return transport.sent[1:]
+
+    told = [frame["data"]["event"] for frame in asyncio.run(scenario())]
+    assert [(event["tool_call_id"], event["text"]) for event in told] == [("a", "999/1000"), ("b", "999/1000")]

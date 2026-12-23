@@ -117,3 +117,20 @@ test("PROD-03: ToolRow expands via MotionDrawer to display full description and 
   assert.ok(drawer.textContent.includes('"required"'), "shows schema required fields");
   await view.unmount();
 });
+
+test("a server that is not connected says why, and the call limit says whether it is the default", async () => {
+  globalThis.fetch = async () => new Response("{}", { status: 200 });
+  const show = async (server) => {
+    const view = await render(h(DetailView, { server: { ...baseServer, ...server }, detail: null, onRestart() {} }));
+    const text = view.container.textContent;
+    await view.unmount();
+    return text;
+  };
+  const broken = await show({ ready: false, error: "mcp_server_unavailable", error_kind: "transient",
+    error_detail: "HTTP 503 Service Unavailable (https://mcp.example.com)", call_limit_seconds: 300, tool_timeout_seconds: null });
+  assert.match(broken, /HTTP 503 Service Unavailable \(https:\/\/mcp\.example\.com\)/);
+  assert.doesNotMatch(broken, /mcp_server_unavailable/);
+  assert.match(broken, /Tool call timeout300sdefault/);
+  assert.match(await show({ call_limit_seconds: 900, tool_timeout_seconds: 900 }), /Tool call timeout900s(?!default)/);
+  assert.doesNotMatch(await show({ ready: false, enabled: false, error: "disabled" }), /Error|failed/);
+});

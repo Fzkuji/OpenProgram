@@ -5,8 +5,10 @@ finds. Dropped tables or columns, changed types, a raised ``min_reader_schema``
 or rewritten rows in a database, or a changed line in a log, fail the trial
 unless a commit carries the trailer ``Destructive-Migration: <name>``.
 
-Run state has no database: it is the conversations' append-only logs and the
-run logs beside them, so a line that was there has to stay there.
+The record of a conversation is a database in which what was said is written
+once, so a message that was there has to stay there. A feature an older version
+cannot read (space ``format``) is a change of the data too. The run logs beside
+the conversations only grow.
 
 Rows are sampled. Rows the old version itself changed when it ran on the same
 copy are expected to change, so they do not count.
@@ -19,9 +21,14 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from openprogram.state.store.record.record import RECORD
+
 SAMPLE_ROWS = 100
 # Key-value bookkeeping that every start of a new revision legitimately rewrites.
 _BOOKKEEPING = frozenset({"store_meta", "sqlite_sequence", "sqlite_stat1"})
+#: The tables of a record with what a conversation says. The others change with its use: a branch gets a new end, a
+#: finished reply loses its pieces.
+_SAID = ("node", "part", "body", "file")
 
 
 @dataclass
@@ -36,6 +43,8 @@ class DatabaseSnapshot:
     user_version: int
     min_reader_schema: int | None
     tables: dict[str, TableSnapshot] = field(default_factory=dict)
+    #: Of a record: what a version has to understand to use it.
+    features: frozenset[str] | None = None
 
 
 def _quote(name: str) -> str:
@@ -117,19 +126,25 @@ def snapshot(path: Path) -> DatabaseSnapshot:
             columns = {_text(row[1]): _text(row[2]).upper() for row in info}
             key = tuple(_text(row[1]) for row in sorted(info, key=lambda item: item[5]) if row[5])
             entry = TableSnapshot(columns, key)
-            if table not in _BOOKKEEPING:
+            if table in _SAID or path.name != RECORD and table not in _BOOKKEEPING:
                 entry.rows = _rows(connection, table, list(columns), key, None)
             result.tables[table] = entry
+        if path.name == RECORD:
+            result.features = frozenset(_text(name) for name, in connection.execute(
+                "SELECT key FROM item WHERE space='format' AND value IS NOT NULL"))
         return result
     finally:
         connection.close()
 
 
 def snapshot_all(state_dir: Path) -> dict[str, DatabaseSnapshot]:
-    from .data_copy import is_database
+    """The databases of the copy and the records of its conversations; not what is made from those."""
+    from .data_copy import DERIVED, is_database, records
 
-    return {path.name: snapshot(path) for path in sorted(Path(state_dir).iterdir())
-            if path.is_file() and is_database(path)}
+    state_dir = Path(state_dir)
+    found = [path for path in sorted(state_dir.iterdir()) if path.is_file() and is_database(path) and path.name not in DERIVED]
+    found += [folder / RECORD for folder in records(state_dir)]
+    return {path.relative_to(state_dir).as_posix(): snapshot(path) for path in found}
 
 
 def _reread(path: Path, before: DatabaseSnapshot, table: str) -> dict[tuple, str]:
@@ -152,6 +167,8 @@ def compare_database(name: str, path: Path, before: DatabaseSnapshot,
         problems.append(f"{name}: user_version went from {before.user_version} to {after.user_version}")
     if (before.min_reader_schema or 0) < (after.min_reader_schema or 0):
         problems.append(f"{name}: min_reader_schema went from {before.min_reader_schema} to {after.min_reader_schema}")
+    if before.features is not None and (added := sorted((after.features or frozenset()) - before.features)):
+        problems.append(f"{name}: it now uses {', '.join(added)}")
     for table, entry in before.tables.items():
         present = after.tables.get(table)
         if present is None:
@@ -174,6 +191,9 @@ def compare_database(name: str, path: Path, before: DatabaseSnapshot,
                         if key not in expected_to_change and key in current and current[key] != digest)
         if rewritten:
             problems.append(f"{name}: {rewritten} of the sampled rows of {table} were rewritten")
+        gone = len(entry.rows.keys() - current.keys()) if before.features is not None else 0
+        if gone:
+            problems.append(f"{name}: {gone} of the sampled rows of {table} are gone")
     return problems
 
 
@@ -206,14 +226,11 @@ def _hash_of(path: Path, size: int | None = None) -> str:
 
 
 def _append_only_logs(state_dir: Path) -> list[Path]:
-    """Every log run state and conversations are rebuilt from."""
-    from openprogram.runtime.execution.store.run_tables import RunLogFiles
+    """The logs with what belongs to no conversation."""
+    from openprogram.runtime.execution.store.run_records import RunRecords
 
-    projects = Path(state_dir) / "projects"
-    found = [path for pattern in ("*/chats/*/main.jsonl", "*/chats/*/agents/*.jsonl", "*/chats/*/functions/*.jsonl")
-             for path in sorted(projects.glob(pattern))]
-    run_log = RunLogFiles(Path(state_dir))
-    return found + [path for path in (run_log.global_path, run_log.index_path) if path.is_file()]
+    revisions = RunRecords(state_dir).global_path
+    return [revisions] if revisions.is_file() else []
 
 
 def snapshot_logs(state_dir: Path) -> dict[str, LogSnapshot]:

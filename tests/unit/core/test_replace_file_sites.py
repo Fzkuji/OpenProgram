@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.host._platform import filesystem
+from tests.support.conversations import save_projects
 
 
 def _sharing_violation() -> PermissionError:
@@ -105,11 +106,10 @@ def _topics(state: Path) -> Path:
 
 
 def _project_registry(state: Path) -> Path:
-    from openprogram.state.store.project import project_store
+    from openprogram.state.store.project import registry
 
-    project_store._registry_path().parent.mkdir(parents=True, exist_ok=True)
-    project_store._write_registry({"p1": {"id": "p1", "name": "项目"}})
-    return project_store._registry_path()
+    save_projects({"id": "p1", "name": "项目"})
+    return registry.folder() / "p1" / registry.FILE
 
 
 def _project_identity(state: Path) -> Path:
@@ -189,16 +189,16 @@ def test_a_checkpoint_blob_is_stored_through_a_scan_of_the_blob_folder(state, at
     assert attempts.count(str(target_store.blob_path(digest))) == 3
 
 
-def test_an_unreadable_project_registry_is_set_aside_through_a_held_file(state, attempts):
-    from openprogram.state.store.project import project_store
+def test_an_unreadable_project_file_is_set_aside_through_a_held_file(state, attempts):
+    from openprogram.state.store.project import registry
 
-    registry = project_store._registry_path()
-    registry.parent.mkdir(parents=True, exist_ok=True)
-    registry.write_text("[]", encoding="utf-8")
+    path = registry.folder() / "p1" / registry.FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[]", encoding="utf-8")
 
-    assert project_store._read_registry() == {}
+    assert registry.rows() == {}
 
-    kept = [path for path in registry.parent.iterdir() if ".unreadable-" in path.name]
+    kept = [path for path in path.parent.iterdir() if ".unreadable-" in path.name]
     assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == "[]"
 
 

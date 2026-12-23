@@ -4,9 +4,10 @@ full map; this docstring covers the original session-storage core.
 
 The directory holds three groups (README has the details):
 
-  1. **Session storage** — one append-only log per conversation:
-     ``session_store`` / ``session_log`` / ``memory_index`` /
-     ``session_node_writer`` / ``_msg_adapter`` / ``search``.
+  1. **Session storage** — one SQLite record per conversation (``record``),
+     the list and the search over all of them (``catalog``), and the query and
+     write API over both (``session``: ``session_store`` / ``conversation`` /
+     ``session_node_writer``).
   2. **Project entity layer** — ``project_store`` (the user's working
      dir as a git-backed Project, with safe auto-init and a
      reset/revert-of-a-commit primitive); ``state.project_commit``, above
@@ -18,24 +19,14 @@ The directory holds three groups (README has the details):
 
 Public surface (re-exported for legacy import paths):
 
-    SessionStore        ─ main class, the query and write API over logs
+    SessionStore        ─ main class, the query and write API over records
     default_store()     ─ process-wide singleton
-    SessionLog          ─ one session's append-only records
-    SessionMemoryIndex  ─ per-session in-memory DAG index, rebuilt
-                          from the log on startup / cache miss
 
-Storage layout: every session is a directory in its project's folder,
-``~/.openprogram/projects/<project>/chats/<session_id>/`` (chats with no
-project belong to the home project, ``default``). Older chats recorded
-inside a project folder are found through
-``projects/.chats-locations.json``. A session holds:
-
-    main.jsonl  the append-only log, written by the worker
-    agents/     one more log per other writing process
-    context/    per-commit ContextItem lists, one immutable file per turn
-
-The log is the source of truth. The in-memory index is a query cache,
-rebuilt from the log on demand.
+Storage layout: every conversation is a folder of its own,
+``~/.openprogram/conversations/<id>/``, with ``record.sqlite`` as the only
+truth and the files it names beside it. ``~/.openprogram/catalog.sqlite`` and
+``search.sqlite`` are made from the records and can be deleted.
+``docs/reference/design/runtime/session/conversation-record.html``
 """
 from contextvars import ContextVar
 from typing import Optional, TYPE_CHECKING
@@ -44,7 +35,7 @@ from typing import Optional, TYPE_CHECKING
 # see README). The top-level package re-exports the historical public
 # surface so ``from openprogram.state.store import SessionStore`` etc. keep
 # working unchanged after the physical regroup.
-from .session import NodeStore, SessionLog, SessionMemoryIndex, SessionNodeWriter
+from .session import NodeStore, SessionNodeWriter
 # Provenance read-layer — the LLM-free seam memory maps from
 # (docs/design/memory/entity-session-cache.md §5).
 from .session import (
@@ -98,8 +89,6 @@ def session_scope(store, session_id: str):
 
 __all__ = [
     "NodeStore",
-    "SessionLog",
-    "SessionMemoryIndex",
     "SessionNodeWriter",
     "SessionStore",
     "default_store",

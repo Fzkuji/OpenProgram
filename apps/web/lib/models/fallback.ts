@@ -42,7 +42,7 @@ export async function resend(sessionId: string, replyId: string): Promise<void> 
   await api.retryChat(sessionId, replyId);
   const [{ useSessionStore }, { setRunActive }, { sendRuntimeCommand }] = await Promise.all([
     import("@/lib/session-store"),
-    import("@/lib/runtime-bridge/session/chat-handlers"),
+    import("@/lib/chat/run/run-slot"),
     import("@/lib/runtime-bridge/session/session-load"),
   ]);
   if (useSessionStore.getState().currentSessionId === sessionId) setRunActive(true);

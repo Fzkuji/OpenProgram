@@ -148,7 +148,7 @@ def session_glance(db, session_id: str) -> dict:
     running = next((row for row in reversed(calls) if row.get("status") == "running"
                     and float(row.get("timestamp") or 0) >= newest - 1), None)
     return {
-        "turns": sum(node.is_user() for node in db.get_nodes(session_id) if node.id in on_branch),
+        "turns": sum(node.is_user() for node in db.graph(session_id).messages() if node.id in on_branch),
         "prompt": _prompt(str((prompt or {}).get("content") or "")),
         "reply": _end_of(_plain(str((reply or {}).get("content") or "")), REPLY_CHARS),
         "started_at": (reply or {}).get("started_at"),

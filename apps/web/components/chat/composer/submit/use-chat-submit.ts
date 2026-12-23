@@ -23,13 +23,14 @@
  * free at once. The send queue waits until the server releases the turn.
  * Server cancelled still wins on reload.
  */
+import { executionStops, sendStops } from "@/lib/chat/run/stop-records";
 import { sendExecutionCancel, sendRequestCancel } from "@/lib/execution/cancel-execution";
 import { getPendingUserRequestId, type SendRejection } from "@/lib/chat/send/pending-user-text";
 import { useCallback, useEffect } from "react";
 
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
-import { stopOverlay } from "@/lib/chat/transcript/apply-transcript-update";
-import { getSocket, runtimeState } from "@/lib/runtime-bridge/state";
+import { stopOverlay } from "@/lib/chat/transcript/model/apply-transcript-update";
+import { getSocket } from "@/lib/net/ws/socket";
 import { parseFunctionInvocation } from "@/lib/execution/function-invocation";
 import { showToast } from "@/lib/format-utils/toast";
 import { awaitingAdmission } from "@/lib/chat/send/chat-admission";
@@ -55,7 +56,7 @@ import { resolveFnFormSessionId } from "../modes/fn-form/session-target";
 import type { SubmittedAttachments, useComposerAttachments } from "../attach/use-composer-attachments";
 import type { useSlashMenu } from "../slash/use-slash-menu";
 import type { FunctionDispatcher } from "../modes/fn-form/use-function-dispatch";
-import { isSettled } from "@/lib/chat/transcript/row-status";
+import { isSettled } from "@/lib/chat/transcript/model/row-status";
 import { operationCancelCommand } from "@/lib/chat/run/run-operation";
 
 type Attachments = ReturnType<typeof useComposerAttachments>;
@@ -808,7 +809,7 @@ export function stopSession(
   //    (a reconnect's run state may hand over the ids alone).
   const cancelSent = Boolean(executionId);
   if (executionId) {
-    runtimeState._optimisticCancels[commandId] = {
+    executionStops[commandId] = {
       sessionId: targetSessionId,
       task: { ...task },
       messageId: optimisticMessage?.id,
@@ -817,7 +818,7 @@ export function stopSession(
     // A transport exception does not establish that the run stopped.
     const sent = sendExecutionCancel(send, executionId, typeof expectedVersion === "number" ? expectedVersion : 0, commandId);
     if (!sent) {
-      delete runtimeState._optimisticCancels[commandId];
+      delete executionStops[commandId];
       showToast("Could not send the stop request. The task may still be running; reconnect and try again.", { tone: "error" });
       // Keep the task, reply and queue intact so Stop remains retryable.
       return;
@@ -832,7 +833,7 @@ export function stopSession(
     const requestId = task.client_request_id || getPendingUserRequestId(targetSessionId);
     const byRequest = Boolean(requestId)
       && sendRequestCancel(send, targetSessionId, requestId as string, commandId);
-    runtimeState._optimisticStops[targetSessionId] = {
+    sendStops[targetSessionId] = {
       ...(requestId ? { clientRequestId: requestId } : {}),
       ...(task.msg_id ? { targetMessageId: task.msg_id } : {}),
       messageId: optimisticMessage?.id,

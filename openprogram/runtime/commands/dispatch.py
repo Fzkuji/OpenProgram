@@ -34,15 +34,24 @@ class InvokeResult:
     raw_args: str = ""                   # text after the command name, verbatim
 
 
+def _workdir(session_id: str) -> Optional[str]:
+    from openprogram.host import runtime_facts
+
+    return runtime_facts.session_workdir(session_id) if session_id else None
+
+
 def invoke(
     text: str, *,
     session_id: str = "",
     cwd: Optional[str] = None,
+    project: Any = None,
 ) -> InvokeResult:
     """Resolve the typed ``text`` against the registry and produce an
     :class:`InvokeResult`. ``text`` may be ``"/review src/foo.py"``
     or ``"review src/foo.py"`` (with or without leading slash) and
-    may include a source prefix like ``"(user)review"``.
+    may include a source prefix like ``"(user)review"``. ``project`` is the
+    folder whose commands and skills count besides; by default that of the
+    project ``session_id`` belongs to.
     """
     s = (text or "").strip()
     if not s:
@@ -51,7 +60,11 @@ def invoke(
         s = s[1:]
     # Split off args from the (possibly tagged) head.
     head, _, rest = s.partition(" ")
-    spec = _reg.resolve(head)
+    if project is None and session_id:
+        from openprogram.state.store.project.current import current_folder
+
+        project = current_folder(session_id)
+    spec = _reg.resolve(head, project=project)
     if spec is None:
         return InvokeResult(
             ok=False, kind="error",
@@ -99,7 +112,7 @@ def invoke(
     env = {
         "OPENPROGRAM_COMMAND_DIR": str(Path(spec.path).parent) if spec.path else "",
         "OPENPROGRAM_SESSION_ID": session_id or "",
-        "OPENPROGRAM_CWD": str(cwd or os.getcwd()),
+        "OPENPROGRAM_CWD": str(cwd or _workdir(session_id) or project or os.getcwd()),
     }
     rendered = _tpl.render(
         spec.raw.body,

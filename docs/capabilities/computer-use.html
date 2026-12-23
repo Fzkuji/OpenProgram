@@ -44,7 +44,7 @@ computer_use(type="window", app="Calculator", action="click", args={"element": 1
 <tbody>
 <tr><th scope="row">Result</th><td><code translate="no">Done: …</code>, then a diff of the tree: <code translate="no">-</code> disappeared, <code translate="no">+</code> new or changed</td></tr>
 <tr><th scope="row">Element numbers</th><td>Stable while the element stays, new elements get unused numbers. When an app replaces its elements, the tool finds the same control under its number. A number is valid only on the target that printed it.</td></tr>
-<tr><th scope="row">Limits</th><td>Trees 1500 elements, screenshots 1568 pixels on the long side. <code translate="no">full=true</code> on <code translate="no">get_state</code> returns the whole tree.</td></tr>
+<tr><th scope="row">Limits</th><td>Trees 1500 elements, screenshots 1568 pixels on the long side, fewer for Claude models before 4.7, so that no provider scales them again and a pixel the model names is that pixel of the screen. <code translate="no">full=true</code> on <code translate="no">get_state</code> returns the whole tree.</td></tr>
 <tr><th scope="row">Settling</th><td>At least 0.3 s, until the tree stops changing, at most 1.5 s; 5 s while a spinner or progress bar shows</td></tr>
 <tr><th scope="row">Sparse windows</th><td>Fewer than 12 elements (games, canvas editors, remote desktops, some Electron apps): the state also lists text read off the screenshot, such as <code translate="no">"New Game" at (160, 215), 120x30</code>, and textless icons as outlines like <code translate="no">(112, 169), 55x56</code>. Recognition runs on the Mac, preferred languages first, per screenshot.</td></tr>
 </tbody>

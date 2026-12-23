@@ -48,7 +48,7 @@ from .fork import copy, fork
 from .nodes import Changes, File, Item, Message, NewPart, Node, Operation, Part, Row
 from .packing import brief_of
 from .record import Record, conversations_root, folder_name, is_deleted, open_record, visit, watch
-from .removal import clean, copies_of, delete, finish_deletions, purge, remove, restore, sweep_files
+from .removal import COPIED, clean, copies_of, delete, finish_deletions, purge, remove, restore, sweep_files
 from .salvage import Salvaged, repair, salvage
 from .schema import INPUT, OUTPUT, PRINTED, SEEN_INPUT, SEEN_OUTPUT
 from .write import ANY, Write
@@ -56,7 +56,7 @@ from .write import ANY, Write
 __all__ = [
     "ANY", "Busy", "Changes", "Damaged", "Deleted", "File", "INPUT", "Item", "Kept", "Message", "NeedsNewer", "NewPart",
     "Node", "NotSaved", "OUTPUT", "Operation", "PRINTED", "Packed", "Part", "Purged", "Record", "Row", "SEEN_INPUT", "SEEN_OUTPUT",
-    "Salvaged", "StoreError", "Watcher", "Write", "brief_of", "clean", "close_all", "conversations_root", "copies_of", "copy",
+    "COPIED", "Salvaged", "StoreError", "Watcher", "Write", "brief_of", "clean", "close_all", "conversations_root", "copies_of", "copy",
     "delete", "export", "finish_deletions", "folder_name", "fork", "import_record", "is_deleted", "open_record", "purge",
     "put_in_place", "remove", "repair", "restore", "salvage", "sweep_files", "visit", "watch",
 ]

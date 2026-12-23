@@ -97,7 +97,7 @@ def test_unpin_writes_none(chat):
     _set({"session_id": "s1", "message_id": "u1", "pinned": True})
     _set({"session_id": "s1", "message_id": "u1", "pinned": False})
 
-    assert _metadata(store, "u1")["chapter"] is None
+    assert _metadata(store, "u1").get("chapter") is None
     assert frames[-1]["data"]["chapter"] is None
 
 

@@ -5,7 +5,6 @@ import json
 import logging
 import re
 import time
-from contextlib import nullcontext
 from typing import Any
 
 from openprogram.state.safeguards.dlp import get_dlp_engine
@@ -223,11 +222,9 @@ def export_local_sessions_to_mesh(
         sid = str(row.get("id") or "").strip()
         if not _is_safe_mesh_id(sid):
             continue
-        # Every recent conversation is read whole here; none of them stays in memory for it.
-        with ss.passing_through(sid) if hasattr(ss, "passing_through") else nullcontext():
-            res = _export_listed_session(
-                ss, st, row, sid, max_messages=max_messages_per_session,
-            )
+        res = _export_listed_session(
+            ss, st, row, sid, max_messages=max_messages_per_session,
+        )
         exp = int(res.get("exported") or 0)
         if exp > 0:
             sessions_touched += 1

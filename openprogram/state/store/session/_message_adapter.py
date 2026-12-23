@@ -18,10 +18,10 @@ import json
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from openprogram.state.store.session.files.node_index import UNREAD, UnreadDict
+from openprogram.state.store.session.unread import UNREAD, UnreadDict
 from openprogram.state.store.session.nodes import MODEL_CALL, Call, ROLE_USER, ROLE_LLM, ROLE_CODE, call_as_read
 from openprogram.state.store.session.reading.parts import extra_of
 
@@ -243,6 +243,15 @@ class _RowTexts:
         return "extra" in (self.node.metadata or {})
 
 
+def _summary_to_msg(node: Call, session_id: str) -> dict:
+    """``_node_to_msg`` of a summary; which messages it stands for is read when somebody asks."""
+    metadata = node.metadata
+    if not isinstance(metadata, UnreadDict) or not metadata.unread("covers_ids"):
+        return _node_to_msg(node, session_id)
+    known = replace(node, metadata={key: metadata[key] for key in metadata if key != "covers_ids"})
+    return UnreadDict({**_node_to_msg(known, session_id), "covers_ids": UNREAD}, metadata.source, metadata.prefix)
+
+
 def _node_to_outline(node: Call, session_id: str, *, askable: bool = True) -> dict:
     """``_node_to_msg``'s row for a reader that needs the shape of the
     conversation: every field is there, but ``content``, ``extra`` and the
@@ -277,7 +286,7 @@ def _node_to_outline(node: Call, session_id: str, *, askable: bool = True) -> di
 
 #: Marks that make a call more than one of its reply's calls.
 _OWN_ROW = frozenset({
-    "covers_ids", "display", "execution_control", "extra", "function", "kind", "rewound", "role", "source", "structural",
+    "covers_ids", "display", "execution_control", "extra", "function", "kind", "role", "source", "structural",
     "type",
 })
 
@@ -293,7 +302,7 @@ class TranscriptOutline:
     #: from by its conversation edge or by a message, and that carry no mark. They
     #: are nine tenths of a long conversation and each is only drawn in its reply.
     calls: dict[str, list[str]]
-    #: Node id → its place in the store's order.
+    #: Node id → its number, which says its place in the store's order.
     order: dict[str, int]
 
 
@@ -324,7 +333,7 @@ def outline(nodes: list[Call], in_conversation: Callable[[Call], bool], hidden: 
             rows.append(_node_to_outline(node, session_id, askable=(
                 node.role == ROLE_CODE or not _TEXT_ASKED_FOR.isdisjoint(metadata)
                 or metadata.get("source") == "agent_spawn")))
-    return TranscriptOutline(rows, calls, {node.id: at for at, node in enumerate(nodes)})
+    return TranscriptOutline(rows, calls, {node.id: node.seq for node in nodes})
 
 
 def _row_to_session(row: dict) -> dict[str, Any]:

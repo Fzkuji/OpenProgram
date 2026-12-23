@@ -21,6 +21,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from openprogram.operations.mesh.ending import end_tasks
 from openprogram.operations.mesh.p2p_nat import (
     NatProfile,
     auto_map_router_tcp_port_async,
@@ -411,10 +412,7 @@ class P2PTCPTransport:
         self._loop = None
         ka = self._keepalive_task
         self._keepalive_task = None
-        if ka is not None and not ka.done():
-            ka.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait_for(ka, timeout=0.3)
+        await end_tasks([ka], timeout=0.3)
         srv4, srv6 = self._server4, self._server6
         self._server4 = None
         self._server6 = None
@@ -439,12 +437,7 @@ class P2PTCPTransport:
             if tmpf is not None:
                 with contextlib.suppress(Exception):
                     tmpf.close()
-        for t in tasks:
-            if not t.done():
-                t.cancel()
-        for t in tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait_for(t, timeout=0.3)
+        await end_tasks(tasks, timeout=0.3)
         for w in writers:
             if not w.is_closing():
                 w.close()

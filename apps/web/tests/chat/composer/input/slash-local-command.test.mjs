@@ -17,19 +17,28 @@ installLoader({ stubs: {
     "useSessionStore.getState = () => state;",
   ].join("\n"),
   "@/lib/abilities/skills-store": [
-    "const state = { skills: [{ name: 'x' }], fetchSkills() {} };",
+    "const state = globalThis.__skillsState = { skills: [{ name: 'x' }], changes: 0, fetchSkills() {} };",
     "export const useSkills = (select) => select(state);",
+    "export const skillHref = (name) => `/skills/${name}`;",
   ].join("\n"),
   "@/lib/tabs/center-tabs-store": "export const useCenterTabs = { getState: () => ({ openDraftSessionTab: () => 'local_x' }) };",
   "@/lib/runtime-bridge/session/conversations": "export const newSession = () => {};",
   "@/lib/format-utils/toast": "export const showToast = () => {};",
   "@/lib/i18n": "export const translateText = (en) => en;",
+  "@/lib/nav/navigate": "export const navigate = (path) => (globalThis.__navigated ??= []).push(path);",
   "@/lib/chat/rewind/rewind-actions": "export const openRewindPicker = () => {};",
 } });
 installDom();
+const read = [];
 globalThis.fetch = async (url) => ({
-  ok: true,
-  json: async () => (String(url) === "/api/commands"
+  ok: read.push(String(url)) > 0,
+  json: async () => (String(url).startsWith("/api/commands?")
+    ? {
+        commands: [{ name: `of-${new URL(url, "http://x").searchParams.get("session_id")}`, source: "project",
+          source_label: "(project)", description: "", argument_hint: "", user_invocable: true, hidden: false, type: "prompt" }],
+        untrusted_skills: [{ name: "deploy", description: "Ships it", source: "project", project_id: "p1" }],
+      }
+    : String(url) === "/api/commands"
     ? {
         commands: [
           { name: "goal", source: "builtin", source_label: "Built-in", description: "Goal",
@@ -56,6 +65,7 @@ async function mountMenu(boundSessionId = null, opts = {}) {
       textareaRef,
       boundSessionId,
       outsideHarness: opts.outsideHarness ?? false,
+      chat: opts.chat,
       send: (frame) => { frames.push(frame); return true; },
     });
     return null;
@@ -65,7 +75,12 @@ async function mountMenu(boundSessionId = null, opts = {}) {
     if (opts.focused) hook.current.setFocused(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
-  return { hook, frames, view };
+  const type = async (change) => {
+    Object.assign(opts, change);
+    await view.rerender(createElement(Probe));
+    await view.act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  return { hook, frames, view, type };
 }
 
 test("a local command from a draft goes through the composer's send, not a bare frame", async () => {
@@ -123,4 +138,41 @@ test("useSlashMenu hides and does not dispatch /sandbox on an external harness",
   assert.equal(native.hook.current.matches.some((c) => c.name === "/sandbox"), true);
   assert.equal(native.hook.current.runCommand("/sandbox", submitter), "ran");
   await native.view.unmount();
+});
+
+test("the commands are those of the chat's project, read again only when a / is typed", async () => {
+  read.length = 0;
+  const { hook, view, type } = await mountMenu("A", { chat: { sessionId: "A", projectId: null } });
+  hook.current.setFocused(true);
+  assert.deepEqual(read, ["/api/commands?session_id=A"]);
+  await type({ input: "/" });
+  assert.ok(hook.current.matches.some((c) => c.name === "/of-A"));
+
+  // Going to a chat of another project reads nothing until the menu is wanted.
+  await type({ input: "", chat: { sessionId: "B", projectId: null } });
+  await type({ input: "hello" });
+  assert.equal(read.length, 1);
+  await type({ input: "/" });
+  assert.deepEqual(read.slice(1), ["/api/commands?session_id=B"]);
+  assert.ok(hook.current.matches.some((c) => c.name === "/of-B"));
+  assert.ok(!hook.current.matches.some((c) => c.name === "/of-A"));
+  await type({ input: "/of" });
+  assert.equal(read.length, 2, "typing on reads nothing");
+
+  // A skill changed: the next / asks again.
+  globalThis.__skillsState.changes += 1;
+  await type({ input: "" });
+  assert.equal(read.length, 2);
+  await type({ input: "/" });
+  assert.equal(read.length, 3);
+  await view.unmount();
+});
+
+test("a skill of the project that is not trusted opens its page instead of running", async () => {
+  const { hook, view } = await mountMenu("A", { input: "/dep", focused: true, chat: { sessionId: "A", projectId: null } });
+  assert.match(hook.current.matches[0].description, /Not trusted yet/);
+  const submitter = { busy: false, sendChat: () => assert.fail("sent"), sendCommand: () => assert.fail("sent") };
+  assert.equal(hook.current.runCommand("/deploy", submitter), "ran");
+  assert.deepEqual(globalThis.__navigated, ["/skills/deploy"]);
+  await view.unmount();
 });

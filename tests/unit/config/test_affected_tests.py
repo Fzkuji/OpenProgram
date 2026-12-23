@@ -239,10 +239,12 @@ def test_cli_shared_sources_also_keep_their_existing_web_checks(tmp_path):
     files = _write(tmp_path, {
         "apps/web/lib/keybindings/core.ts": "",
         "apps/web/lib/vim/vim.ts": "",
+        "apps/web/lib/chat/transcript/model/rows.ts": "",
         "apps/web/tests/keys.test.mjs": "import '../lib/keybindings/core.ts';",
         "openprogram/state/user/keybinding_actions.json": "{}",
     })
     for change in ("apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
+                   "apps/web/lib/chat/transcript/model/rows.ts",
                    "openprogram/state/user/keybinding_actions.json"):
         selection = select([change], tmp_path, files)
         assert CLI_TEST in commands(selection, tmp_path) and not selection.uncovered
@@ -710,6 +712,18 @@ def test_a_result_holds_until_a_change_reaches_the_test(tmp_path: Path, monkeypa
     assert set(_proven(tmp_path, monkeypatch, [PLANNER], passed).python) == {ENGINE, LAYOUT}
 
 
+def test_no_result_holds_for_a_test_that_executed_the_change(tmp_path: Path, monkeypatch) -> None:
+    """However many did, and though imports do not lead to it: a choice may leave some out, a proof may not."""
+    from scripts.testing import executed_code
+
+    layout = dict.fromkeys([LAYOUT, *(f"tests/unit/test_{number}.py" for number in range(affected_tests.ENOUGH_TESTS + 5))], "executed it")
+    reached = executed_code.Reached(tests=layout, weight=dict.fromkeys(layout, 1.0), parts={"it": set(layout)}, recorded={*layout, ENGINE})
+    monkeypatch.setattr(executed_code, "reached_by", lambda *_arguments: reached)
+    passed = {"python": {ENGINE: "fast", LAYOUT: "fast"}}
+    reached.size = {LAYOUT: 1000}
+    assert set(_proven(tmp_path, monkeypatch, ["openprogram/runtime/planner.py"], passed).python) == {ENGINE}
+
+
 @pytest.mark.parametrize("path", [
     "tests/unit/conftest.py", "tests/unit/deep/er/conftest.py", "pyproject.toml", "uv.lock", "package-lock.json",
     "apps/web/package.json", "scripts/testing/affected_tests.py", "tests/support/loaded.py",
@@ -805,8 +819,14 @@ def test_the_gate_takes_more_processes_only_from_an_idle_machine(monkeypatch) ->
     assert "--maxprocesses=6" in command
 
 
-def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path) -> None:
+def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from types import SimpleNamespace
+
     from scripts.testing import gate
+
+    # Runs kept within one tick of the clock, which is up to 16 ms on Windows, keep their order.
+    monkeypatch.setattr(gate, "time", SimpleNamespace(time=time.time, time_ns=lambda tick=time.time_ns(): tick))
 
     def keep(branch: str, failed: list[str], environment: str = "here", files: tuple[str, ...] = ()) -> None:
         gate._keep_run(tmp_path, {"commit": branch, "environment": environment, "failed": failed,

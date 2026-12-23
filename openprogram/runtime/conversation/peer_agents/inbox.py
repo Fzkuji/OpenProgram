@@ -3,7 +3,7 @@
 When ``send_message(to="SID:HEAD")`` addresses a branch whose session is
 mid-turn (``run_control.is_turn_running``), delivering immediately would
 race the running turn for the same head. Instead the message is persisted
-here — ``<session-repo>/inbox.json``, same placement pattern as
+here — ``inbox.json`` in the conversation's folder, beside
 ``jobs.json`` (agent/job/store.py) — and the dispatcher drains the
 inbox at turn end (``_process_turn_once``), re-delivering each entry
 through the normal async delivery path so the usual auto-followup returns
@@ -394,11 +394,9 @@ def discard_tracked_job(job_id: str) -> bool:
     removed = False
     if not store.root_path.exists():
         return False
-    from openprogram.state.store.session.files.placement import iter_session_dirs
-    for sid, sdir in iter_session_dirs(store.root_path):
-        if store.state_file_at(sdir, "inbox.json").exists():
-            if discard_job(sid, job_id):
-                removed = True
+    for sid in store.catalog.with_document("inbox.json", open=True):
+        if discard_job(sid, job_id):
+            removed = True
     return removed
 
 
@@ -599,11 +597,8 @@ def sweep() -> None:
     global _seeded
     if not _seeded:
         from openprogram.state.store import default_store
-        from openprogram.state.store.session.files.placement import iter_session_dirs
         sessions = default_store()
-        root = sessions.root_path
-        found = {sid for sid, sdir in iter_session_dirs(root)
-                 if sessions.state_file_at(sdir, "inbox.json").exists()} if root.exists() else set()
+        found = sessions.catalog.with_document("inbox.json", open=True) if sessions.root_path.exists() else ()
         with _locks_master:
             _due.update(found)
         _seeded = True

@@ -92,17 +92,13 @@ def rewind_meta_updates(
     *,
     mode: str,
     target_branch_id: str | None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Meta written with the HEAD move and the values that undo that write."""
+) -> dict[str, Any]:
+    """The fields written with the move of the head."""
     edges = list(session.get("rewind_edges") or [])
     pending = session.get("pending_rewind_note") or {}
     if mode == "code":
         code_note = bool(session.get("pending_code_note"))
-        return (
-            {"pending_code_note": code_note or bool(plan.get("has_changes"))},
-            {"pending_code_note": code_note},
-        )
-    rollback = {"rewind_edges": edges, "pending_rewind_note": pending}
+        return {"pending_code_note": code_note or bool(plan.get("has_changes"))}
     forward = {"pending_rewind_note": _note_for_rewind(mode, plan, pending)}
     restored = mode != "conversation" and bool(plan.get("has_changes"))
     forward["rewind_edges"] = (edges + [{
@@ -119,7 +115,7 @@ def rewind_meta_updates(
         "status": "rewound",
         "sent": False,
     }])[-MAX_EDGES:]
-    return forward, rollback
+    return forward
 
 
 def _on_active_branch(edge: dict, session: dict) -> bool:
@@ -338,13 +334,12 @@ def _switch(
         }
         if from_branch and to_branch else None
     )
-    from openprogram.state.store.session.rewind_view import view_update
-    visibility = view_update(store, session_id, head, destination)
     try:
         moved = store.compare_and_set_head(
             session_id, head, destination,
             branch_update=branch_update,
-            meta_update={"rewind_edges": updated, "pending_rewind_note": pending_note, **visibility},
+            meta_update={"rewind_edges": updated, "pending_rewind_note": pending_note},
+            withdraw=True,
         )
     except ValueError as exc:
         return _refused(session_id, "unreadable", str(exc))

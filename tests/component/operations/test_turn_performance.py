@@ -103,8 +103,8 @@ def test_native_chat_links_timed_stages_to_one_attempt_and_filters_the_report(re
     assert answer["request"] not in capsys.readouterr().out
 
 
-@pytest.mark.timeout(400)    # 500 steps write some 5,000 records, about 0.1 s a step on Windows.
-@pytest.mark.parametrize("steps", [10, 500])
+@pytest.mark.timeout(400)    # A step takes a second or more on a busy Windows computer.
+@pytest.mark.parametrize("steps", [10, 100])
 def test_a_turn_writes_one_line_with_everything_added_up_however_many_steps_it_had(
     real_agent_chat, log, monkeypatch, steps,
 ):

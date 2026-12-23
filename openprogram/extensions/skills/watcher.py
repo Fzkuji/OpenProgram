@@ -7,7 +7,8 @@ callbacks only when they differ, so a change to a skill's other files
 costs a few ``stat`` calls. Without file events it looks every
 :data:`POLL_SECONDS`, and in any case every :data:`RESYNC_SECONDS`. A
 source root added later (a plugin's skills) is watched from the next
-pass; registering one signals the topic.
+pass; registering one signals the topic. Projects' skills are not watched:
+each listing of a conversation compares its project's files by ``stat``.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from openprogram.host._platform import changes
 from openprogram.host._platform.filesystem import deep_directory
 from openprogram.state.paths import in_state_dir
 
-from .loader import _source_dirs, _unchanged, change_time
+from .loader import _source_dirs, _unchanged, change_time, walk_skill_files
 
 _log = logging.getLogger(__name__)
 
@@ -51,12 +52,12 @@ def _walk() -> tuple[dict[str, float], dict[str, int], dict[str, tuple[int, int]
         if not root.exists():
             absent.append(str(root))
             continue
-        for folder, _names, names in os.walk(deep_directory(root)):
+        for folder, holds_skill in walk_skill_files(deep_directory(root)):
             try:
                 directories[folder] = change_time(os.stat(folder))
             except OSError:
                 continue
-            if "SKILL.md" not in names:
+            if not holds_skill:
                 continue
             path = os.path.join(folder, "SKILL.md")
             try:

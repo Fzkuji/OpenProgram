@@ -226,7 +226,13 @@ def run(command: str, *, cwd: str | None, run_command: str, tty: bool, yield_ms:
     from openprogram.host.processes import current_owner
 
     session_id, _, _ = current_owner()
-    store = ProcessStore()
+    with ProcessStore().held() as store:
+        return _run(store, session_id, command, cwd=cwd, run_command=run_command, tty=tty, yield_ms=yield_ms,
+                    shown_cwd=shown_cwd, title=title, on_update=on_update)
+
+
+def _run(store: ProcessStore, session_id: str, command: str, *, cwd, run_command, tty, yield_ms,
+         shown_cwd, title, on_update) -> Reply:
     note = make_room(store, session_id)
     started = time.monotonic()
     record = start(command, cwd=cwd, store=store, tty=tty, run_command=run_command)
@@ -263,7 +269,11 @@ def find(store: ProcessStore, process_id: str) -> dict | None:
 
 
 def write(process_id: str, chars: str, yield_ms: int | None) -> Reply:
-    store = ProcessStore()
+    with ProcessStore().held() as store:
+        return _write(store, process_id, chars, yield_ms)
+
+
+def _write(store: ProcessStore, process_id: str, chars: str, yield_ms: int | None) -> Reply:
     record = find(store, process_id)
     if record is None:
         raise LookupError(f"no command session {process_id} in this conversation")

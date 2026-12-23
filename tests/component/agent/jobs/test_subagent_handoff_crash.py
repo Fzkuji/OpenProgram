@@ -80,7 +80,6 @@ def world(tmp_path, monkeypatch):
 def _open(world, *, busy: bool) -> Any:
     """This process's own stores, as a new Worker opens them."""
     import openprogram.runtime.conversation.run_control as run_control
-    from openprogram.runtime.context import session_database
     from openprogram.runtime.jobs import notices
     from openprogram.runtime.jobs.runner import shared
     from openprogram.state import store as store_pkg
@@ -88,7 +87,6 @@ def _open(world, *, busy: bool) -> Any:
     from openprogram.state.store.session.session_store import SessionStore
 
     store = SessionStore(world.root)
-    session_database.default_store = lambda: store
     session_store.default_store = lambda: store
     store_pkg.default_store = lambda: store
     shared._broadcast = lambda *a, **k: None

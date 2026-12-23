@@ -1,7 +1,7 @@
 """Public contract: application-owned session storage and project identity.
 
-Bound conversations live under the configured state root, grouped by a
-stable project id. Working folders are locations, not storage. Copies
+Bound conversations live under the configured state root and name their
+project by its stable id. Working folders are locations, not storage. Copies
 and same-path replacements do not inherit history.
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from openprogram.state.store.project import project_store as projects
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.conversations import put_in_project
 
 
 def _isolate(tmp_path: Path, monkeypatch) -> Path:
@@ -36,10 +37,8 @@ def test_bound_session_is_not_written_into_workdir(tmp_path, monkeypatch):
     store.create_session("s1", "main", project_path=str(workdir), title="notes")
     proj = projects.project_for_session("s1")
     assert proj is not None and not proj.is_default
-    nested = store.root_path / proj.id / "chats" / "s1"
-    assert (nested / "main.jsonl").is_file()
-    assert (nested / "main.jsonl").is_file()
-    assert not (workdir / ".openprogram" / "sessions" / "s1").exists()
+    assert store._session_dir("s1").is_relative_to(tmp_path / "state")
+    assert not (workdir / ".openprogram" / "sessions").exists()
     assert store.get_session("s1")["title"] == "notes"
 
 
@@ -100,8 +99,7 @@ def test_apply_default_workdir_does_not_fallback_when_bound_folder_missing(
     folder.mkdir()
     store.create_session("s1", "main", title="notes")
     proj = projects.resolve_project(folder)
-    projects.unbind_session("s1")
-    projects.bind_session("s1", proj.id)
+    put_in_project("s1", proj.id)
     store.update_session("s1", project_id=proj.id)
     store.append_message("s1", {
         "id": "u1", "role": "user", "content": "hi", "predecessor": None,
@@ -116,8 +114,6 @@ def test_apply_default_workdir_does_not_fallback_when_bound_folder_missing(
             self.workdir = path
 
     rt = Runtime()
-    assert (store.root_path / "default" / "chats" / "s1" / "main.jsonl").is_file() or (
-        store.root_path / proj.id / "chats" / "s1" / "main.jsonl").is_file()
     assert _workdir.project_workdir_for("s1") is None
     assert _workdir.apply_default_workdir(rt, "s1") is None
     assert rt.workdir is None

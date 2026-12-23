@@ -17,7 +17,7 @@ await build({
     contents: `export * from "./lib/desktop/embedded-window/embedded-window";
 export { LiveWindowView } from "./components/center-tabs/window/live-window-view";
 export { dispatchChanged } from "./lib/net/ws/changes";
-export { setSocket } from "./lib/runtime-bridge/state";`,
+export { setSocket } from "./lib/net/ws/socket";`,
     resolveDir: webPath,
   },
   bundle: true, format: "esm", jsx: "automatic", outfile: bundle,

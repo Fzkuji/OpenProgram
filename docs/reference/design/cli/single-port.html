@@ -47,6 +47,15 @@
 </tbody>
 </table>
 
+<h2 id="compressed-files">Compressed files</h2>
+<p>The build ends by writing a Brotli and a gzip file (<code translate="no">.br</code>, <code translate="no">.gz</code>) beside every script, style, JSON and SVG of <code translate="no">_next/static/</code>, from 500 bytes on (<code translate="no">apps/web/scripts/runtime/compress-static.mjs</code>). They belong to the export: the wheel, the App and a deployment copy them with it.</p>
+<dl class="pairs">
+<dt>Sending</dt><dd>A browser on another computer gets the file its <code translate="no">Accept-Encoding</code> prefers, Brotli first, as it lies on disk. Browsers accept Brotli over HTTPS only. A connection made on this computer gets the plain file. The Worker compresses none of these files while it runs.</dd>
+<dt>Pages</dt><dd>Compressed with gzip as they are sent. The content security policy allows a page's own scripts by their hashes, which the Worker takes from the page's text (<code translate="no">owner_auth.py</code>); from a compressed file it would allow none, and the page would stay empty.</dd>
+<dt>Cost</dt><dd>Brotli at its highest level takes about a minute of processor time for the whole export, spread over all cores. <code translate="no">.next/cache/compressed/</code> keeps the result by content, so a development deployment compresses only the files that changed. The export grows by 19 MB, and so does a download of the wheel or the App.</dd>
+<dt>Limit</dt><dd><code translate="no">python -m scripts.testing.perf first-screen</code> opens each main page and adds up every file it asks for up to its first screen, as it is sent. A development deployment runs it with the <a href="../ui/performance-architecture.html#gates">bundle budget</a>.</dd>
+</dl>
+
 <h2 id="identical-rebuilds">Identical rebuilds</h2>
 <p>One commit builds to the same export in any folder; on Windows, in the same folder. Updates and locally built versions share files by content, so a file that changed for no reason would be downloaded and stored again.</p>
 <table class="stack fixed">

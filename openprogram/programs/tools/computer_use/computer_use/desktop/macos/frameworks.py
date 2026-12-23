@@ -63,7 +63,6 @@ APP_DIRECTORIES = (
 
 MAX_NODES = 1500
 MAX_DEPTH = 60
-MAX_IMAGE_SIDE = 1568
 MAX_DRAG_STEPS = 24
 # A cell lies this many levels at most below the row that selects it.
 _ROW_DEPTH = 3

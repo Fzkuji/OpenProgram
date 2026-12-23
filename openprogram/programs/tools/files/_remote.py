@@ -75,9 +75,10 @@ def _emit(path: str, op: str) -> None:
 # ---- read ---------------------------------------------------------------
 
 
-def read(fs: RemoteFS, file_path: str, offset: int, limit: int) -> str:
+def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int] | None = None) -> Any:
     from . import read as local
     from ._edit_match import line_texts
+    from openprogram.models.providers.shared.image_scaling import mime_of
 
     path, err = resolve_remote(file_path)
     if err:
@@ -101,6 +102,10 @@ def read(fs: RemoteFS, file_path: str, offset: int, limit: int) -> str:
         finally:
             os.unlink(tmp.name)
         return out.replace(tmp.name, f"{host}:{path}")
+    if mime_of(data[:32]):
+        return local._read_image(path, len(data), lambda: data, region, shown=f"{host}:{path}")
+    if region is not None:
+        return local._NO_REGION.format(f"{host}:{path}")
     if (posixpath.splitext(path)[1].lower() in local._BINARY_EXTENSIONS
             or b"\0" in data[:8192]):
         import mimetypes

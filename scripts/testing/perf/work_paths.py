@@ -64,7 +64,7 @@ LIMIT_SECONDS = 90.0
 IDLE_WINDOWS = 5
 #: Of everything together, what grows neither with the time that passes nor with the
 #: programs installed beside OpenProgram, which the background looks for and asks.
-IN_ALL = ("records_folded", "files_opened", "bytes_read", "bytes_written", "fsyncs", "git_processes", "frame_bytes")
+IN_ALL = ("nodes_read", "files_opened", "bytes_read", "bytes_written", "fsyncs", "git_processes", "frame_bytes")
 #: What the page reads on a cold start, in the order the ``cold_start``
 #: scenario (``scenarios.py``) records them; ``{sid}`` is the open conversation.
 FIRST_READS = (

@@ -16,7 +16,7 @@ installLoader({
     "@/lib/chat/send/send-queue": "export const sendFromTranscript = (sessionId, text) => { (globalThis.__sentMessages ??= []).push({ sessionId, text }); return 'q1'; };",
     "@/lib/format-utils/toast": "export const showToast = () => {};",
     // The socket is open unless a test closes it; reopening calls the reconnect handlers.
-    "@/lib/runtime-bridge/state": "export const getSocket = () => ({ readyState: globalThis.__socketOpen === false ? 3 : 1 });",
+    "@/lib/net/ws/socket": "export const getSocket = () => ({ readyState: globalThis.__socketOpen === false ? 3 : 1 });",
     "@/lib/net/ws/change-bus": "export const onReconnected = (handler) => { (globalThis.__onReconnected ??= new Set()).add(handler); return () => globalThis.__onReconnected.delete(handler); };",
   },
   replace: {

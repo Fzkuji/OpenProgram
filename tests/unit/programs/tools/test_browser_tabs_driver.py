@@ -403,6 +403,22 @@ def test_an_unreadable_screenshot_gives_no_pixels():
     assert tabs._png_pixels_around(palette, (10.0, 10.0), 4) == b""
 
 
+def test_a_large_screenshot_is_scaled_and_its_points_are_those_of_the_page(driver, monkeypatch):
+    """The App captures device pixels: 3200 wide for a page of 1600. The model names pixels of the scaled image."""
+    import base64
+    tab = tabs.Tab(id="t1", window_id="main", tab_id="a", binding_id="b1")
+    image = base64.b64encode(_png(3200, 2000)).decode()
+    monkeypatch.setattr("openprogram.host.resources.desktop_link.request_bound_screenshot",
+                        lambda binding: {"ok": True, "image_data_url": f"data:image/png;base64,{image}"})
+    monkeypatch.setattr(driver, "_viewport", lambda tab: (_Page.url, [1600, 0, 0]))
+    shown, url, viewport = driver._capture(tab)
+    assert tabs._png_width(shown) == 1568
+    driver._record_shot(tab, shown, url, viewport, tab.last_write())
+    assert driver._screen_point(_Clickable(0), tab, {"x": 784, "y": 490}) == pytest.approx((800, 500))
+    # What decides whether a point still shows the same reads the scaled image, too.
+    assert tabs._same_around(shown, shown, (784, 490), 32)
+
+
 def test_both_readers_see_the_same_square():
     pytest.importorskip("Quartz")
     image = _filtered_png(40, 30, 4, lambda x, y: ((x * 7 + y * 13) & 255, (x * x + y) & 255, (x ^ y * 5) & 255, 255),

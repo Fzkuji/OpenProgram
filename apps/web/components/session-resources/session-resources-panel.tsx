@@ -202,16 +202,17 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
   const { locale } = useTranslation();
   const hasApplicationRow = rows.some(row => row.source === "application" && Boolean(row.applicationId));
   const appList = useApplicationList(hasApplicationRow);
+  const listedApps = appList?.applications, builtinApps = appList?.builtin;
   const exportableApps = useMemo(() => {
     const map = new Map<string, ApplicationRow>();
     if (!hasApplicationRow) return map;
-    const listed = Array.isArray(appList?.applications) ? appList.applications : [];
-    const builtin = Array.isArray(appList?.builtin) ? appList.builtin : [];
+    const listed = Array.isArray(listedApps) ? listedApps : [];
+    const builtin = Array.isArray(builtinApps) ? builtinApps : [];
     for (const appRow of applicationRows(listed, builtin, locale === "zh")) {
       if (exportable(appRow)) map.set(appRow.id, appRow);
     }
     return map;
-  }, [hasApplicationRow, appList?.applications, appList?.builtin, locale]);
+  }, [hasApplicationRow, listedApps, builtinApps, locale]);
   const installApplicationById = async (applicationId: string) => {
     const cached = exportableApps.get(applicationId);
     if (cached) {

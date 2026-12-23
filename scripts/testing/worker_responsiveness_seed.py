@@ -847,9 +847,8 @@ def _own_child(plan: dict) -> dict:
     """In the child process, whose ``HOME`` is the temporary one: write the conversations
     through the session store, as a chat turn writes them.
 
-    It holds the profile's worker lock while it writes, as the worker would: its
-    appends go to each conversation's ``main.jsonl``, and a worker already
-    running on the profile stops it."""
+    It holds the profile's worker lock while it writes, as the worker would: a
+    worker already running on the profile stops it."""
     from openprogram.host.worker.lock import WorkerLock
 
     lock = WorkerLock()

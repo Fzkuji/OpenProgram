@@ -6,7 +6,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Page</th><th scope="col">Covers</th></tr></thead>
 <tbody>
-<tr><th scope="row"><a href="storage.html">Data model</a></th><td>Layout on disk, log lines, fields, status values, interface</td></tr>
+<tr><th scope="row"><a href="storage.html">Data model</a></th><td>Layout on disk, a node in its record, run state, fields, status values, interface</td></tr>
 <tr><th scope="row"><a href="operations.html">Operations</a></th><td>Startup, create, write, update, name, list, delete, archive</td></tr>
 <tr><th scope="row"><a href="name.html">LLM title generation</a></th><td>Input, prompt, model, output contract</td></tr>
 <tr><th scope="row"><a href="context.html">Context</a></th><td><code translate="no">session_context</code> manager</td></tr>
@@ -14,8 +14,8 @@
 <tr><th scope="row"><a href="additional-working-directories.html">Additional working directories</a></th><td>Widening the fence for one session</td></tr>
 <tr><th scope="row"><a href="directory-references.html">Directory references</a></th><td>Folders and repositories every conversation reaches by name</td></tr>
 <tr><th scope="row"><a href="environments.html">Environments</a></th><td>Local, SSH and Docker execution</td></tr>
-<tr><th scope="row"><a href="storage-consistency.html">Storage consistency</a></th><td>Timestamp, snapshot and lock contracts</td></tr>
-<tr><th scope="row"><a href="conversation-record.html">Conversation record</a></th><td>The one SQLite file per conversation that will replace the logs: tables, writing, purging, interface</td></tr>
+<tr><th scope="row"><a href="storage-consistency.html">Storage consistency</a></th><td>The list across processes, branch records, stored values and locks</td></tr>
+<tr><th scope="row"><a href="conversation-record.html">Conversation record</a></th><td>The one SQLite file per conversation that holds everything: tables, writing, purging, interface, conversion of old conversations</td></tr>
 <tr><th scope="row"><a href="conversation-catalog.html">Conversation catalog and search</a></th><td>The list of all conversations and the search over them, made from the records</td></tr>
 <tr><th scope="row"><a href="external-import.html">Importing other agents</a></th><td>Claude Code and Codex transcripts as native sessions</td></tr>
 <tr><th scope="row"><a href="comparison.html">Management comparison</a></th><td>Claude Code, OpenCode, OpenClaw, OpenProgram</td></tr>

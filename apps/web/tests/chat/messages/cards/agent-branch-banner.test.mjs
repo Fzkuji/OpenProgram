@@ -21,7 +21,7 @@ globalThis.__opened = [];
 
 const { createElement: h } = await import("react");
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
-const { runtimeState } = await import("../../../../lib/runtime-bridge/state.ts");
+const { forgetConversationDetails, setConversationDetails } = await import("../../../../lib/chat/conversation-details.ts");
 const { AgentBranchBanner } = await import("../../../../components/chat/messages/cards/agent-branch-banner.tsx");
 const { SpawnedFromCard } = await import("../../../../components/chat/messages/cards/spawned-from-card.tsx");
 
@@ -39,11 +39,11 @@ let view;
 afterEach(async () => {
   await view?.unmount(); view = undefined;
   globalThis.__opened = [];
-  delete runtimeState.conversations.s1;
+  forgetConversationDetails("s1");
 });
 
 async function banner(conversation) {
-  runtimeState.conversations.s1 = { id: "s1", head_id: "agent-root", ...conversation };
+  setConversationDetails("s1", { head_id: "agent-root", ...conversation });
   useSessionStore.setState({ currentSessionId: "s1" });
   view = await render(h(AgentBranchBanner));
   return view.container;
@@ -65,14 +65,11 @@ test("a spawn from the conversation's root has no turn to go back to", async () 
 });
 
 test("the Spawned-from card leaves the way back to the banner once the load names the branch", async () => {
-  runtimeState.conversations.s1 = { id: "s1" };
   const msg = { id: "agent-root", role: "user", content: "", spawnedFrom: { callerId: "spawn-reply", label: "Main" } };
   view = await render(h(SpawnedFromCard, { msg }));
   const button = view.container.querySelector("button");
   await view.act(async () => button.click());
   assert.deepEqual(globalThis.__opened, [["s1", "spawn-reply"]]);
-  runtimeState.conversations.s1 = { id: "s1", spawned_branch: SPAWNED };
-  // The load publishes its rows with the branch it names.
-  await view.act(async () => useSessionStore.setState({ messageOrder: { s1: ["agent-root"] } }));
+  await view.act(async () => setConversationDetails("s1", { spawned_branch: SPAWNED }));
   assert.equal(view.container.querySelector("button"), null);
 });

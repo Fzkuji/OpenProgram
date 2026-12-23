@@ -10,7 +10,7 @@ import pytest
 
 from openprogram.state.store.catalog import Search
 from openprogram.state.store.catalog import search as search_module
-from openprogram.state.store.record import OUTPUT, SEEN_OUTPUT, Record, copy, open_record, put_in_place, remove, restore
+from openprogram.state.store.record import OUTPUT, SEEN_OUTPUT, Busy, Record, copy, open_record, put_in_place, remove, restore
 from openprogram.state.store.record.nodes import NewPart
 from tests.support.conversation_catalog import conversation, ids, index
 from tests.support.conversation_record import build, call, reply, result, summary, user
@@ -36,7 +36,7 @@ def test_words_beginnings_and_pieces_in_messages_and_calls(root: Path, search: S
     for query, expected in {
             "麻婆": ["u1"], "麻": ["a", "u1"], "豆瓣酱": ["u1"], "douban": ["u1"], "banji": ["u1"], r"douban.{5}": ["u1"],
             "zirconium": ["k"], "irconi": ["k"], "grep -rn zirc": ["k"], "rn grep": [], "スト": ["k"], "ト": ["k"], "한국": ["k"],
-            "textual second": [], r"textual\ssecond": ["k"], "foo_bar()": ["a"], "bar(": ["a"], "it's": ["a"], "`": ["a"],
+            "textual second": ["k"], r"textual\ssecond": ["k"], "foo_bar()": ["a"], "bar(": ["a"], "it's": ["a"], "`": ["a"],
             "ready|zircon.*": ["k", "a"], r"\(\)": ["a"], "command": [], "thoughts": [], "nothing": [], "  ": [],
             "酱 dou": ["u1"], "麻香 扑": []}.items():
         found = search.find(query)
@@ -242,6 +242,32 @@ def test_a_word_nobody_wrote_is_not_looked_for_by_reading(
         assert search.find(query) == ([], True)
 
 
+def test_a_word_is_found_by_the_index_alone(root: Path, search: Search, monkeypatch: pytest.MonkeyPatch) -> None:
+    search.update(conversation(root, "c", "needle"))
+    asked: list[str] = []
+    ask = search._ask
+    monkeypatch.setattr(search, "_ask", lambda statement, *rest: (asked.append(statement), ask(statement, *rest))[1])
+    assert _found(search, "needle")
+    texts = [statement for statement in asked if " MATCH " not in statement]
+    assert len(asked) > len(texts) and texts == ["SELECT number, id FROM conversation"]
+
+
+def test_an_index_that_is_locked_is_kept(root: Path, search: Search) -> None:
+    """A lock is not damage: the file stays, and answers what it held."""
+    record = conversation(root, "c", "needle")
+    search.update(record)
+    before = os.stat(search.path).st_ino
+    other = Search(root)
+    with other.write(durable=False):
+        record_of_more = conversation(root, "d", "needle too")
+        with pytest.raises(Busy):
+            search.update(record_of_more, wait=0.05)
+        assert ids(search.find("needle").hits)
+    search.update(record_of_more)
+    assert os.stat(search.path).st_ino == before and len(_found(search, "needle")) == 2
+    other.close()
+
+
 def test_two_that_index_the_same_write_it_once(root: Path, search: Search) -> None:
     record = conversation(root, "c", "needle")
     other = Search(root)
@@ -301,7 +327,8 @@ def test_a_rebuild_equals_what_was_kept(root: Path, search: Search) -> None:
     assert search.update(record) and index(search) == kept
 
 
-def test_what_an_import_corrects_is_indexed_anew(root: Path, search: Search) -> None:
+@pytest.mark.parametrize("later", [False, True], ids=["at once", "after another change"])
+def test_what_an_import_corrects_is_indexed_anew(root: Path, search: Search, later: bool) -> None:
     record = conversation(root, "c")
     with record.write() as w:
         node = w.node("i", "llm", attrs={"source": "codex:1"})
@@ -310,6 +337,9 @@ def test_what_an_import_corrects_is_indexed_anew(root: Path, search: Search) -> 
     search.update(record)
     with record.write() as w:
         w.correct(node, parts={0: NewPart("text", "clean after"), 1: None})
+    if later:
+        with record.write() as w:
+            w.set(node, attrs={"model": "m"})
     search.update(record)
     assert _found(search, "secretword") == _found(search, "second") == [] and _found(search, "clean") == ["i"]
 

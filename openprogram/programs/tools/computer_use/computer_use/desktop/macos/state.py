@@ -4,13 +4,15 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from openprogram.models.providers.shared.image_scaling import screenshot_scale
+
 from ..cross_platform import audio
 from ..cross_platform import ocr
 from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, ComputerUseError, NotDispatched,
     Observation, Report, claim_line, claimed, check_cancelled as _check_cancelled, save_recording as _save_recording,
     window_node_count as _window_node_count)
 from ..cross_platform.tree import _BIDI_MARKS, diff, leave_out, number, role_name, snapshot
-from .frameworks import (BUSY_MAX, FILE_PANEL_NOTE, FILE_PANEL_OPEN_NOTE, MAX_IMAGE_SIDE, MAX_NODES, QUICK_NODES,
+from .frameworks import (BUSY_MAX, FILE_PANEL_NOTE, FILE_PANEL_OPEN_NOTE, MAX_NODES, QUICK_NODES,
     SETTLE_MAX, SETTLE_MIN, WindowState, _BUSY_ROLES, _CLAIMED_ROLES, _log, _unlocked)
 from .geometry import live_frame
 from .accessibility import _await
@@ -80,7 +82,8 @@ class WindowReading:
         if match is None:
             return None, 1.0
         rx, ry, rw, rh = region if region else (0.0, 0.0, width, height)
-        scale = min(self._backing_scale(frame), MAX_IMAGE_SIDE / max(rw, rh, 1))
+        backing = self._backing_scale(frame)
+        scale = backing * screenshot_scale(rw * backing, rh * backing)
         config = sc.SCStreamConfiguration.alloc().init()
         if region:
             config.setSourceRect_(((rx, ry), (rw, rh)))

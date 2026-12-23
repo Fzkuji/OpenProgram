@@ -97,7 +97,6 @@ _TURN_MODULES = (
     "openprogram.runtime.permissions.attended",
     "openprogram.runtime.permissions.tool_authority",
     "openprogram.state.project_commit",
-    "openprogram.state.store.session.context_commit",
     "openprogram.state.subagent_envelope",
     # What the model is given.
     "openprogram.runtime.context.engine",

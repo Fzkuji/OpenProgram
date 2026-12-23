@@ -12,7 +12,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getActivityRoster, type ActivityRoster } from "@/lib/net/execution/activity-roster-client";
 import { branchParam, branchesAsked, type ExecutionBranch } from "@/lib/execution/execution-branches";
-import { activityReadIsFresh, lastActivityRead, activityReadStart, rememberActivityRead } from "@/lib/execution/activity-reads";
+import { activityReadIsFresh, lastActivityRead, activityReadStart, onRunMoves, rememberActivityRead, type RunStep } from "@/lib/execution/activity-reads";
 import { useChanged } from "@/lib/net/ws/changes";
 
 /** Changes that arrive in a burst are read once, a second after the last read. */
@@ -50,7 +50,7 @@ export function useAgentRoster(active: boolean, sessionId: string | null, branch
       const gap = GAP_MS - (Date.now() - lastAt);
       if (gap > 0) { later(gap); return; }
       reading = true; dirty = false; lastAt = Date.now();
-      const startedAt = activityReadStart();
+      const startedAt = activityReadStart(sessionId);
       let failed = false;
       try {
         const of = askedBranches.current;
@@ -75,14 +75,17 @@ export function useAgentRoster(active: boolean, sessionId: string | null, branch
     const onUpdate = () => { void read(); };
     if (!activityReadIsFresh("roster", sessionId) || lastActivityRead<RosterRead>("roster", sessionId)?.asked !== asked) void read();
     reader.current = onUpdate;
-    window.addEventListener("op:execution-update", onUpdate);
-    window.addEventListener("op:job-status", onUpdate);
+    // A step of the conversation's own run says nothing of its helpers. A
+    // helper's run is a Job (`j_`), also one that works in this conversation.
+    const stopMoves = onRunMoves(sessionId, (step: RunStep | null) => {
+      const run = step?.execution;
+      if (!run || run.session_id !== sessionId || run.parent_execution_id || run.execution_id.startsWith("j_")) onUpdate();
+    });
     return () => {
       alive = false; abort.abort();
       if (reader.current === onUpdate) reader.current = null;
       if (wait) clearTimeout(wait);
-      window.removeEventListener("op:execution-update", onUpdate);
-      window.removeEventListener("op:job-status", onUpdate);
+      stopMoves();
     };
   }, [active, sessionId, asked]);
   return held && held.sessionId === sessionId ? held.roster : lastActivityRead<RosterRead>("roster", sessionId) ?? EMPTY;

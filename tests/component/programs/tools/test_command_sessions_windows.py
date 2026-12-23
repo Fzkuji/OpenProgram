@@ -29,17 +29,14 @@ def test_the_supervisor_has_a_console_without_a_window(monkeypatch, tmp_path):
 
     seen = []
 
-    class Refused(RuntimeError):
-        pass
-
     def popen(*args, **options):
         seen.append(options)
-        raise Refused
+        raise OSError("refused")
 
     monkeypatch.setattr(processes, "current_owner", lambda: ("conversation", None, None))
     monkeypatch.setattr(sandbox, "resolve_policy", lambda *a, **k: None)
     monkeypatch.setattr(processes.subprocess, "Popen", popen)
-    with pytest.raises(Refused):
+    with pytest.raises(processes.SupervisorNotStarted):
         processes.start("echo hi", store=processes.ProcessStore(tmp_path / "processes.db"))
     [options] = seen
     assert options["creationflags"] & subprocess.CREATE_NO_WINDOW

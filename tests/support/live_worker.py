@@ -231,6 +231,9 @@ def live_worker(root: Path) -> Iterator[LiveWorker]:
     patch = pytest.MonkeyPatch()
     patch.setenv("OPENPROGRAM_DATA_DIR", str(state))
     patch.delenv("OPENPROGRAM_PROFILE", raising=False)
+    # The store of the process stays at the folder where it was first asked for: this Worker opens its own.
+    from openprogram.state.store.session import session_store
+    patch.setattr(session_store.shared, "_default_store", None)
 
     model = ScriptedModel()
     tools = ScriptedTools()

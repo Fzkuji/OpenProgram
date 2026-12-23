@@ -198,12 +198,50 @@ def point_branch(meta: dict, branch_id: str, *, expected_head: str | None, head:
     return True
 
 
-def record_on_line(refs: dict, target: str | None, nodes: dict, *, stop: set) -> str | None:
+def _before(nodes, node_id: str | None) -> str | None:
+    node = nodes.get(node_id) if node_id else None
+    return (getattr(node, "predecessor", None) or None) if node is not None else None
+
+
+def _fork_of(nodes, one: str | None, other: str | None) -> tuple[str | None, list[str]]:
+    """Where the lines that end at two messages part: the last message both hold,
+    and what ``one`` has behind it, newest first. Reads no more of either line than
+    the longer of the two parts, and ``one`` and that part when one line leads to the other."""
+    if one and other and one != other and _before(nodes, one) == other:
+        return other, [one]     # one message further, as every message a conversation adds: nothing else is read
+    ways: tuple[list[str], list[str]] = ([], [])
+    held: tuple[set[str], set[str]] = (set(), set())
+    at = [one, other]
+    while at[0] or at[1]:
+        for side in (0, 1):
+            cursor = at[side]
+            if not cursor:
+                continue
+            if cursor in held[side]:
+                at[side] = None     # a damaged line that leads to itself
+                continue
+            if cursor in held[1 - side]:
+                way = ways[0]
+                return cursor, way[:way.index(cursor)] if side else way
+            held[side].add(cursor)
+            ways[side].append(cursor)
+            at[side] = _before(nodes, cursor)
+    return None, ways[0]
+
+
+def leads_back(nodes, tip: str | None, target: str | None) -> bool:
+    """Whether ``target`` is on the line that ends at ``tip``."""
+    if not tip or not target:
+        return False
+    return tip == target or _fork_of(nodes, tip, target)[0] == target
+
+
+def record_on_line(refs: dict, target: str | None, own: list[str]) -> str | None:
     """The recorded branch a switch to ``target`` selects.
 
     The record whose head is ``target``; else the nearest record whose head
-    lies on ``target``'s own line above it, up to (not into) ``stop``, the
-    chain of the branch being left. Such a record is that line's branch and
+    lies on ``target``'s own line above it: ``own``, newest first, is what that
+    line does not share with the branch being left (:func:`own_line`). Such a record is that line's branch and
     is reused, moved down to ``target``: a switch back to a branch keeps its
     record (and its settings) even when its record fell behind its tip.
     ``None``: no record holds that line, and a new one is made.
@@ -216,16 +254,12 @@ def record_on_line(refs: dict, target: str | None, nodes: dict, *, stop: set) ->
     by_head: dict = {}
     for key, ref in live.items():
         by_head.setdefault(ref.get("head_id"), key)
-    node = nodes.get(target) if target else None
-    seen = {target}
-    cursor = getattr(node, "predecessor", None) if node is not None else None
-    while cursor and cursor not in seen and cursor not in stop and cursor != "ROOT":
-        seen.add(cursor)
-        if cursor in by_head:
-            return by_head[cursor]
-        node = nodes.get(cursor)
-        cursor = getattr(node, "predecessor", None) if node is not None else None
-    return None
+    return next((by_head[node_id] for node_id in own if node_id != target and node_id in by_head), None)
+
+
+def own_line(nodes, target: str | None, left: str | None) -> list[str]:
+    """The messages of ``target``'s line that the line ending at ``left`` does not hold, newest first."""
+    return _fork_of(nodes, target, left)[1]
 
 
 #: What a branch record keeps about the branch's own runs, beside its
@@ -268,19 +302,12 @@ def advance_branch(meta: dict, session_id: str, target: str | None, nodes: dict)
     refs[active_id] = {**refs.get(active_id, {}), "branch_id": active_id,
                        "head_id": source, "config": config}
     park_record(meta, refs, active_id)
-    cursor = target
-    target_chain = []
-    seen = set()
-    while cursor and cursor not in seen:
-        target_chain.append(cursor)
-        seen.add(cursor)
-        node = nodes.get(cursor)
-        cursor = node.predecessor if node is not None else None
+    meets, own = _fork_of(nodes, target, source)
     # Checking out another recorded branch is a switch even when that branch
     # leaves from this one's tip (a scheduled task's): this one stays where it is.
     other = any(key != active_id and ref.get("head_id") == target and ref.get("status") != "aborted"
                 for key, ref in refs.items())
-    continues = not other and (source is None or source in target_chain)
+    continues = not other and (source is None or (target is not None and meets == source))
     if continues:
         # The record follows every message the branch adds, so a name or
         # lock written mid-turn lands on the record that holds the
@@ -289,20 +316,8 @@ def advance_branch(meta: dict, session_id: str, target: str | None, nodes: dict)
     if not continues:
         # The first divergent user anchors the fork even if a placeholder
         # advances HEAD directly from the preceding branch's assistant.
-        source_chain = set()
-        cursor = source
-        while cursor and cursor not in source_chain:
-            source_chain.add(cursor)
-            node = nodes.get(cursor)
-            cursor = node.predecessor if node is not None else None
-        selected = record_on_line({key: ref for key, ref in refs.items() if key != active_id},
-                                  target, nodes, stop=source_chain)
-        divergent = []
-        for node_id in target_chain:
-            if node_id in source_chain:
-                break
-            divergent.append(node_id)
-        anchor = divergent[-1] if divergent else target
+        selected = record_on_line({key: ref for key, ref in refs.items() if key != active_id}, target, own)
+        anchor = own[-1] if own else target
         selected = selected or branch_identity(session_id, anchor)
         target_ref = refs.get(selected, {})
         # A new branch (a retry, an edit, a fork) starts with a copy of the
@@ -321,33 +336,6 @@ def advance_branch(meta: dict, session_id: str, target: str | None, nodes: dict)
     meta.update(head_id=target, active_branch_id=active_id, branch_refs=refs)
 
 
-def behind_selected_tip(meta: dict, target: str | None, nodes: dict) -> bool:
-    """Whether ``target`` is a message the selected branch has already
-    carried on past: an ancestor of its tip, not the tip itself.
-
-    A turn records its reply as the head when it ends. When a later turn
-    was written under that reply meanwhile (a Goal continuation started
-    while a background-command notice was still being answered), the
-    branch is already further on, and that write changes nothing: the head
-    does not go back and no branch is made. Going back on purpose is a
-    checkout or a rewind, which do not ask this.
-    """
-    active = (meta.get("branch_refs") or {}).get(meta.get("active_branch_id")) or {}
-    tip = active.get("head_id") or meta.get("head_id")
-    if not target or not tip or tip == target:
-        return False
-    seen = {tip}
-    node = nodes.get(tip)
-    cursor = getattr(node, "predecessor", None) if node is not None else None
-    while cursor and cursor not in seen:
-        if cursor == target:
-            return True
-        seen.add(cursor)
-        node = nodes.get(cursor)
-        cursor = getattr(node, "predecessor", None) if node is not None else None
-    return False
-
-
 def branch_holding(meta: dict, node_id: str | None, nodes: dict, *,
                    prefer: str | None = None) -> str | None:
     """The recorded branch whose line holds message ``node_id``.
@@ -362,15 +350,7 @@ def branch_holding(meta: dict, node_id: str | None, nodes: dict, *,
             if isinstance(ref, dict) and ref.get("status") != "aborted"}
 
     def holds(branch_id: str | None) -> bool:
-        cursor = (refs.get(branch_id) or {}).get("head_id") if branch_id else None
-        seen: set = set()
-        while cursor and cursor not in seen:
-            if cursor == node_id:
-                return True
-            seen.add(cursor)
-            node = nodes.get(cursor)
-            cursor = getattr(node, "predecessor", None) if node is not None else None
-        return False
+        return leads_back(nodes, (refs.get(branch_id) or {}).get("head_id") if branch_id else None, node_id)
 
     for candidate in (prefer, meta.get("active_branch_id")):
         if candidate in refs and holds(candidate):

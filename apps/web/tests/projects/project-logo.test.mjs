@@ -12,7 +12,6 @@ installLoader({
     '/components/ui/folder-picker.tsx': 'export const useFolderPicker=()=>({pickFolder:async()=>"/extra",folderPickerDialog:null,manualOpen:false});',
     '/components/solar-icons/index.ts': 'import {createElement as h} from "react"; export const SolarIcon=({name})=>h("i",{"data-icon":name}); export const SOLAR_BODIES={}; export const SOLAR_VIEWBOXES={}; export const solarFillViewBox=()=>"0 0 24 24";',
     '/lib/session-store/session-scope.tsx': 'export const useOptionalScopedSessionId=()=>null;',
-    '/lib/runtime-bridge/ui.ts': 'export const closeAllPopovers=()=>{};',
     '/components/ui/popover.tsx': 'export const Popover=({children})=>children;export const PopoverTrigger=Popover;export const PopoverContent=()=>null;',
     '/components/ui/tooltip.tsx': 'export const HoverTip=({children})=>children; export const TipBody=()=>null;',
     '/lib/session-store/index.ts': 'export const useSessionStore=selector=>selector({conversations:{},pendingProjectsByChat:{}});useSessionStore.getState=()=>({conversations:{},pendingProjectsByChat:{}});',

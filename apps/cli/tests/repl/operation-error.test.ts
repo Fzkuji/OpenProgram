@@ -6,14 +6,10 @@ import type { WsEnvelope } from '../../src/ws/client.js';
 
 describe('operation_error dispatch', () => {
   it('shows one low-sensitivity failure without clearing unrelated turn state', () => {
-    let turns: Array<{ text: string }> = [];
+    const turns: Array<{ text: string }> = [];
     const ctx = {
       conversationId: 'session-1',
-      setCommitted: (next: unknown) => {
-        turns = typeof next === 'function'
-          ? (next as (previous: never[]) => never[])(turns as never)
-          : next as never;
-      },
+      pushSystem: (text: string) => { turns.push({ text }); },
     };
     const handled = handleOperationErrorEnvelope({
       type: 'operation_error',
@@ -31,26 +27,22 @@ describe('operation_error dispatch', () => {
   });
 
   it('says so when the conversation does not exist', () => {
-    let turns: Array<{ text: string }> = [];
+    const turns: Array<{ text: string }> = [];
     handleOperationErrorEnvelope({
       type: 'operation_error',
       data: { action: 'load_session', code: 'session_not_found', session_id: 'gone' },
     }, {
       conversationId: 'gone',
-      setCommitted: (next: unknown) => { turns = (next as (previous: never[]) => never[])(turns as never); },
+      pushSystem: (text: string) => { turns.push({ text }); },
     });
     expect(turns.map((turn) => turn.text)).toEqual(['This conversation no longer exists.']);
   });
 
   it('rejects unsafe action metadata and ignores unrelated frames', () => {
-    let turns: Array<{ text: string }> = [];
+    const turns: Array<{ text: string }> = [];
     const ctx = {
       conversationId: 'session-b',
-      setCommitted: (next: unknown) => {
-        turns = typeof next === 'function'
-          ? (next as (previous: never[]) => never[])(turns as never)
-          : next as never;
-      },
+      pushSystem: (text: string) => { turns.push({ text }); },
     };
     expect(handleOperationErrorEnvelope({ type: 'pong' } as WsEnvelope, ctx as never)).toBe(false);
     expect(handleOperationErrorEnvelope({
@@ -72,14 +64,10 @@ describe('operation_error dispatch', () => {
   });
 
   it('consumes legacy action errors without private details', () => {
-    let turns: Array<{ text: string }> = [];
+    const turns: Array<{ text: string }> = [];
     const ctx = {
       conversationId: 'session-1',
-      setCommitted: (next: unknown) => {
-        turns = typeof next === 'function'
-          ? (next as (previous: never[]) => never[])(turns as never)
-          : next as never;
-      },
+      pushSystem: (text: string) => { turns.push({ text }); },
     };
 
     expect(handleOperationErrorEnvelope({

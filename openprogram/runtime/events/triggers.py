@@ -18,7 +18,6 @@ import uuid
 from openprogram.host.security.webhook_signatures import verify_provider_signature
 from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes, is_envelope
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
-from openprogram.state.store.session.files.placement import scoped_session_id
 
 _TRIGGER_MIGRATIONS = (
     SchemaMigration(
@@ -624,7 +623,7 @@ class InboundTriggerRouter:
                 ]
             swarm_id = await conversation_link.dispatch_trigger_swarm(
                 project_id=project_id,
-                session_id=scoped_session_id("trigger", rule.trigger_id),
+                session_id=f"trigger:{rule.trigger_id}",
                 workspace_id=rule.workspace_id,
                 tasks=specs,
                 max_concurrency=max(1, int(tcfg.get("max_concurrency", 2))),
@@ -652,7 +651,7 @@ class InboundTriggerRouter:
                 "event": payload,
             },
             execution_id=planned_exec_id,
-            session_id=scoped_session_id("trigger", rule.trigger_id),
+            session_id=f"trigger:{rule.trigger_id}",
             workspace_id=rule.workspace_id,
         )
         return TriggerDispatchResult(

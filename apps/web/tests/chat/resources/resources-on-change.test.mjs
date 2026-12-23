@@ -16,6 +16,8 @@ await build({
     contents: `
 export {readShownResourcesOnChange, CONVERSATION_RESOURCES} from './lib/browser/browser-resource-projection';
 export {dispatchChanged, dispatchReconnected} from './lib/net/ws/changes';
+export {getQueryClient} from './lib/query-client';
+export {useSessionStore} from './lib/session-store';
 `,
     resolveDir: root,
   },
@@ -26,7 +28,7 @@ export {dispatchChanged, dispatchReconnected} from './lib/net/ws/changes';
 const page = new EventTarget();
 page.visibilityState = "visible";
 globalThis.document = page;
-const { readShownResourcesOnChange, CONVERSATION_RESOURCES, dispatchChanged, dispatchReconnected } =
+const { readShownResourcesOnChange, CONVERSATION_RESOURCES, dispatchChanged, dispatchReconnected, getQueryClient, useSessionStore } =
   await import(pathToFileURL(join(dir, "probe.mjs")));
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -116,4 +118,20 @@ test("changes during a read are read once after it", async () => {
   } finally {
     stop();
   }
+});
+
+test("coming back reads what changed meanwhile, and always one on another computer", async () => {
+  const visited = async () => {
+    const reads = [];
+    const stop = readShownResourcesOnChange(["here", "there"], async id => { reads.push(id); getQueryClient().setQueryData(["session-resources", id], true); });
+    await settle();
+    stop();
+    return reads;
+  };
+  useSessionStore.setState({ conversations: { here: { id: "here" }, there: { id: "there", machine_id: "laptop" } } });
+  assert.deepEqual(await visited(), ["here", "there"]);
+  assert.deepEqual(await visited(), ["there"]);
+  dispatchChanged(CONVERSATION_RESOURCES, ["here"]);
+  assert.deepEqual(await visited(), ["here", "there"]);
+  getQueryClient().clear();
 });

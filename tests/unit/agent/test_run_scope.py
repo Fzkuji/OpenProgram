@@ -131,7 +131,7 @@ def test_run_scope_trace_dir_persists_dag_and_allows_reopening(tmp_path):
             assert worker("beta", stream_fn=stream) == "summarized"
 
         assert trace_dir.is_dir()
-        assert (trace_dir / "default" / "chats" / "job-1").is_dir()
+        assert (trace_dir / "conversations" / "job-1" / "record.sqlite").is_file()
 
         # Reopening the same trace_dir + session_id appends cleanly without error.
         with run_scope(trace_dir=trace_dir, session_id="job-1", runtime=caller_rt) as resumed:

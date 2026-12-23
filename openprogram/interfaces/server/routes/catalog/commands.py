@@ -6,31 +6,76 @@ composer's slash menu and the CLI's slash dispatcher.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
+
+from .project_scope import requested_project
+
+
+def _waiting_skills(project: Any) -> list[dict[str, str]]:
+    from openprogram.extensions.skills.loader import all_skills
+    from openprogram.state.store.project.current import folder_of
+
+    folder = folder_of(project)
+    if folder is None:
+        return []
+    return [
+        {"name": s.name, "description": s.description, "source": s.source, "project_id": project.id}
+        for s in all_skills(folder) if s.source == "project" and not s.trusted
+    ]
+
+
+def _invoke(request: Request, body: dict[str, Any]) -> tuple[Any, JSONResponse | None]:
+    from openprogram.runtime.commands.dispatch import invoke
+    from openprogram.state.store.project.current import folder_of
+
+    session_id = str(body.get("session_id") or "")
+    # A chat that is not created yet has no project of its own: the
+    # composer names the one it will belong to.
+    project, error = requested_project(request, str(body.get("project_id") or ""), session_id)
+    if error is not None:
+        return None, error
+    cwd = body.get("cwd")
+    return invoke(str(body.get("text") or "").strip(), session_id=session_id,
+                  cwd=cwd if isinstance(cwd, str) else None, project=folder_of(project)), None
 
 
 def register(app):
     @app.get("/api/commands")
-    def list_commands_api(source: str | None = None,
-                                include_hidden: bool = False):
+    def list_commands_api(request: Request, source: str | None = None,
+                          include_hidden: bool = False,
+                          project_id: str = "", session_id: str = ""):
         """Flattened, override-resolved list of every command the
-        system knows about. ``?source=plugin`` filters to one bucket.
+        system knows about, with those of the project ``project_id`` names
+        or ``session_id`` belongs to. ``?source=plugin`` filters to one bucket.
         """
         from openprogram.runtime import commands as _cmd
-        items = _cmd.list_all(include_hidden=include_hidden)
+        from openprogram.state.store.project.current import folder_of
+        project, error = requested_project(request, project_id, session_id)
+        if error is not None:
+            return error
+        items = _cmd.list_all(include_hidden=include_hidden, project=folder_of(project))
         if source:
             items = [s for s in items if s.source == source]
         return JSONResponse(content={
             "commands": [s.to_view() for s in items],
+            # No commands: the menu leads from these to their page, where the
+            # person can read and trust them.
+            "untrusted_skills": _waiting_skills(project),
             "sources": _cmd.SOURCE_ORDER,
         })
 
     @app.get("/api/commands/{name}")
-    def get_command_api(name: str):
+    def get_command_api(name: str, request: Request, project_id: str = "", session_id: str = ""):
         from openprogram.runtime import commands as _cmd
-        spec = _cmd.get(name)
+        from openprogram.state.store.project.current import folder_of
+        project, error = requested_project(request, project_id, session_id)
+        if error is not None:
+            return error
+        spec = _cmd.get(name, project=folder_of(project))
         if spec is None:
             return JSONResponse(content={"error": f"unknown: {name}"},
                                 status_code=404)
@@ -39,7 +84,7 @@ def register(app):
         return JSONResponse(content=view)
 
     @app.post("/api/commands/invoke")
-    async def invoke_command_api(body: dict[str, Any]):
+    async def invoke_command_api(body: dict[str, Any], request: Request):
         """Render a command body for a given args string. Caller (web
         websocket_actions) is responsible for actually posting the rendered
         text to the agent — this endpoint only resolves + renders.
@@ -50,11 +95,9 @@ def register(app):
         to fetch the message blocks, flattening them into plain text
         before returning.
         """
-        from openprogram.runtime.commands.dispatch import invoke
-        text = str(body.get("text") or "").strip()
-        session_id = str(body.get("session_id") or "")
-        cwd = body.get("cwd")
-        res = invoke(text, session_id=session_id, cwd=cwd if isinstance(cwd, str) else None)
+        res, error = await asyncio.to_thread(_invoke, request, body)
+        if error is not None:
+            return error
 
         rendered = res.rendered
         if res.ok and res.kind == "mcp_prompt":

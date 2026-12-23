@@ -26,7 +26,6 @@ def store(tmp_path, monkeypatch):
 def srv(monkeypatch):
     from openprogram.interfaces.server import server as _s
     monkeypatch.setattr(_s, "_sessions", {})
-    monkeypatch.setattr(_s, "_msg_cache", type(_s._msg_cache)())
     return _s
 
 
@@ -178,8 +177,7 @@ def test_a_turn_message_not_yet_under_its_branch_record_is_no_branch_of_its_own(
     before = store.list_branches("s2")
     assert [row["head_msg_id"] for row in before] == ["a1"]
     _log, idx = store._open("s2")
-    idx.append(Call(id="exec_n_user", role="user", output="notice", predecessor="a1"),
-               predecessor="a1", caller="")
+    idx.add(Call(id="exec_n_user", role="user", output="notice", predecessor="a1"))
     during = store.list_branches("s2")
     assert [(row["head_msg_id"], row.get("branch_id")) for row in during] == [
         ("a1", before[0].get("branch_id"))]

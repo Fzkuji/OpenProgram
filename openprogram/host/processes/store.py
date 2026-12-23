@@ -7,10 +7,13 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import threading
 import time
 import uuid
 
-from .output import HEAD_BYTES, TAIL_BYTES, TRIM_STEP_BYTES, assemble, is_open, pieces
+from .output import (
+    HEAD_BYTES, TAIL_BYTES, TRIM_STEP_BYTES, Increment, assemble, increment, is_open, pieces, redrawn_from,
+)
 
 MAX_INPUT_BYTES = 64 * 1024
 LIVE = frozenset({"starting", "running", "stopping"})
@@ -92,7 +95,21 @@ def uses_postgres() -> bool:
 
 
 class ProcessStore:
-    def __init__(self, path: str | Path | None = None, *, relational=None):
+    """The records in ``path``. Each operation opens the database and closes
+    it again, so a store that is only kept around holds no file; one that does
+    many operations keeps its connection with ``keep_open`` or :meth:`held`,
+    because the close of a database's last connection writes its log back.
+
+    ``keep_open`` is for the life of a process and has no effect on Windows:
+    a write there is told to those who watch the file (``record_changes``)
+    only once a handle of it is closed, and a file that is open cannot be
+    moved or deleted."""
+
+    def __init__(self, path: str | Path | None = None, *, relational=None, keep_open: bool = False):
+        self._holds = 1 if keep_open and os.name != "nt" else 0
+        self._kept: sqlite3.Connection | None = None
+        self._kept_file: tuple[int, int] | None = None
+        self._kept_lock = threading.RLock()
         if path is None:
             from openprogram.state.paths import get_state_dir
             path = get_state_dir() / "processes.db"
@@ -201,16 +218,73 @@ class ProcessStore:
             with self._rel.transaction():
                 yield self._rel
             return
-        db = sqlite3.connect(self.path, timeout=15)
-        db.row_factory = sqlite3.Row
+        with self._kept_lock:
+            if self._holds:
+                db = self._kept_connection()
+                try:
+                    with db:
+                        yield db
+                except sqlite3.Error:
+                    self._close_kept()  # the next operation starts from a new one
+                    raise
+                return
+        db = self._open()
         try:
-            _use_wal(db)
-            db.execute("PRAGMA synchronous=NORMAL")
-            db.execute("PRAGMA busy_timeout=15000")
             with db:
                 yield db
         finally:
             db.close()
+
+    def _open(self) -> sqlite3.Connection:
+        # A kept connection serves the supervisor's loop and the thread that
+        # stores output, one at a time (``_kept_lock``).
+        db = sqlite3.connect(self.path, timeout=15, check_same_thread=False)
+        try:
+            db.row_factory = sqlite3.Row
+            _use_wal(db)
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA busy_timeout=15000")
+        except BaseException:
+            db.close()
+            raise
+        return db
+
+    def _kept_connection(self) -> sqlite3.Connection:
+        """The connection kept open, or a new one when the file is another by
+        now: what is written into a deleted file is seen by nobody."""
+        try:
+            info = self.path.stat()
+            file = (info.st_ino, info.st_dev)
+        except OSError:
+            file = None
+        if self._kept is None or file is None or file != self._kept_file:
+            self._close_kept()
+            self._kept = self._open()
+            made = self.path.stat()
+            self._kept_file = (made.st_ino, made.st_dev)
+        return self._kept
+
+    def _close_kept(self) -> None:
+        db, self._kept = self._kept, None
+        if db is not None:
+            db.close()
+
+    @contextmanager
+    def held(self):
+        """One connection for every operation of this store until the block ends."""
+        with self._kept_lock:
+            self._holds += 1
+        try:
+            yield self
+        finally:
+            self.release()
+
+    def release(self) -> None:
+        """Give up one hold on the connection; the last one closes it."""
+        with self._kept_lock:
+            self._holds = max(0, self._holds - 1)
+            if not self._holds:
+                self._close_kept()
 
     def create(self, *, session_id, execution_id, tool_call_id, command, cwd, backend_id,
                tty=False, sandboxed=False):
@@ -402,18 +476,46 @@ class ProcessStore:
     def _output_from(self, db, process_id, start: int = 0) -> tuple[bytes, int, int, int]:
         """``(output from start on, its end, bytes missing in it, the reader's place)``;
         a ``start`` below zero is the reader's place."""
+        row = self._output_row(db, process_id)
+        read = row[2]
+        start = read if start < 0 else start
+        return (*assemble(self._kept_rows(db, process_id, row, start), start), read)
+
+    @staticmethod
+    def _output_row(db, process_id):
+        """``(output an earlier supervisor writes, its position, the reader's place)``."""
         row = db.execute("SELECT output,output_start,poll_offset FROM processes WHERE id=?", (process_id,)).fetchone()
         if row is None:
             raise KeyError("managed process not found")
-        read = row[2]
-        start = read if start < 0 else start
+        return row
+
+    @staticmethod
+    def _kept_rows(db, process_id, row, start: int) -> list[tuple[int, bytes]]:
+        """The stored rows that reach past ``start``, in order."""
         rows = db.execute("SELECT position,body FROM process_output WHERE process_id=?"
                           " AND position+length(body)>? ORDER BY position", (process_id, start)).fetchall()
         kept = [(item[0], bytes(item[1])) for item in rows]
         earlier = bytes(row[0])
-        if earlier:
+        if earlier and row[1] + len(earlier) > start:
             kept.insert(0, (row[1], earlier))
-        return (*assemble(kept, start), read)
+        return kept
+
+    def output_since(self, process_id, start: int = 0) -> Increment:
+        """The kept output from ``start`` on, for a reader that holds what came
+        before (``Increment.next`` of its last reading). A ``start`` this output
+        does not have is answered from the beginning; ``Increment.start`` says so."""
+        with self.connect() as db:
+            row = self._output_row(db, process_id)
+            last = db.execute("SELECT position,body FROM process_output WHERE process_id=?"
+                              " ORDER BY position DESC LIMIT 1", (process_id,)).fetchone()
+            if last is not None:
+                settled = redrawn_from(last[0], bytes(last[1]))
+            else:
+                # An earlier supervisor writes its output again whole, so its
+                # last line can change at any length.
+                settled = row[1] + bytes(row[0]).rfind(b"\n") + 1
+            start = start if 0 <= start <= settled else 0
+            return increment(self._kept_rows(db, process_id, row, start), start, settled)
 
     def output(self, process_id, *, poll=False, last: int | None = None):
         """The kept output as text, or with ``last`` its end of about that many bytes.

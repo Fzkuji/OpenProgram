@@ -78,6 +78,8 @@
 <tr><th scope="row">选中</th><td>输入框为空时按 ↑ 选中最新一条；↑ / ↓ 移动，Esc 回到输入框，其他键回到输入</td></tr>
 <tr><th scope="row">编辑、删除</th><td>Enter 或 <code translate="no">e</code> 把这条取回输入框（含附件），再按 Enter 排到队尾。<code translate="no">x</code>、Delete 或 Backspace 删除</td></tr>
 <tr><th scope="row">发出</th><td>分支空闲后（完成、失败或被停止），最早的一条作为下一轮发出，然后下一条。Esc 仍然停止轮次</td></tr>
+<tr><th scope="row">行</th><td>终端读取会话的方式与 Web 相同：先读轮次，再用共用的 reducer 应用带编号的 <code translate="no">transcript_update</code> 帧和文本帧（<a href="../ui/transcript-model/wire.zh.html">传输格式</a>）。代码：<code translate="no">apps/cli/src/screens/repl/transcriptRows.ts</code></td></tr>
+<tr><th scope="row">读取</th><td>打开时只读最新一页。上方剩余内容不足一屏时读取更早的一页，正在显示的行位置不变。按 Home 会一直读到第一条消息，<code translate="no">/export</code> 在写文件前先读完缺少的部分。丢失更新后重新读取最新一页，用它替换这一页的轮次及其后的全部内容。不使用备用屏幕时，已写出的内容会留在终端的回滚区，因此先读完所有页，再把会话一次写出。</td></tr>
 <tr><th scope="row">打开会话或重新连接</th><td>每次 <code translate="no">load_session</code> 请求都有新的请求 ID。遇到可重试的错误时，第一次等待 1 秒，随后每次等待时间翻倍，最多 16 秒。如果 60 秒内没有收到回答，终端会重新读取会话。队列等到当前分支空闲且 Worker 完成重启恢复判断后再继续发送。</td></tr>
 <tr><th scope="row">被中断的回复</th><td>回复没有存储行，或 <code translate="no">execution.replay</code> 表明它提前停止时，后面显示 <em>This reply was interrupted.</em>。代码：<code translate="no">apps/cli/src/screens/repl/shownTurn.ts</code></td></tr>
 </tbody>
@@ -157,9 +159,9 @@
 <thead><tr><th scope="col">部分</th><th scope="col">内容</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">基础</th><td>hermes-ink、深浅主题与表面层次及 <code translate="no">/theme</code> 实时预览、带上下文指示器的 <code translate="no">BottomBar</code>、扫光 <code translate="no">Spinner</code>、回到底部胶囊、统一的二级交互面板与状态条、Ctrl+K、自动补全建议、<code translate="no">@file</code>、按会话草稿、账号和渠道流程、流式分块 Markdown、运行中决定占用输入槽</td><td>已实现</td></tr>
-<tr><th scope="row">转录</th><td>主题与宽度感知的 Markdown（含语法高亮与窄表格卡片）、单调流式排版、可折叠 <code translate="no">∴ Thinking</code> 块、连续只读/搜索工具聚合（<code translate="no">Explored</code>）、按工具渲染、3 行折叠和准确计数、Ctrl+O 展开、带 <code translate="no">noSelect</code> 行号栏和词级高亮的 diff、<code translate="no">/diff</code> 富文本 diff 视图、客户端 <code translate="no">load_session</code> 块还原、子 agent 和 todo 进度视图、按 <code translate="no">tool_call_id</code> 匹配结果</td><td>已实现</td></tr>
+<tr><th scope="row">转录</th><td>主题与宽度感知的 Markdown（含语法高亮与窄表格卡片）、单调流式排版、可折叠 <code translate="no">∴ Thinking</code> 块、连续只读/搜索工具聚合（<code translate="no">Explored</code>）、按工具渲染、3 行折叠和准确计数、Ctrl+O 展开、带 <code translate="no">noSelect</code> 行号栏和词级高亮的 diff、<code translate="no">/diff</code> 富文本 diff 视图、共用的会话记录模型（滚动时读取更早的页）、已完成的轮次只渲染一次、子 agent 和 todo 进度视图、按 <code translate="no">tool_call_id</code> 匹配结果</td><td>已实现</td></tr>
 <tr><th scope="row">输入</th><td>多行自动展开输入框（最多 5 行并跟踪原生 IME 光标）、排队消息（可见、可选中、可编辑、可删除、轮次后发出），按路径、粘贴、剪贴板和 <code translate="no">@path</code> 附加图片和 PDF</td><td>已实现</td></tr>
 <tr><th scope="row">按键</th><td>共用的动作表和规则、<code translate="no">keybindings.json</code> 和警告、<code translate="no">?</code> 帮助、在 <code translate="no">/keybindings</code> 里录键</td><td>已实现</td></tr>
-<tr><th scope="row">未实现</th><td>服务端 <code translate="no">flat_rows</code> 在 <code translate="no">load_session</code> 回复里携带工具块（目前只下发 <code translate="no">{id, role, content}</code>）；子 agent 的 <code translate="no">Done</code> 行里的调用数和 token 数（流里没有）；图片缩放；注册表统一、行内危险确认和选择器迁移</td><td>未实现</td></tr>
+<tr><th scope="row">未实现</th><td>已存储回复的步骤：行数据里已有，终端只对自己看着生成的回复画出步骤，已存储的回复显示为文本；子 agent 的 <code translate="no">Done</code> 行里的调用数和 token 数（流里没有）；图片缩放；注册表统一、行内危险确认和选择器迁移</td><td>未实现</td></tr>
 </tbody>
 </table>

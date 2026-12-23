@@ -36,10 +36,9 @@
 
 <h2 id="full-result-artifact-identity">Full-result files</h2>
 <ul>
-<li>A whole text is kept in the running conversation's directory, at <code translate="no">tool_results/&lt;sha256&gt;.txt</code>, named by its content. It is deleted and backed up with the conversation. Outside a conversation (a one-off CLI call) it goes to the profile state directory's <code translate="no">tool_results/</code>.</li>
+<li>A whole text is kept in the running conversation's directory, at <code translate="no">files/&lt;sha256&gt;.txt</code>, named by its content. The result names it, so it is deleted with the last message that does and backed up with the conversation. Outside a conversation (a one-off CLI call) it goes to the profile state directory's <code translate="no">tool_results/</code>.</li>
 <li>The same text is kept once; two different texts never share a name, whichever call or layer saved them. A raw provider call ID can repeat and plays no part in the name.</li>
 <li>An existing file is reused, since its name says it holds that text. A new one is written to a temporary file and moved into place, so the path is returned only after the complete file is written.</li>
-<li>Files written earlier under other names stay readable, without migration.</li>
 </ul>
 
 <h2>Failure signals</h2>

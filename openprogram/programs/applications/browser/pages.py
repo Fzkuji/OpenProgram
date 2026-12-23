@@ -966,11 +966,9 @@ def _load_nodes(session_id: str, session_store=None):
     if session_store is None:
         from openprogram.runtime.context.session_database import default_db
         session_store = default_db()
-    # The branch projection only reads ids, predecessors and roles, so it
-    # reads the store's own nodes: copying every node of a long conversation
-    # took a third of a second on each read of its resources, every three
-    # seconds while the conversation was open.
-    return {node.id: node for node in session_store.get_nodes(session_id)}, session_store
+    # The branch projection only reads ids, predecessors and roles of messages:
+    # a long conversation's calls, nine tenths of its nodes, are not read.
+    return {node.id: node for node in session_store.graph(session_id).messages()}, session_store
 
 
 def _children_by_predecessor(nodes: Mapping[str, Any]):

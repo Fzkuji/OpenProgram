@@ -55,7 +55,11 @@ export function formulaOpen(text: string): boolean {
 interface Scan {
   /** Where each chunk starts. The last chunk is the open one. */
   starts: number[];
-  fence: { char: string; length: number } | null;
+  /** The open code fence, and where its line starts. */
+  fence: { char: string; length: number; at: number } | null;
+  /** Where the list items of the open chunk start that a list may be cut at:
+   *  not indented, outside code and formulas. */
+  items: number[];
   afterBlank: boolean;
   /** Whether the last top-level block is, or ends in, a list. */
   inList: boolean;
@@ -79,14 +83,16 @@ function readLine(scan: Scan, src: string, line: string, at: number): void {
   if (head && at > starts[starts.length - 1] && !scan.joined
     && !(scan.inList && LIST_ITEM.test(line)) && !isOpen(scan.formulas)) {
     starts.push(at);
+    scan.items = [];
     scan.formulas = NO_FORMULAS;
   }
+  if (LIST_ITEM.test(line) && !isOpen(scan.formulas)) scan.items.push(at);
   // An item right under a heading or a sentence starts a list too.
   if (head || LIST_ITEM.test(line)) scan.inList = LIST_ITEM.test(line);
   scan.afterBlank = blank;
   // "```x```" on one line is a code span.
   if (marker && !(marker[0] === "`" && rest.includes("`"))) {
-    scan.fence = { char: marker[0], length: marker.length };
+    scan.fence = { char: marker[0], length: marker.length, at };
     return;
   }
   if (line.includes("$$") || line.includes("\\")) scan.formulas = formulasAfter(line.replace(CODE_SPAN, ""), scan.formulas);
@@ -99,6 +105,10 @@ function readLine(scan: Scan, src: string, line: string, at: number): void {
   scan.joined ||= !!label || HTML.test(line) || line.includes("[^");
 }
 
+export type OpenChunk = Readonly<Pick<Scan, "fence" | "items" | "joined">>;
+
+const newScan = (): Scan => ({ starts: [0], fence: null, items: [], afterBlank: true, inList: false, formulas: NO_FORMULAS, joined: false });
+
 /** The chunks of one text while it grows. Whole lines are read once; only
  *  the last, unfinished one is read again as it grows, so a delta costs the
  *  same at any length. A text that did not just grow is read from the start. */
@@ -106,24 +116,25 @@ export class MarkdownChunks {
   private src = "";
   /** Where the first line not read for good starts. */
   private read = 0;
-  private scan: Scan = { starts: [0], fence: null, afterBlank: true, inList: false, formulas: NO_FORMULAS, joined: false };
+  private scan = newScan();
 
   /** Where each chunk of `src` starts, and whether the chunks before the
-   *  open one may have changed (`src` does not extend the text before). */
-  of(src: string): { starts: readonly number[]; grew: boolean } {
+   *  open one may have changed (`src` does not extend the text before).
+   *  `open` is what the open chunk's writer needs (open-block-writer.ts). */
+  of(src: string): { starts: readonly number[]; grew: boolean; open: OpenChunk } {
     const grew = src.startsWith(this.src);
     if (!grew) {
       this.read = 0;
-      this.scan = { starts: [0], fence: null, afterBlank: true, inList: false, formulas: NO_FORMULAS, joined: false };
+      this.scan = newScan();
     }
     this.src = src;
     for (let end = src.indexOf("\n", this.read); end >= 0; end = src.indexOf("\n", this.read)) {
       readLine(this.scan, src, src.slice(this.read, end + 1), this.read);
       this.read = end + 1;
     }
-    if (this.read === src.length) return { starts: this.scan.starts, grew };
-    const last = { ...this.scan, starts: [...this.scan.starts] };
+    if (this.read === src.length) return { starts: this.scan.starts, grew, open: this.scan };
+    const last = { ...this.scan, starts: [...this.scan.starts], items: [] };
     readLine(last, src, src.slice(this.read), this.read);
-    return { starts: last.starts, grew };
+    return { starts: last.starts, grew, open: { fence: last.fence, items: this.scan.items, joined: last.joined } };
   }
 }

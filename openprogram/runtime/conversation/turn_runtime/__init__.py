@@ -572,41 +572,6 @@ def _bind_usage_branch(db, session_id: str, branch_id: str | None = None) -> Non
         _log.debug("usage branch binding failed", exc_info=True)
 
 
-def _user_message_lost(db, req: TurnRequest, user_msg_id: str) -> bool:
-    """Whether the request says its user message is stored and it is not.
-
-    The process stopped between the turn's admission and the write of its
-    message: the admission input is then the only copy of what was sent. A
-    deleted conversation gets nothing written."""
-    return (req.user_already_persisted
-            and not db.message_exists(req.session_id, user_msg_id)
-            and db.get_session(req.session_id) is not None)
-
-
-def _name_request(writer, on_event: EventCallback) -> EventCallback:
-    """Put the send's ``client_request_id`` on the message ``writer`` writes
-    from the admission input, which does not carry it, and on the frames that
-    announce the message: a client recognises its own send by it. Returns the
-    ``on_event`` that does the latter."""
-    from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.run_control import get_current_execution_id
-    try:
-        execution_id = get_current_execution_id()
-        request_id = default_store().request_of_execution(execution_id) if execution_id else None
-    except Exception:
-        # The message is written without it; a repeat is still answered from the store.
-        _log.warning("request id of a lost message not read", exc_info=True)
-        return on_event
-    if not request_id:
-        return on_event
-    writer.user_fields["client_request_id"] = request_id
-
-    def named(frame: dict) -> None:
-        on_event({**frame, "data": {**frame["data"], "client_request_id": request_id}})
-
-    return named
-
-
 @_memory_execution
 def _process_turn_once(
     req: TurnRequest,
@@ -670,7 +635,7 @@ def _run_turn_once(
     # User slash actions are still durable Agent turns. Keep their existing
     # DAG-specific behavior behind the same dispatcher/driver lifecycle so
     # public transports do not start a separate slash-action thread.
-    from openprogram.runtime.agent.turns.request import INHERIT_PARENT, slash_action_of
+    from openprogram.runtime.agent.turns.request import slash_action_of
 
     slash_action = slash_action_of(req)
     if slash_action is not None:
@@ -852,18 +817,9 @@ def _run_turn_once(
             from openprogram.state.memory.policy import bind_history
             bind_history(req, history)
         else:
-            if _user_message_lost(db, req, user_msg_id):
-                # Written by ``prepare_turn``, on the branch the turn was
-                # admitted on, whose tip may have moved since.
-                req.user_already_persisted = False
-                if getattr(req, "side_branch", False):
-                    req.branch_from = INHERIT_PARENT
-                announce = _name_request(_writer, on_event)
-            else:
-                announce = on_event
             session, history = prepare_turn(
                 db=db, req=req, writer=_writer,
-                user_msg_id=user_msg_id, on_event=announce,
+                user_msg_id=user_msg_id, on_event=on_event,
                 assistant_msg_id=assistant_msg_id,
             )
         # The admission lock is released only after quiescence can observe us.

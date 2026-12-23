@@ -15,7 +15,8 @@
  * payload is, and the preview is rebuilt from it on load.
  */
 
-import { originalImageBytes, type PendingImage } from "./image/image-attach";
+import type { ChatAttachment } from "../submit/send-chat-message";
+import type { PendingImage } from "./image/image-attach";
 import type { PendingDoc } from "./strip/file-tiles";
 
 const DB_NAME = "openprogram-composer";
@@ -143,20 +144,20 @@ async function getRecord(key: string, skip: () => boolean): Promise<StoredAttach
         // Rebuild preview object URLs from the persisted base64 so chips
         // render after a refresh.
         const images = (v.images || []).map((i) => {
+          const attachment = withoutScaledCopy(i.attachment);
           let previewUrl: string | null = null;
           try {
-            const original = originalImageBytes(i.attachment || {});
-            if (original) {
-              const byteStr = atob(original.data);
+            if (attachment.data) {
+              const byteStr = atob(attachment.data);
               const bytes = new Uint8Array(byteStr.length);
               for (let k = 0; k < byteStr.length; k++) bytes[k] = byteStr.charCodeAt(k);
-              const blob = new Blob([bytes], { type: original.media_type });
+              const blob = new Blob([bytes], { type: attachment.media_type || "image/png" });
               previewUrl = URL.createObjectURL(blob);
             }
           } catch {
             previewUrl = null;
           }
-          return { ...i, previewUrl, loading: false };
+          return { ...i, attachment, previewUrl, loading: false };
         });
         const docs = (v.docs || []).map((d) => ({ ...d, loading: false }));
         resolve({ images, docs });
@@ -170,6 +171,17 @@ async function getRecord(key: string, skip: () => boolean): Promise<StoredAttach
       resolve(null);
     }
   });
+}
+
+/** A draft kept before the Worker scaled images holds a scaled copy beside the
+ *  file; the file is what is sent now. */
+function withoutScaledCopy(
+  kept: ChatAttachment & { original_data?: string; original_media_type?: string },
+): ChatAttachment {
+  const { original_data, original_media_type, ...attachment } = kept ?? {};
+  return original_data
+    ? { ...attachment, data: original_data, media_type: original_media_type || attachment.media_type }
+    : attachment;
 }
 
 async function deleteRecord(key: string): Promise<void> {

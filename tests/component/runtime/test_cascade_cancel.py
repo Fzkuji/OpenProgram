@@ -33,9 +33,7 @@ def store_fixture(tmp_path, monkeypatch):
     """Isolated SessionStore with three session rows (parent / child /
     grandchild lanes)."""
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_database as sdb_mod
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: s)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: s)
     for sid in ("p1", "p2", "p3"):

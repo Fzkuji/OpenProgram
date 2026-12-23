@@ -7,7 +7,7 @@ import { installLoader } from "../_support/load.mjs";
 
 installLoader({});
 
-const { forgetKept, isPermanent, keep, lastKept, readUntilAnswered, retrySoon } = await import("../../lib/abilities/kept-read.ts");
+const { forgetKept, forgetKey, isPermanent, keep, lastKept, readKept, readUntilAnswered, retrySoon } = await import("../../lib/abilities/kept-read.ts");
 const { readAgentModels, watchAgentModels } = await import("../../lib/agents/agent-models.ts");
 const { MemoryDraft, memoryDraft } = await import("../../components/memory/data/autosave.ts");
 const { HttpError } = await import("../../lib/net/fetch-client.ts");
@@ -48,6 +48,20 @@ test("readUntilAnswered keeps trying a read that failed for now", async () => {
   }));
   assert.deepEqual(value, ["a"]);
   assert.equal(reads, 2);
+});
+
+test("an answer forgotten while it is read is asked for again, and only the new one is kept", async () => {
+  const answers = [];
+  const read = () => new Promise((resolve) => answers.push(resolve));
+  const readers = [readKept("/api/t", read), readKept("/api/t", read)];
+  await wait(1);
+  forgetKey("/api/t");
+  await wait(1);
+  assert.equal(answers.length, 2, "both readers share the second request");
+  answers[0]("old");
+  answers[1]("new");
+  assert.deepEqual(await Promise.all(readers), ["new", "new"]);
+  assert.equal(lastKept("/api/t"), "new");
 });
 
 test("retrySoon schedules nothing for a permanent answer", async () => {
@@ -137,6 +151,35 @@ test("a prefetch is asked once: a failure schedules no retry", async () => {
     assert.equal(useSkills.getState().ready, true);
     assert.deepEqual(useSkills.getState().skills.map((skill) => skill.name), ["s"]);
   } finally {
+    globalThis.fetch = fetchBefore;
+  }
+});
+
+test("the skills list follows the project of the chat, and a late answer for another one is dropped", async () => {
+  const { useSkills } = await import("../../lib/abilities/skills-store.ts");
+  const fetchBefore = globalThis.fetch;
+  const asked = [];
+  const waiting = {};
+  globalThis.fetch = (url) => { asked.push(url); return new Promise((resolve) => { waiting[url] = resolve; }); };
+  const reply = (url, name) => { waiting[url](new Response(JSON.stringify([{ name }]), { status: 200 })); return wait(5); };
+  try {
+    const { setProject, skillsChanged } = useSkills.getState();
+    setProject("p1");
+    setProject("p1");
+    setProject("p2");
+    await wait(5);
+    assert.deepEqual(asked, ["/api/skills?project_id=p1", "/api/skills?project_id=p2"]);
+    await reply(asked[1], "two");
+    await reply(asked[0], "one");
+    assert.deepEqual(useSkills.getState().skills.map((skill) => skill.name), ["two"]);
+    const before = useSkills.getState().changes;
+    skillsChanged();
+    await wait(5);
+    assert.equal(useSkills.getState().changes, before + 1);
+    assert.equal(asked.at(-1), "/api/skills?project_id=p2");
+    await reply("/api/skills?project_id=p2", "two");
+  } finally {
+    useSkills.setState({ projectId: "" });
     globalThis.fetch = fetchBefore;
   }
 });

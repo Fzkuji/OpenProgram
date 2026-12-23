@@ -1,6 +1,6 @@
 import type { ChatMsg, TurnFileSummary } from "../../../../lib/session-store/types.ts";
 import { maskSecrets } from "../../../../lib/chat/transcript/secret-mask.ts";
-import { isLive } from "../../../../lib/chat/transcript/row-status.ts";
+import { isLive } from "../../../../lib/chat/transcript/model/row-status.ts";
 import { placedAnchor, railRange, type TaskSegment } from "../../../../lib/chat/transcript/task-blocks.ts";
 import { fileWriteState, type FileWriteState } from "../turn-files/turn-files-presentation.ts";
 

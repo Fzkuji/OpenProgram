@@ -156,11 +156,13 @@ def test_legacy_dag_recovery_does_not_block_public_lifespan(
     assert finished.wait(timeout=30)
 
 
-def test_legacy_dag_recovery_waits_on_real_session_lock_after_health(
+def test_dag_recovery_waits_for_another_writer_of_the_record_after_health(
     tmp_path,
     monkeypatch,
 ):
-    """A real session lock cannot prevent the public lifespan from yielding."""
+    """A writer of a conversation's record cannot prevent the public lifespan from yielding."""
+    import sqlite3
+
     from openprogram.runtime.execution import ExecutionStore
     from openprogram.state.store.session.session_store import SessionStore
     from openprogram.runtime.execution.projections import dag as _exec_dag
@@ -169,6 +171,7 @@ def test_legacy_dag_recovery_waits_on_real_session_lock_after_health(
     sessions = SessionStore(tmp_path / "sessions")
     session_id = "legacy-lock-session"
     sessions.create_session(session_id, "main")
+    sessions.append_after_head(session_id, {"id": "left", "role": "user", "content": "q", "status": "running", "timestamp": 1.0})
     executions = ExecutionStore(tmp_path / "executions.sqlite")
     entered = threading.Event()
     finished = threading.Event()
@@ -190,8 +193,9 @@ def test_legacy_dag_recovery_waits_on_real_session_lock_after_health(
     monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
     monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
 
-    session_lock = sessions._session_lock(session_id)  # noqa: SLF001
-    session_lock.acquire()
+    record, = tmp_path.rglob("record.sqlite")
+    writer = sqlite3.connect(record, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
     try:
         app = server.create_app()
         with TestClient(app, base_url="http://127.0.0.1:18100") as client:
@@ -200,12 +204,10 @@ def test_legacy_dag_recovery_waits_on_real_session_lock_after_health(
             assert response.status_code == 200
             assert response.json() .get("status") == "ok"
             assert not finished.wait(timeout=0.1)
-            session_lock.release()
+            writer.execute("ROLLBACK")
             assert finished.wait(timeout=30)
-            session_lock = None
     finally:
-        if session_lock is not None:
-            session_lock.release()
+        writer.close()
 
 
 def test_dag_recovery_preserves_canonical_paused_execution_after_wait_resolution(

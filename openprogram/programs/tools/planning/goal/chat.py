@@ -138,24 +138,6 @@ def _queued(session_id: str, deadline: float):
                 del _queues[session_id]
 
 
-def _warm(session_id: str) -> None:
-    """Read the conversation's log before waiting for the lock, never under it.
-
-    A Goal lives in the conversation's meta, which is folded from its log. A
-    first read in a process, or one after the checkpoint went stale, reads
-    the log (seconds for a log of hundreds of megabytes). Done here, the read
-    under the lock finds the fold cached or only a few new lines behind.
-    """
-    try:
-        db = goals._db()
-        read = getattr(db, "read_disk_meta", None)
-        if callable(read):
-            read(session_id)
-        db.get_session(session_id)
-    except Exception:
-        logging.getLogger(__name__).debug("Goal read of %s not warmed", session_id, exc_info=True)
-
-
 @contextmanager
 def locked(session_id, *, wait: float | None = None):
     """Hold the session's Goal lock: wait in line for it, :class:`GoalBusy`
@@ -169,7 +151,6 @@ def locked(session_id, *, wait: float | None = None):
         yield
         return
     from .ownership import goal_owner
-    _warm(session_id)
     deadline = time.monotonic() + (GOAL_LOCK_WAIT_S if wait is None else wait)
     with _queued(session_id, deadline):
         while True:
@@ -231,19 +212,13 @@ def publish(session_id: str, goal: dict) -> dict:
 
 
 def used_tools(store, execution_id: str) -> bool:
-    """Whether the turn's journal shows a tool call, read-only ones included."""
-    from openprogram.runtime.context.session_database import default_db
-    from openprogram.runtime.execution.agent_journal import DECISION
+    """Whether the turn's record shows a tool call, read-only ones included."""
+    from openprogram.runtime.execution.turn_record import rounds_of
 
     execution = store.get_execution(execution_id)
     if execution is None or not execution.session_id:
         return False
-    # Only the decision lines are parsed; the rest of the log is skipped by bytes.
-    return any(
-        record["type"] == DECISION
-        and any(item.get("type") == "toolCall" for item in record["data"]["message"].get("content") or ())
-        for record in default_db().read_turn_records(execution.session_id, execution_id, DECISION)
-    )
+    return any(ended.calls for ended in rounds_of(execution.session_id, {execution_id}))
 
 
 IDLE_WARNING = (

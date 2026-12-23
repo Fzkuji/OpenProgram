@@ -607,7 +607,8 @@ def write_json_atomic(
     os.close(descriptor)
     try:
         with open(temporary, "w", encoding="utf-8") as handle:
-            json.dump(value, handle, indent=indent, sort_keys=sort_keys, ensure_ascii=ensure_ascii)
+            # ``json.dump`` encodes in Python, piece by piece; ``dumps`` without an indent does it in C.
+            handle.write(json.dumps(value, indent=indent, sort_keys=sort_keys, ensure_ascii=ensure_ascii))
             if trailing_newline:
                 handle.write("\n")
             if durable:
@@ -622,12 +623,21 @@ def write_json_atomic(
 
 
 def read_json_or_none(path):
-    """The JSON value stored at ``path``; ``None`` when it is missing or unreadable."""
+    """The JSON value stored at ``path``; ``None`` when it is missing or unreadable.
+
+    Windows refuses to open a file at the moment another one replaces it
+    (:func:`replace_file`). That is waited out: such a file is there.
+    """
     import json
 
+    native = filesystem_path(path)
+
+    def read() -> bytes:
+        with open(native, "rb") as handle:
+            return handle.read()
+
     try:
-        with open(filesystem_path(path), "rb") as handle:
-            return json.loads(handle.read())
+        return json.loads(retry_sharing_violation(read, seconds=0.25))
     except (OSError, ValueError):
         return None
 

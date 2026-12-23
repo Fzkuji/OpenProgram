@@ -42,7 +42,7 @@ from openprogram.runtime.agent.tool_execution import ToolReturn
 from ... import errors
 from ...routing import locks
 from ...contract import Approval, Call, Described, Provider, Row, Steps
-from .shots import MAX_IMAGE_SIDE, Shot, _scale, _shots, _shots_lock
+from .shots import Shot, _scale, _shots, _shots_lock, points_scale
 from .step_arguments import (Policy, _Stopped, _click, _failure_text, _number, _read_policy, _scroll, _seconds, _stopped,
     _text)
 from . import shots
@@ -333,7 +333,7 @@ class LocalScreen(Provider):
             raise errors.BadArgument(f"the region must lie inside the {shot.width}x{shot.height} screenshot.")
         ratio = shot.scale
         region = (px / ratio, py / ratio, pw / ratio, ph / ratio)
-        scale = min(display.backing, MAX_IMAGE_SIDE / max(region[2], region[3], 1.0))
+        scale = points_scale(region[2], region[3], display.backing)
         try:
             image = self.driver.capture(display, scale, region=region, hidden=policy.hides)
         except ComputerUseError as exc:

@@ -22,6 +22,7 @@ installLoader({ stubs: {
   "@/lib/abilities/skills-store": [
     "const state = { skills: [], fetchSkills() { globalThis.__asked.push('/api/skills'); } };",
     "export const useSkills = (select) => select(state);",
+    "export const skillHref = (name) => `/skills/${name}`;",
   ].join("\n"),
   "@/lib/tabs/center-tabs-store": "export const useCenterTabs = { getState: () => ({}) };",
   "@/lib/runtime-bridge/session/conversations": "export const newSession = () => {};",
@@ -73,7 +74,7 @@ test("the reads behind the first screen go once, after the list and the open con
   await act(() => { globalThis.__sessionChanged(); markConversationArrived("open"); });
   assert.equal(startupReady(), true);
   assert.equal(ready, 1);
-  assert.deepEqual([...asked].sort(), ["/api/commands", "/api/live-control/supported", "/api/skills"],
+  assert.deepEqual([...asked].sort(), ["/api/commands", "/api/live-control/supported"],
     "the marks wait for the rows they stand between");
 
   asked.length = 0;

@@ -57,11 +57,9 @@ def test_conversation_turn_frames_name_their_session():
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     """A conversation whose turn spawned one agent, then sent it a follow-up."""
-    from openprogram.runtime.context import session_database as sdb_mod
     from openprogram.state.store.session.session_store import SessionStore
 
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: s)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: s)
     s.create_session("p1", "main", title="parent")

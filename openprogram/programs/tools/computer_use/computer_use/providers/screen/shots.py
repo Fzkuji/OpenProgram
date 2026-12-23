@@ -6,8 +6,7 @@ import platform
 import threading
 from typing import Any
 
-
-MAX_IMAGE_SIDE = 1568
+from openprogram.models.providers.shared.image_scaling import screenshot_scale
 
 
 @dataclass(frozen=True)
@@ -34,8 +33,14 @@ _shots_lock = threading.Lock()
 
 
 def _scale(display) -> float:
-    """Pixels per point of a screenshot: the display's own density, smaller when its long side would pass the limit."""
-    return min(display.backing, MAX_IMAGE_SIDE / max(display.size[0], display.size[1], 1.0))
+    """Pixels per point of a screenshot of the display."""
+    return points_scale(display.size[0], display.size[1], display.backing)
+
+
+def points_scale(width: float, height: float, backing: float) -> float:
+    """Pixels per point of a picture of ``width`` x ``height`` points: the display's own density, smaller when the
+    model would not see all of its pixels, so that a pixel it names is one of the picture."""
+    return backing * screenshot_scale(width * backing, height * backing)
 
 
 def _driver_for(system: str):

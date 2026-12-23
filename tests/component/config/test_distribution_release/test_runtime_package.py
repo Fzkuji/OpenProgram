@@ -290,12 +290,14 @@ def test_product_runtime_installs_complete_default_capabilities() -> None:
     assert "sentence-transformers" not in pyproject
     assert "\"onnxruntime==1.23.2; sys_platform != 'win32' or platform_machine != 'ARM64'\"" in pyproject
     assert '"pypdf>=6.19.0"' in pyproject
+    assert '"pillow>=13.0.0,<14"' in pyproject
     assert '"rich>=13.0"' in pyproject
     assert '"sentence_transformers"' not in verifier
     assert "_reject_excluded_runtime_wheels()" in verifier
     assert "product runtime must not ship excluded distributions or wheels" in verifier
     assert '"pypdf",' in verifier
     assert "_probe_pdf_tools()" in verifier
+    assert "_probe_images()" in verifier
     assert "_probe_rich_terminal()" in verifier
     assert "GPA-GUI-Detector" not in product_config
     assert "gpa_detector" not in verifier

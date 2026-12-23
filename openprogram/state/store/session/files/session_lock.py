@@ -142,7 +142,12 @@ class SessionLockTimeout(TimeoutError):
 
 
 def _safe(session_id: str) -> str:
-    return session_id.replace("/", "_").replace("\\", "_").replace("..", "_")
+    """The id as part of a file name. Windows refuses some characters there, and reads a colon as a stream of another file."""
+    name = session_id.replace("/", "_").replace("\\", "_").replace("..", "_")
+    if os.name != "nt" or not any(mark in '<>:"|?*' or mark < " " for mark in name):
+        return name
+    from openprogram.state.store.record.record import folder_name
+    return folder_name(name)
 
 
 def _lock_dir(root: str | Path | None = None) -> Path:

@@ -779,6 +779,8 @@ def _dispatch_catalog_command(args) -> None:
             sys.exit(_cmd("_cmd_skills_update")(args.all, args.name))
         elif verb == "remove":
             sys.exit(_cmd("_cmd_skills_remove")(args.name))
+        elif verb == "trust":
+            sys.exit(_cmd("_cmd_skills_trust")(args.name))
         else:
             _need_subcommand(args._cmd_parser)
         return
@@ -1753,6 +1755,7 @@ _LAZY_CMD_EXPORTS: dict[str, str] = {
     "_cmd_skills_install": "openprogram.interfaces.cli.commands.capabilities.skills",
     "_cmd_skills_update": "openprogram.interfaces.cli.commands.capabilities.skills",
     "_cmd_skills_remove": "openprogram.interfaces.cli.commands.capabilities.skills",
+    "_cmd_skills_trust": "openprogram.interfaces.cli.commands.capabilities.skills",
     "_cmd_subagent_spawn": "openprogram.interfaces.cli.commands.conversations.subagent",
     "_cmd_subagent_merge": "openprogram.interfaces.cli.commands.conversations.subagent",
     "_cmd_subagent_list": "openprogram.interfaces.cli.commands.conversations.subagent",

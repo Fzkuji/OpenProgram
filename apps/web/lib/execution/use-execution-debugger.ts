@@ -31,7 +31,7 @@ import {
 import "@/lib/net/ws/ws-events";
 import { useSessionStore } from "@/lib/session-store";
 import { NO_BRANCHES, branchKeys, branchParam, branchesAsked, type ExecutionBranch } from "./execution-branches";
-import { activityReadIsFresh, activityReadKey, lastActivityRead, activityReadStart, rememberActivityRead } from "./activity-reads";
+import { activityReadIsFresh, activityReadKey, lastActivityRead, activityReadStart, onRunMoves, openExecutionsKey, rememberActivityRead, type RunStep } from "./activity-reads";
 
 export type ExecutionDebuggerController = {
   /** The listed executions, newest first: the ones still open and, in the
@@ -137,7 +137,7 @@ const newestOf = (snapshots: Record<string, ExecutionSnapshot>) =>
   Object.values(snapshots).sort((a, b) => b.updated_at - a.updated_at)[0]?.execution_id;
 
 /** The inspector and Activity list different executions, so each keeps its own read. */
-const listKeyOf = (sessionId: string | null, inspect: boolean) => sessionId && activityReadKey(sessionId, inspect ? "newest" : "open");
+const listKeyOf = (sessionId: string | null, inspect: boolean) => sessionId && (inspect ? activityReadKey(sessionId, "newest") : openExecutionsKey(sessionId));
 
 /** The execution the inspector would show from the conversation's last read, and its last record. */
 function keptInspection(sessionId: string | null, requestedExecutionId: string | null | undefined, inspect: boolean) {
@@ -213,7 +213,7 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
     if (refreshPromise.current) return refreshPromise.current;
     const request = (async () => {
       const token = ++refreshToken.current;
-      const startedAt = activityReadStart();
+      const startedAt = activityReadStart(sessionId);
       const controller = new AbortController();
       refreshController.current = controller;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
@@ -316,11 +316,22 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
     // Events invalidate the authorized list, including newly created child sessions.
     // Never merge their possibly out-of-scope payloads into the current view.
     const onUpdate = () => { void update(); };
+    // A step of a listed run changes nothing but where it stands: that is in
+    // the frame. The inspector shows its events too, so it reads them.
+    const onMove = (step: RunStep | null) => {
+      if (!step || inspect || reading || failures) { onUpdate(); return; }
+      const { execution_id, status_version, updated_at, checkpoint_head_id, safe_point } = step.execution;
+      setSnapshots((current) => {
+        const shown = current[execution_id];
+        if (!shown || shown.status_version >= status_version) return current;
+        return { ...current, [execution_id]: { ...shown, status_version, updated_at, checkpoint_head_id, safe_point,
+          event_sequence: step.eventSequence ?? step.execution.event_sequence ?? shown.event_sequence } };
+      });
+    };
     const unsubscribe = useSessionStore.subscribe((state, previous) => {
       if (state.wsStatus === "open" && previous.wsStatus !== "open") onUpdate();
     });
-    window.addEventListener("op:execution-update", onUpdate);
-    window.addEventListener("op:job-status", onUpdate);
+    const stopMoves = onRunMoves(sessionId, onMove);
     window.addEventListener("online", onUpdate);
     window.addEventListener("focus", onUpdate);
     document.addEventListener("visibilitychange", onUpdate);
@@ -339,13 +350,12 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
       refreshController.current = null;
       refreshPromise.current = null;
       unsubscribe();
-      window.removeEventListener("op:execution-update", onUpdate);
-      window.removeEventListener("op:job-status", onUpdate);
+      stopMoves();
       window.removeEventListener("online", onUpdate);
       window.removeEventListener("focus", onUpdate);
       document.removeEventListener("visibilitychange", onUpdate);
     };
-  }, [active, sessionId, refresh, inspect, asked]);
+  }, [active, sessionId, refresh, inspect, asked, setSnapshots]);
 
   const executions = useMemo(() => Object.values(snapshots).sort((a, b) => (b.started_at ?? b.updated_at) - (a.started_at ?? a.updated_at)), [snapshots]);
   const execution = useCallback((executionId: string | null | undefined) => (executionId ? snapshots[executionId] : null) ?? null, [snapshots]);

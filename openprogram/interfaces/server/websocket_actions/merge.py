@@ -10,8 +10,8 @@ Wire format::
           "message": "...",
           "agent_id": "main"}
     out: {"type": "merge_branches_result",
-          "data": {"session_id", "target_assistant_id", "commit_id",
-                   "commit_parents", "final_text", "failed", "error"?}}
+          "data": {"session_id", "target_assistant_id",
+                   "merged_from", "final_text", "failed", "error"?}}
 
 A "branch" is the abstraction: a ``(session_id, head_id)`` pair.
 Same-session merges pass two peers with the same ``session_id`` and
@@ -51,8 +51,7 @@ def _run(
     )
     return {
         "target_assistant_id": out.target_assistant_id,
-        "commit_id": out.commit_id,
-        "commit_parents": list(out.commit_parents),
+        "merged_from": out.merged_from,
         "final_text": out.final_text,
         "failed": out.failed,
         "error": out.error,
@@ -162,8 +161,7 @@ async def handle_merge_branches(ws, cmd: dict) -> None:
         payload = {
             "session_id": target_session_id,
             "target_assistant_id": None,
-            "commit_id": None,
-            "commit_parents": [],
+            "merged_from": [],
             "final_text": "",
             "failed": True,
             "error": "session_id and at least one peer required",
@@ -172,8 +170,7 @@ async def handle_merge_branches(ws, cmd: dict) -> None:
         payload = {
             "session_id": target_session_id,
             "target_assistant_id": None,
-            "commit_id": None,
-            "commit_parents": [],
+            "merged_from": [],
             "final_text": "",
             "failed": True,
             "code": "run_active",
@@ -219,7 +216,7 @@ async def handle_merge_branches(ws, cmd: dict) -> None:
                 "merge not announced for session %s", target_session_id, exc_info=True)
         try:
             from openprogram.runtime import interface_link
-            interface_link.branches_changed(target_session_id)
+            await asyncio.to_thread(interface_link.branches_changed, target_session_id)
         except Exception:
             _log.debug(
                 "branches_changed broadcast skipped for session %s", target_session_id, exc_info=True)

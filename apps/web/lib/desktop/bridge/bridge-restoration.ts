@@ -15,7 +15,7 @@
  */
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import "@/lib/net/ws/ws-events";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { isPlaceholderPageTitle, listedBrowserResources, recoverSessionResources, resourcesShownFor } from "@/lib/chat/resources/session-resources";
 import { type DesktopBridge } from "./bridge-api";
 import { destroyInFlight, ensureWebView, liveViewIds, nativeCueOperations, removeVisibleWebTabBounds, transferLockedIds, unreportedClosedWebTabs, webTabGeometryRevisions } from "./bridge-state";

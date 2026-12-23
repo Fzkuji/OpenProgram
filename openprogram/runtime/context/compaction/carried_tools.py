@@ -19,6 +19,9 @@ from openprogram.state.store.session.nodes import call_as_read
 
 #: The summary node's metadata key: the names it carries, most recent first.
 CARRIED_TOOL_NAMES = "carried_tool_names"
+#: Beside it: for each of them the id of the call whose load record first sent its
+#: definition, so that a request reads those calls and not every one there was.
+CARRIED_TOOL_RECORDS = "carried_tool_records"
 
 #: The share of the context window the carried definitions may take; the
 #: names past it stay listed in the deferred catalog, a search away.
@@ -37,6 +40,17 @@ def _model_results(nodes: list[Any], reply_ids: set[str]) -> list[Any]:
 
 def _definition_tokens(definition: Any) -> int:
     return len(json.dumps(definition, ensure_ascii=False, default=str)) // 4 + 1
+
+
+def first_records(nodes: Iterable[Any], names: Iterable[str]) -> dict[str, str]:
+    """For each of these tools the id of the call that first sent its definition."""
+    wanted = set(names)
+    found: dict[str, str] = {}
+    for node in sorted(nodes, key=lambda n: n.seq) if wanted else ():
+        for entry in load_records((node.metadata or {}).get("details")) if node.is_code() else ():
+            if entry["name"] in wanted:
+                found.setdefault(entry["name"], node.id)
+    return found
 
 
 def first_definitions(nodes: Iterable[Any]) -> dict[str, dict[str, Any]]:
@@ -89,12 +103,15 @@ def carried_tools(graph: Any, summary: Any) -> list[dict[str, Any]]:
     A summary written before compactions recorded the names carries what
     its covered turns loaded, uncut.
     """
-    nodes = list(graph.nodes.values()) if hasattr(graph, "nodes") else list(graph)
     md = summary.metadata or {}
-    names = md.get(CARRIED_TOOL_NAMES)
-    if not isinstance(names, list):
-        names = carried_tool_names(nodes, md.get("covers_ids") or ())
-    definitions = first_definitions(nodes)
+    names, records_of = md.get(CARRIED_TOOL_NAMES), md.get(CARRIED_TOOL_RECORDS) or {}
+    if isinstance(names, list) and records_of.keys() >= set(names):
+        definitions = first_definitions([graph.nodes[id] for id in {records_of[name] for name in names} if id in graph.nodes])
+    else:
+        nodes = list(graph.nodes.values())
+        if not isinstance(names, list):
+            names = carried_tool_names(nodes, md.get("covers_ids") or ())
+        definitions = first_definitions(nodes)
     records: list[dict[str, Any]] = []
     for name in dict.fromkeys(names):
         if not valid_tool_name(name):

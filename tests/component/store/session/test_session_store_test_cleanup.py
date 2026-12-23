@@ -23,8 +23,5 @@ def test_test_cleanup_releases_canonical_session_store(tmp_path, monkeypatch, na
                 with pytest.raises(StopIteration):
                     next(cleanup)
             assert session_store.shared._default_store is None
-        # The native workspace closes resources before deleting its directory;
-        # the global fixture retains its existing reference-reset semantics.
-        assert store._index_background_enabled is (not native)
     finally:
         store.close()

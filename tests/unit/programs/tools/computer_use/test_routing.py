@@ -186,6 +186,7 @@ def test_osworld_steps_execute_then_return_a_new_screenshot(monkeypatch):
     monkeypatch.setattr(provider, "_screenshot", lambda: PNG)
     monkeypatch.setattr(provider, "_execute", lambda script, sent: executed.append(script))
     monkeypatch.setattr(osworld, "time", SimpleNamespace(sleep=lambda seconds: None))
+    monkeypatch.setitem(osworld._scales, (URL, "s", "s"), 1.0)  # as its last screenshot left it
     result = provider.act({}, [("click", {"x": 1, "y": 2}), ("type_text", {"text": "x"})], Call("s", "s"))
     assert not result.is_error and result.images == [PNG] and len(executed) == 2
     assert result.text.startswith("Done:\n1. click\n2. type_text")

@@ -35,10 +35,9 @@
 
 <h2 id="full-result-artifact-identity">完整结果文件</h2>
 <ul>
-<li>完整文字存在当前对话的目录里，路径是 <code translate="no">tool_results/&lt;sha256&gt;.txt</code>，按内容命名，随对话删除和备份。不在对话里时（一次性的 CLI 调用）存到配置档状态目录下的 <code translate="no">tool_results/</code>。</li>
+<li>完整文字存在当前对话的目录里，路径是 <code translate="no">files/&lt;sha256&gt;.txt</code>，按内容命名。结果引用它，所以随最后一条引用它的消息删除，随对话备份。不在对话里时（一次性的 CLI 调用）存到配置档状态目录下的 <code translate="no">tool_results/</code>。</li>
 <li>同样的文字只存一份；不同的文字不会同名，不管是哪次调用、哪一层存的。Provider 原始 call ID 会重复，不参与命名。</li>
 <li>文件已存在就复用，因为名字说明了它存的就是这段文字。新文件先写到临时文件再移到位，所以完整写入后才返回路径。</li>
-<li>以前按别的名字写下的文件保持可读，不迁移。</li>
 </ul>
 
 <h2>失败信号</h2>

@@ -15,6 +15,7 @@ from openprogram.runtime.events import create_event_bus, make_event
 from openprogram.runtime.execution.control import ObservedCancelSubmission
 from openprogram.runtime.execution.model import CommandStatus
 from openprogram.interfaces.mcp_server.service import MCPClientContext, MCPService
+from tests.support.conversations import HeldStore
 
 
 class FakeSessionDB:
@@ -34,7 +35,7 @@ class FakeSessionDB:
         self.sessions[session_id] = {"id": session_id, "agent_id": agent_id}
 
 
-class CanonicalSessionDB(FakeSessionDB):
+class CanonicalSessionDB(HeldStore, FakeSessionDB):
     def __init__(self, nodes=None) -> None:
         super().__init__()
         self.nodes = list(nodes or [])

@@ -12,6 +12,7 @@
  * The answer follows the composer's own pane (`useBoundChat`), so a
  * split view's background pane reads and changes its own conversation.
  */
+import { followShownChannel } from "@/lib/channels/channel-health";
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
 
@@ -30,9 +31,8 @@ import {
   fetchChannelAccounts,
   invalidateChannelAccountsCache,
   readConversationChannelState,
-  refreshChannelBadge,
 } from "@/lib/runtime-bridge/session/conversations";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 
 export interface ChannelAccount {
@@ -167,7 +167,7 @@ export function useChannelChoices() {
       });
       useDraftPickTick.getState().bump();
     }
-    refreshChannelBadge();
+    followShownChannel();
   }
 
   return { loaded: rows !== null, groups, current, pick };

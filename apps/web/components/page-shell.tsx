@@ -1,4 +1,5 @@
 "use client";
+import { noteOpened, openedConversation } from "@/lib/runtime-bridge/session/opened-conversation";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 
 import { memo, useEffect } from "react";
@@ -7,7 +8,6 @@ import { usePathname } from "next/navigation";
 import { usePendingRunFunction } from "@/lib/execution/use-pending-run-function";
 import { useWS } from "@/lib/net/ws/use-ws";
 import { reopenActiveSessionRoute } from "@/lib/tabs/navigation/open-session";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { holdsHistoryWindow, useSessionHistory } from "@/lib/chat/history/session-history";
 import { useSessionStore } from "@/lib/session-store";
 import {
@@ -48,29 +48,28 @@ export const PageShell = memo(function PageShell({ page }: { page: Page }) {
     if (pathname !== "/chat" && !pathname.startsWith("/s/")) return;
     const m = pathname.match(/^\/s\/([^/]+)/);
     const target = m ? m[1] : null;
-    if (runtimeState.currentSessionId === target) return;
+    if (openedConversation() === target) return;
     // /chat under a tab that holds a conversation goes back to it.
     if (target === null && reopenActiveSessionRoute()) return;
-    runtimeState.currentSessionId = target;
 
     if (target === null) {
       // /chat — reset in-place (welcome screen, clear messages, state).
       newSession();
       return;
     }
+    noteOpened(target);
+    useSessionStore.getState().setCurrentConv(target);
 
     // A chat this tab already read draws at once from its view; the WS
     // reply below still brings it up to date. A chat with no read view
     // (a sidebar entry only) shows the skeleton until loadSessionData
     // clears it, instead of flashing the welcome screen for a frame.
-    const cached = runtimeState.conversations[target];
     const store = useSessionStore;
     if (
-      cached
-      && holdsHistoryWindow(useSessionHistory.getState().pages[target])
+      holdsHistoryWindow(useSessionHistory.getState().pages[target])
       && (store.getState().messageOrder[target]?.length ?? 0) > 0
     ) {
-      try { renderSessionMessages(cached as never); } catch {}
+      try { renderSessionMessages(target); } catch {}
       try { store.getState().setTranscriptLoading(null); } catch {}
       // A split pane already shows this session through its own live,
       // windowed read, so focusing it moves only the focus bookkeeping.

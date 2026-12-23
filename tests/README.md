@@ -49,6 +49,10 @@ They must not:
   resource alive after teardown.
 
 Use an `Event`, `Condition`, or deadline-based condition wait for concurrency.
+Limits and measured times in test files count the time in which the test could
+run (`tests/support/working_time.py`), so write the limit that is right on an
+idle machine. To check how much work something does, count calls, reads, or rows
+instead of milliseconds.
 Module-qualified `asyncio.sleep(0)` is allowed only as an event-loop yield.
 Production code may create a controlled thread or pool during a unit test only
 when the test does not create it directly and teardown joins or closes it.

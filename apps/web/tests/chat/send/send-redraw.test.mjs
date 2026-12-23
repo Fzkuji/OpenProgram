@@ -15,18 +15,6 @@ const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { useTaskStore } = await import("../../../lib/chat/transcript/task-blocks.ts");
 const { useRowTasks } = await import("../../../lib/chat/transcript/use-row-tasks.ts");
 
-test("the same worker badge keeps its object, a different one replaces it", () => {
-  const store = useSessionStore.getState();
-  store.setStatusBadge({ label: "Local", tone: "ok", title: "Connected" });
-  const held = useSessionStore.getState().statusBadge;
-  // top-bar-sync derives the badge again on every run frame.
-  store.setStatusBadge({ label: "Local", tone: "ok", title: "Connected" });
-  assert.equal(useSessionStore.getState().statusBadge, held);
-  store.setStatusBadge({ label: "Local", tone: "ok", title: "Connected", paused: true });
-  assert.notEqual(useSessionStore.getState().statusBadge, held);
-  assert.equal(useSessionStore.getState().statusBadge.paused, true);
-});
-
 test("a reply is not redrawn when another row of its conversation is written", async () => {
   let renders = 0;
   let tasks;

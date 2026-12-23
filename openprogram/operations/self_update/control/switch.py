@@ -80,7 +80,7 @@ _ERROR_LIMIT = 2000
 
 
 # The stores that are not databases and that a version's migration can rewrite.
-SNAPSHOT_FOLDERS = ("projects", "sessions", "functions", "memory", "active")
+SNAPSHOT_FOLDERS = ("conversations", "projects", "sessions", "functions", "memory", "active")
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
@@ -432,11 +432,11 @@ class LiveHost:
     def snapshot_databases(self, update_id: str) -> str:
         """Copy every store a migration can rewrite, before a destructive migration runs.
 
-        Conversations and run state are log files, not databases, so the
-        folders and the run logs beside them are copied too; each database is
-        then replaced by a consistent backup.
+        Nothing writes meanwhile, so the folders, with the record of each
+        conversation, and ``revisions.jsonl`` beside them are copied as files; each
+        other database is then replaced by a consistent backup.
         """
-        from openprogram.runtime.execution.store.run_tables import RunLogFiles
+        from openprogram.runtime.execution.store.run_records import RunRecords
 
         # The copies lie deeper than the data, some of them past Windows' MAX_PATH.
         state = filesystem.deep_directory(self.state_dir)
@@ -445,10 +445,9 @@ class LiveHost:
         for name in SNAPSHOT_FOLDERS:
             if (state / name).is_dir():
                 _copy_tree(state / name, target / name)
-        run_log = RunLogFiles(self.state_dir)
-        for source in (run_log.global_path, run_log.index_path):
-            if source.is_file():
-                shutil.copy2(source, target / source.name)
+        revisions = filesystem.deep_directory(RunRecords(self.state_dir).global_path)
+        if revisions.is_file():
+            shutil.copy2(revisions, target / revisions.name)
         backups, root = state / "backups", filesystem.deep_directory(self.layout.root)
         for source in state.rglob("*.db"):
             if backups in source.parents or root in source.parents:

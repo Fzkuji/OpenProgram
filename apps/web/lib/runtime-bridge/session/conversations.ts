@@ -1,12 +1,13 @@
+import { noteOpened } from "@/lib/runtime-bridge/session/opened-conversation";
+import { handleContextStats } from "@/lib/net/ws/frames/context";
 import { branchSettingsPatch } from "@/lib/session-store/branch-settings";
 import { translateText } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
-import { onChanged } from "@/lib/net/ws/changes";
 import { followCheckout, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { checkoutBranch } from "@/lib/runtime-bridge/session/checkout";
 import { registerSessionHistory } from "@/lib/chat/history/session-history";
 import { seedWholeRead } from "./session-history-loader";
-import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
+import type { TurnWindow, WireTurn } from "@/lib/chat/transcript/model/history-window";
 export { loadOlderSessionHistory } from "./session-history-loader";
 /**
  * Conversation / branch / channel data layer.
@@ -15,20 +16,27 @@ export { loadOlderSessionHistory } from "./session-history-loader";
  * calls the exported functions directly.
  */
 
-import { mirrorUpsertConv } from "./conv-store-mirror";
+import { conversationSummary } from "@/lib/session-store/conversation-summary";
+import { conversationDetails, setConversationDetails, type ConversationDetails } from "@/lib/chat/conversation-details";
 import {
   type ChannelRollbackSnapshot,
   draftChannelChoiceHost,
   switchDraftChannelChoice,
 } from "../actions/draft-channel-choice";
-import { runtimeState, getSocket, type TreeEntry } from "@/lib/runtime-bridge/state";
-import { updateSessionGoal } from "../actions/goal-state";
+import {
+  branchRows,
+  currentBranchLists,
+  expireBranchList,
+  expireBranchLists,
+  setBranchRows,
+  type BranchRow,
+} from "@/lib/chat/branch-lists";
+import { getSocket } from "@/lib/net/ws/socket";
+import { rowToShow } from "@/lib/chat/history/row-to-show";
+import { updateSessionGoal, type GoalState } from "@/lib/chat/goal-state";
 import { useTaskStore } from "@/lib/chat/transcript/task-blocks";
 import { setWelcomeVisible } from "../helpers";
-import {
-  refreshStatusSource,
-  setChannelHealth,
-} from "../ui";
+import { followShownChannel } from "@/lib/channels/channel-health";
 import { applySessionAgentSettingsSnapshot, loadAgentSettings } from "../providers";
 import {
   seedAntigravityPreset,
@@ -42,7 +50,7 @@ import {
   renderHistoryGraph,
   repaintBranchTags,
 } from "../dag";
-import { rowsOfTurns } from "@/lib/chat/transcript/turn-rows";
+import { rowsOfTurns } from "@/lib/chat/transcript/model/turn-rows";
 import { applyReadToView } from "@/lib/chat/transcript/apply-read";
 import { isReadAhead } from "./read-ahead";
 import { showNewChatRoute } from "@/lib/tabs/navigation/route";
@@ -51,7 +59,6 @@ import {
   warmContextBreakdown,
   writeContextBreakdownCache,
 } from "@/lib/chat/context-breakdown-cache";
-import { pushBranchInfo } from "@/lib/tabs/top-bar-sync";
 import { findCenterTabGroup } from "@/lib/tabs/center-tab-groups";
 import { isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { navigate } from "@/lib/nav/navigate";
@@ -70,20 +77,6 @@ interface LegacyConv {
   [k: string]: unknown;
 }
 
-interface TreeNode extends TreeEntry {
-  children?: TreeNode[];
-  params?: Record<string, unknown>;
-  output?: unknown;
-}
-
-interface BranchRow {
-  head_msg_id?: string;
-  head_id?: string;
-  name?: string;
-  active?: boolean;
-  [k: string]: unknown;
-}
-
 interface ChannelAccount {
   channel: string;
   account_id: string;
@@ -95,18 +88,6 @@ interface ChannelAccount {
 /** The app's single draft-channel-choice host, shared with the composer,
  *  the top-bar channel menu and the draft-persistence layer. */
 const choiceHost = draftChannelChoiceHost;
-
-/** `runtimeState.conversations` typed as this module's richer conv shape. */
-function convs(): Record<string, LegacyConv> {
-  return runtimeState.conversations as unknown as Record<string, LegacyConv>;
-}
-
-/* ===== Channel icons ============================================= */
-
-export function channelIcon(plat: string): string {
-  const letter = ((plat || "?")[0] || "?").toUpperCase();
-  return '<span class="provider-icon-letter">' + letter + "</span>";
-}
 
 function normalizeChannelPeer(raw: unknown): string | null {
   if (typeof raw === "string") {
@@ -120,18 +101,11 @@ function normalizeChannelPeer(raw: unknown): string | null {
   return null;
 }
 
-/** Read current channel fields from ``runtimeState.conversations`` or ``useSessionStore``. */
 export function readConversationChannelState(sessionId: string): ChannelRollbackSnapshot {
   if (!sessionId) {
     return { channel: null, account_id: null, peer: null, peer_display: null };
   }
-  const conv = runtimeState.conversations[sessionId] as
-    | (Record<string, unknown> & Partial<ChannelRollbackSnapshot>)
-    | undefined;
-  const storeConv = useSessionStore.getState().conversations[sessionId] as unknown as
-    | Record<string, unknown>
-    | undefined;
-  const base = conv ?? storeConv;
+  const base = useSessionStore.getState().conversations[sessionId];
   const ch = typeof base?.channel === "string" && base.channel ? base.channel : null;
   const acct = typeof base?.account_id === "string" && base.account_id ? base.account_id : null;
   const peer = normalizeChannelPeer(base?.peer);
@@ -144,98 +118,17 @@ export function readConversationChannelState(sessionId: string): ChannelRollback
   };
 }
 
-/** Patch channel fields in both legacy `runtimeState.conversations` and Zustand `useSessionStore`. */
 export function applyConversationChannelState(
   sessionId: string,
   state: ChannelRollbackSnapshot,
   opts?: { refresh?: boolean },
 ): void {
   if (!sessionId) return;
-  const conv = runtimeState.conversations[sessionId] as
-    | (Record<string, unknown> & Partial<ChannelRollbackSnapshot>)
-    | undefined;
-  const storeConv = useSessionStore.getState().conversations[sessionId] as unknown as
-    | Record<string, unknown>
-    | undefined;
-  const base = conv ?? storeConv;
-  if (conv) {
-    conv.channel = state.channel;
-    conv.account_id = state.account_id;
-    conv.peer = state.peer;
-    conv.peer_display = state.peer_display;
+  const conv = useSessionStore.getState().conversations[sessionId];
+  if (conv) useSessionStore.getState().upsertConversation(conversationSummary({ ...conv, ...state }));
+  if (opts?.refresh && sessionId === useSessionStore.getState().currentSessionId) {
+    followShownChannel();
   }
-  if (base) {
-    mirrorUpsertConv({
-      ...base,
-      id: sessionId,
-      channel: state.channel,
-      account_id: state.account_id,
-      peer: state.peer,
-      peer_display: state.peer_display,
-    });
-  }
-  if (opts?.refresh && sessionId === runtimeState.currentSessionId) {
-    refreshStatusSource();
-    refreshChannelBadge();
-  }
-}
-
-/* ===== Channel health ============================================ */
-
-// Read when the Worker says this account's status changed (``channels``
-// frames keyed ``<channel>:<account>``), not on a timer.
-let channelHealthStop: (() => void) | null = null;
-let channelHealthKey: string | null = null;
-
-export function stopChannelHealthPoll(): void {
-  channelHealthStop?.();
-  channelHealthStop = null;
-  channelHealthKey = null;
-  setChannelHealth("unknown");
-}
-
-export function startChannelHealthPoll(channel: string, accountId?: string): void {
-  const key = channel + ":" + (accountId || "default");
-  if (channelHealthKey === key) return;
-  stopChannelHealthPoll();
-  channelHealthKey = key;
-  // A "reconnecting" mark runs out on its own; read once more then.
-  let recheck: ReturnType<typeof setTimeout> | null = null;
-
-  function probe(): void {
-    if (channelHealthKey !== key) return;
-    const url =
-      "/api/channels/" +
-      encodeURIComponent(channel) +
-      "/" +
-      encodeURIComponent(accountId || "default") +
-      "/status";
-    fetch(url, { cache: "no-store" })
-      .then((r) => r.json() as Promise<{ alive?: unknown; state?: unknown; recheck_in?: unknown }>)
-      .then((data) => {
-        if (channelHealthKey !== key) return;
-        let state = "err";
-        if (data.alive) state = "ok";
-        else if (data.state === "unknown") state = "warn";
-        setChannelHealth(state);
-        if (recheck) clearTimeout(recheck);
-        recheck = typeof data.recheck_in === "number"
-          ? setTimeout(probe, (data.recheck_in + 0.5) * 1000)
-          : null;
-      })
-      .catch(() => {
-        if (channelHealthKey !== key) return;
-        setChannelHealth("err");
-      });
-  }
-  probe();
-  const off = onChanged("channels", (keys) => {
-    if (keys === null || keys.includes(key)) probe();
-  });
-  channelHealthStop = () => {
-    off();
-    if (recheck) clearTimeout(recheck);
-  };
 }
 
 /** List replies have a session key or are window-wide. Concurrent callers
@@ -312,23 +205,15 @@ export function onChannelAccountsMessage(rows: ChannelAccount[]): void {
   accountReads.receive("accounts", channelAccountsCache);
 }
 
-export function refreshChannelBadge(): void {
-  refreshStatusSource();
-}
-
 /* ===== Branches ================================================== */
-
-const branchesByConv = runtimeState._branchesByConv as Record<string, BranchRow[]>;
-const branchTokensByConv: Record<string, Record<string, unknown>> = {};
 
 export function fetchBranches(
   sessionId: string | null | undefined,
   opts?: { force?: boolean },
 ): Promise<BranchRow[]> {
   if (!sessionId) return Promise.resolve([]);
-  const force = !!(opts && opts.force);
-  if (force) delete branchesByConv[sessionId];
-  if (branchesByConv[sessionId]) return Promise.resolve(branchesByConv[sessionId]);
+  if (!opts?.force && currentBranchLists().includes(sessionId)) return Promise.resolve(branchRows(sessionId));
+  expireBranchList(sessionId);
   return branchReads.read(sessionId, { action: "list_branches", session_id: sessionId, include_graph: false });
 }
 
@@ -340,79 +225,24 @@ interface BranchesListPayload {
   trunk_head?: string | null;
 }
 
-// HEAD 位置元数据（active head / 主干 tip），供顶栏 chip 判断
-// "main / 分支名 / detached" 三态。
-const branchMetaByConv: Record<
-  string,
-  { active?: string | null; trunk?: string | null }
-> = {};
-
-/** What each conversation's last branch list said, as one string: a
- *  listener that reads from the Worker on `branches-updated` skips a list
- *  that says what the one before it did (a conversation's branches arrive
- *  with it and again as the answer to `list_branches`). */
-const branchSignatureByConv: Record<string, string> = {};
-
 export function onBranchesListMessage(payload: BranchesListPayload): void {
   if (!payload || !payload.session_id) return;
   const sid = payload.session_id;
   const rows = Array.isArray(payload.branches) ? payload.branches : [];
-  branchesByConv[sid] = rows;
-  branchSignatureByConv[sid] = JSON.stringify([payload.active ?? null, payload.trunk_head ?? null, rows]);
-  branchMetaByConv[sid] = {
-    active: payload.active ?? null,
-    trunk: payload.trunk_head ?? null,
-  };
+  setBranchRows(sid, rows, payload.active ?? null);
   branchReads.receive(sid, rows);
-  if (sid === runtimeState.currentSessionId) {
-    refreshBranchBadge();
-    renderBranchesPanel();
+  if (sid === useSessionStore.getState().currentSessionId) {
     if (Array.isArray(payload.graph) && (typeof document === "undefined" || document.getElementById("historyPanel")?.getAttribute("aria-hidden") !== "true")) {
       renderHistoryGraph(payload.graph as never[], payload.active || null);
       refreshHistoryContextRange(sid);
-      const conv = convs()[sid];
-      if (conv) {
-        conv.graph = payload.graph;
-        if (payload.active) conv.head_id = payload.active;
-      }
+      setConversationDetails(sid, { graph: payload.graph, head_id: payload.active || undefined });
       // 把当前分支头镜像进 Zustand，让订阅 store 的 React 组件（如 /context
       // 弹窗）在切分支时自动感知并重取当前分支的上下文。
       useSessionStore.getState().setHead(sid, payload.active || null);
     } else {
       repaintBranchTags();
     }
-  } else if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("peer-branches-updated", { detail: { sessionId: sid } }));
   }
-}
-
-export async function refreshBranchTokens(): Promise<void> {
-  const sid = runtimeState.currentSessionId;
-  if (!sid) return;
-  try {
-    const r = await fetch(
-      "/api/sessions/" + encodeURIComponent(sid) + "/branches/tokens",
-    );
-    if (!r.ok) return;
-    const d = await r.json() as { branches?: Array<{ head_id?: unknown }> };
-    const map: Record<string, unknown> = {};
-    (Array.isArray(d.branches) ? d.branches : []).forEach((b) => {
-      if (b && typeof b.head_id === "string") map[b.head_id] = b;
-    });
-    branchTokensByConv[sid] = map;
-    renderBranchesPanel();
-  } catch {
-    /* ignore */
-  }
-}
-
-// React <BranchesPanel /> listens for this event and re-reads
-// `runtimeState._branchesByConv`.
-function renderBranchesPanel(): void {
-  const sessionId = runtimeState.currentSessionId || null;
-  window.dispatchEvent(new CustomEvent("branches-updated", {
-    detail: { sessionId, signature: sessionId ? branchSignatureByConv[sessionId] ?? null : null },
-  }));
 }
 
 export interface OpenSessionAtBranchOptions {
@@ -425,9 +255,7 @@ function openSessionInSplitView(targetSessionId: string, currentSessionId: strin
   let state = useCenterTabs.getState();
   if (!state.tabs.length && currentSessionId) {
     const curTitle =
-      useSessionStore.getState().conversations[currentSessionId]?.title ||
-      (runtimeState.conversations[currentSessionId] as { title?: string } | undefined)?.title ||
-      "";
+      useSessionStore.getState().conversations[currentSessionId]?.title || "";
     state.openSessionTab(currentSessionId, curTitle);
     state = useCenterTabs.getState();
   }
@@ -440,9 +268,7 @@ function openSessionInSplitView(targetSessionId: string, currentSessionId: strin
   let peerTab = state.tabs.find((t) => t.kind === "session" && t.sessionId === targetSessionId);
   if (!peerTab) {
     const peerTitle =
-      useSessionStore.getState().conversations[targetSessionId]?.title ||
-      (runtimeState.conversations[targetSessionId] as { title?: string } | undefined)?.title ||
-      "";
+      useSessionStore.getState().conversations[targetSessionId]?.title || "";
     state.openSessionTab(targetSessionId, peerTitle, { newTab: true });
     state = useCenterTabs.getState();
     peerTab = state.tabs.find((t) => t.kind === "session" && t.sessionId === targetSessionId);
@@ -490,7 +316,6 @@ export async function openSessionAtBranch(
     options?.currentSessionId ??
     store.activeChatKey ??
     store.currentSessionId ??
-    runtimeState.currentSessionId ??
     null;
 
   if (sid === current) {
@@ -534,9 +359,9 @@ export function onBranchCheckedOut(payload: {
     ...existing,
     workspace_alignment: payload.workspace_alignment,
   });
-  delete branchesByConv[payload.session_id];
-  if (payload.session_id === runtimeState.currentSessionId) {
-    fetchBranches(payload.session_id).then(() => refreshBranchBadge());
+  expireBranchList(payload.session_id);
+  if (payload.session_id === useSessionStore.getState().currentSessionId) {
+    void fetchBranches(payload.session_id);
   }
 }
 
@@ -567,18 +392,13 @@ export function onWorkspaceAlignmentResolved(payload: {
   });
 }
 
-export function refreshBranchBadge(): void {
-  // React's BranchesPanel renders off the store.
-  pushBranchInfo();
-}
-
 /* ===== New session =============================================== */
 
 export function newSession(draftId?: string): void {
   // Clear both session sources synchronously before SPA navigation. Otherwise
   // CenterTabStrip can observe /chat with the previous session id and replace
   // a newly claimed draft tab with that stale session.
-  runtimeState.currentSessionId = null;
+  noteOpened(null);
   const store = useSessionStore.getState();
   switchDraftChannelChoice(
     choiceHost,
@@ -589,10 +409,6 @@ export function newSession(draftId?: string): void {
   else store.setCurrentConv(null);
 
   showNewChatRoute();
-  Object.keys(runtimeState.pendingResponses).forEach(
-    (k) => delete runtimeState.pendingResponses[k],
-  );
-  runtimeState.trees.length = 0;
   const container = document.getElementById("chatMessages");
   if (container) {
     Array.from(container.children).forEach((ch) => {
@@ -600,14 +416,11 @@ export function newSession(draftId?: string): void {
       container.removeChild(ch);
     });
   }
-  refreshChannelBadge();
   setWelcomeVisible(true);
-  renderBranchesPanel();
   renderHistoryGraph([], null);
   void loadAgentSettings();
-  refreshStatusSource();
-  Object.keys(branchesByConv).forEach((k) => delete branchesByConv[k]);
-  refreshBranchBadge();
+  followShownChannel();
+  expireBranchLists();
 }
 
 /* ===== Load session ============================================== */
@@ -623,7 +436,7 @@ export function loadSessionData(data: LegacyConv): void {
   }
   const loadedSettings = data.settings as Record<string, unknown> | undefined;
   if (loadedSettings) {
-    if ("external_permission_preset" in loadedSettings && (id === runtimeState.currentSessionId || !isReadAhead(id))) {
+    if ("external_permission_preset" in loadedSettings && (id === useSessionStore.getState().currentSessionId || !isReadAhead(id))) {
       const preset = typeof loadedSettings.external_permission_preset === "string" && loadedSettings.external_permission_preset
         ? loadedSettings.external_permission_preset
         : null;
@@ -657,7 +470,7 @@ export function loadSessionData(data: LegacyConv): void {
   const embeddedAgentSettings = (data as { agent_settings?: Record<string, unknown> | null }).agent_settings;
   if (embeddedAgentSettings && typeof embeddedAgentSettings === "object") {
     applySessionAgentSettingsSnapshot(id, embeddedAgentSettings as never, {
-      updateFocused: id === runtimeState.currentSessionId,
+      updateFocused: id === useSessionStore.getState().currentSessionId,
     });
   }
   const embeddedBranches = (data as { branches?: BranchesListPayload | null }).branches;
@@ -668,39 +481,19 @@ export function loadSessionData(data: LegacyConv): void {
   // A conversation still held keeps the older pages it read (seedWholeRead).
   const served = window ? seedWholeRead(id, turns, window) : rowsOfTurns(turns);
   if (!window) registerSessionHistory(id, window);
-  const map = convs();
-  // Merge data into existing conv. data 里没有的字段 (例如 created_at)
-  // 不该被覆盖为 undefined; 显式 filter 一下 data 里的 undefined 值.
-  const cleanedData: Record<string, unknown> = {};
-  const summary = (data as { summary?: Record<string, unknown> | null }).summary;
-  if (summary && typeof summary === "object") {
-    for (const [k, v] of Object.entries(summary)) {
-      if (v !== undefined) cleanedData[k] = v;
+  setConversationDetails(id, data as ConversationDetails);
+  // A draft's provisional key has no conversation yet: a load of it never
+  // adds a row to the list.
+  if (!isDraftSession(id)) {
+    const row: Record<string, unknown> = { ...useSessionStore.getState().conversations[id], id };
+    for (const given of [data.summary as Record<string, unknown> | null | undefined, data]) {
+      for (const [field, value] of Object.entries(given ?? {})) if (value !== undefined) row[field] = value;
     }
+    useSessionStore.getState().upsertConversation(conversationSummary(row));
   }
-  for (const [k, v] of Object.entries(data)) {
-    if (
-      v !== undefined
-      && k !== "summary"
-      && k !== "goal"
-      && k !== "todos"
-      && k !== "todo_plans"
-      && k !== "turns"
-      && k !== "window"
-      && k !== "agent_settings"
-      && k !== "branches"
-    ) {
-      cleanedData[k] = v;
-    }
-  }
-  map[id] = Object.assign({}, map[id] || {}, cleanedData);
-  // Keep the sidebar's store entry in sync with the freshly-loaded
-  // session's summary fields (title / channel / preview / flags). A draft's
-  // provisional key has no conversation yet: a load of it never adds a row.
-  if (!isDraftSession(id)) mirrorUpsertConv(map[id] as Record<string, unknown>);
   // A slow session load must not overwrite a newer HTTP or live Goal update.
   try {
-    const loaded = data as { goal?: { version?: number } | null };
+    const loaded = data as { goal?: GoalState | null };
     if (loaded.goal !== undefined) updateSessionGoal(id, loaded.goal);
   } catch { /* defensive */ }
   const loadedPlans = (data as { todo_plans?: unknown }).todo_plans;
@@ -714,7 +507,7 @@ export function loadSessionData(data: LegacyConv): void {
 
   // A graph reply already includes the branch rows. Choose one read for
   // this view, including split panes whose rows were absent from the load.
-  const focused = id === runtimeState.currentSessionId;
+  const focused = id === useSessionStore.getState().currentSessionId;
   if (focused && historyGraphShows() && !(hasBranches && Array.isArray(embeddedBranches.graph))) {
     sendRuntimeCommand({ action: "list_branches", session_id: id });
   } else if (!hasBranches) {
@@ -722,12 +515,10 @@ export function loadSessionData(data: LegacyConv): void {
   }
   if (!focused) return;
 
-  // `refreshChannelBadge` is just `refreshStatusSource` — one call covers
-  // both of the legacy pair here.
-  refreshStatusSource();
+  followShownChannel();
 
-  renderSessionMessages(map[id]);
-  refreshFocusedSession(id, data, Boolean(embeddedAgentSettings));
+  renderSessionMessages(id);
+  refreshFocusedSession(id, data.context_stats, Boolean(embeddedAgentSettings));
 }
 
 /** Focus moved to a session a split pane already shows and keeps current:
@@ -736,33 +527,23 @@ export function loadSessionData(data: LegacyConv): void {
  *  history window stay as the pane holds them; a reload would reset that
  *  window to the latest page and back. */
 export function focusLoadedSession(id: string): void {
-  const conv = convs()[id] as LegacyConv | undefined;
-  if (!conv) return;
-  refreshStatusSource();
-  delete branchesByConv[id];
-  fetchBranches(id).then(() => refreshBranchBadge());
-  refreshFocusedSession(id, conv, false);
+  followShownChannel();
+  expireBranchList(id);
+  void fetchBranches(id);
+  refreshFocusedSession(id, conversationDetails(id).context_stats);
 }
 
-function refreshFocusedSession(id: string, data: LegacyConv, skipAgentSettingsFetch = false): void {
-  const map = convs();
-  const fts = (data.function_trees as TreeNode[] | undefined) || [];
-  for (const ft of fts) {
-    if (ft && (ft.path || ft.name)) runtimeState.trees.push(ft);
-  }
+function refreshFocusedSession(id: string, contextStats: unknown, skipAgentSettingsFetch = false): void {
   if (!skipAgentSettingsFetch) {
     void loadAgentSettings();
   }
-  const headId = (map[id] as { head_id?: string | null }).head_id ?? null;
-  const incoming = data.context_stats as { breakdown?: object } | undefined;
+  const headId = conversationDetails(id).head_id ?? null;
+  const incoming = contextStats as { breakdown?: object } | undefined;
   if (incoming?.breakdown) {
     writeContextBreakdownCache(id, headId, incoming.breakdown as never);
   }
-  if (data.context_stats) {
-    // Lazy: chat-handlers imports this module, so a static import cycles.
-    void import("./chat-handlers").then((m) =>
-      m.handleChatResponse(data.context_stats as never),
-    );
+  if (contextStats) {
+    handleContextStats(contextStats as never, id);
   }
   // Only hit GET /context when the session payload had no snapshot.
   if (!incoming?.breakdown) {
@@ -784,11 +565,10 @@ function clearChatMessages(container: HTMLElement | null): void {
   });
 }
 
-export function renderSessionMessages(conv: LegacyConv): void {
+export function renderSessionMessages(sessionId: string): void {
   const container = document.getElementById("chatMessages");
-  runtimeState.trees.length = 0;
 
-  if (!conv.id || !(useSessionStore.getState().messageOrder[conv.id]?.length)) {
+  if (!(useSessionStore.getState().messageOrder[sessionId]?.length)) {
     clearChatMessages(container);
     setWelcomeVisible(true);
     return;
@@ -797,28 +577,23 @@ export function renderSessionMessages(conv: LegacyConv): void {
   setWelcomeVisible(false);
   clearChatMessages(container);
 
-  renderHistoryGraph((conv.graph as never[]) || [], conv.head_id || null);
-  if (runtimeState.currentSessionId) {
-    refreshHistoryContextRange(runtimeState.currentSessionId);
+  const { graph, head_id: headId } = conversationDetails(sessionId);
+  renderHistoryGraph((graph as never[]) || [], headId || null);
+  if (useSessionStore.getState().currentSessionId) {
+    refreshHistoryContextRange(useSessionStore.getState().currentSessionId);
   }
   const chatContainer = document.getElementById("chatMessages");
   if (chatContainer) {
     // The store's run state, which already refused a stale snapshot: a load
     // built while the turn ran, arriving after it ended, must not leave Edit
     // and Retry disabled.
-    const isRunning = Boolean(conv.id && useSessionStore.getState().runningTasks[String(conv.id)]);
+    const isRunning = Boolean(useSessionStore.getState().runningTasks[sessionId]);
     chatContainer.setAttribute("data-run-active", isRunning ? "true" : "false");
   }
 
-  if (!runtimeState.isRunning) {
-    Object.keys(runtimeState.pendingResponses).forEach((k) => {
-      delete runtimeState.pendingResponses[k];
-    });
-  }
-
-  const pivot = runtimeState._postCheckoutScrollTo;
+  const pivot = rowToShow.message;
   if (pivot && container) {
-    runtimeState._postCheckoutScrollTo = null;
+    rowToShow.message = null;
     let pivotEl: Element | null = null;
     const key = window.CSS && CSS.escape ? CSS.escape(pivot) : pivot;
     const matches = container.querySelectorAll(

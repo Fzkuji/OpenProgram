@@ -1,4 +1,4 @@
-import { isLive } from "../transcript/row-status.ts";
+import { isLive } from "../transcript/model/row-status.ts";
 /** Which rows of a transcript are drawn.
  *
  *  Rows near the view are; every other one holds its place at its measured

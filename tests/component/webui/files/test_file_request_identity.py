@@ -277,11 +277,11 @@ def test_turn_operation_status_reads_history_intent_by_turn_and_key(tmp_path, mo
     )
     assert ordinary["status"] == "committed"
 
-    closure_key = "turn-closure:revert:closure-key"
+    closure_key = "revert:turn-2:closure-key"
     closure = journal.apply_rewind_operation(
         [], expected_head_id=None, target_head_id=None,
         get_head=lambda: None,
-        compare_and_set_head=lambda expected, target, rollback=False: expected is None and target is None,
+        commit=lambda end: end() is None,
         idempotency_key=closure_key, target_msg_id="revert:turn-2",
     )
     assert closure["status"] == "committed"
@@ -341,10 +341,8 @@ def test_turn_operation_status_reads_history_intent_by_turn_and_key(tmp_path, mo
     assert global_terminal["operation_id"] == closure["transaction_id"]
 
 
-def test_history_intent_crash_is_terminalized_on_restart(tmp_path, monkeypatch):
+def test_undo_of_a_turn_that_was_killed_is_taken_back_and_says_so(tmp_path, monkeypatch):
     from openprogram.state.store.session import session_store
-    from openprogram.state.store.snapshot.checkpoint import manifest
-    from openprogram.state.store.snapshot.checkpoint import store as checkpoint_store
     from openprogram.state.store.snapshot.checkpoint import CheckpointStore
 
     session_dir = tmp_path / "session"
@@ -354,32 +352,25 @@ def test_history_intent_crash_is_terminalized_on_restart(tmp_path, monkeypatch):
     journal.backup_before_edit("turn-1", str(target))
     target.write_text("after", encoding="utf-8")
     journal.commit_after_edit("turn-1", str(target), operation="edit")
-    original_save = manifest.save
-    saves = 0
+    save = type(journal.operations).save
 
-    def crash_after_applying(path, value):
-        nonlocal saves
-        saves += 1
-        original_save(path, value)
-        if saves == 2:
-            raise RuntimeError("simulated restart")
+    class Killed(BaseException):
+        pass
 
-    monkeypatch.setattr(checkpoint_store.manifest, "save", crash_after_applying)
-    with pytest.raises(RuntimeError, match="simulated restart"):
-        journal.apply_history_operation("turn-1", "revert", idempotency_key="crash-key")
+    def killed_at_the_end(self, key, operation):
+        if operation["status"] == "committed":
+            raise Killed
+        save(self, key, operation)
 
-    monkeypatch.setattr(checkpoint_store.manifest, "save", original_save)
-    recovered = journal.recover_history_intents()
-    assert len(recovered) == 1
-    assert recovered[0]["status"] == "recovery_required"
-    recovered_intent = journal.read_history_intent("turn-1", "revert", "crash-key")
-    assert recovered_intent["status"] == "recovery_required"
-    assert recovered_intent["error_code"] == "RECOVERY_REQUIRED"
-    legacy_intent = dict(recovered_intent)
-    legacy_intent.pop("error_code")
-    manifest.save(journal._intent_path("turn-1", "revert", "crash-key"), legacy_intent)
-    recovered_intent = journal.read_history_intent("turn-1", "revert", "crash-key")
-    assert recovered_intent["error_code"] == "RECOVERY_REQUIRED"
+    with monkeypatch.context() as patched:
+        patched.setattr(type(journal.operations), "save", killed_at_the_end)
+        with pytest.raises(Killed):
+            journal.apply_history_operation("turn-1", "revert", idempotency_key="crash-key")
+    assert target.read_text(encoding="utf-8") == "before"
+
+    recovered, = CheckpointStore(session_dir).recover_operations()
+    assert recovered["status"] == "rolled_back" and target.read_text(encoding="utf-8") == "after"
+    recovered_intent = journal.operations.read(journal.turn_operation("turn-1", "revert", "crash-key"))
 
     class FakeStore:
         def _session_dir(self, session_id):
@@ -393,51 +384,24 @@ def test_history_intent_crash_is_terminalized_on_restart(tmp_path, monkeypatch):
         "operation_id": recovered_intent["transaction_id"],
         "request_id": str(uuid.uuid4()),
     })["data"]
-    assert status["status"] == "recovery_required"
-    assert status["error_code"] == "RECOVERY_REQUIRED"
+    assert status["status"] == "error" and status["durable_receipt"] is True
 
 
-def test_rewind_recovery_persists_error_code_for_status(tmp_path, monkeypatch):
+def test_a_file_somebody_changed_meanwhile_is_left_alone_and_reported(tmp_path, monkeypatch):
     from openprogram.state.store.session import session_store
-    from openprogram.state.store.snapshot.checkpoint import manifest
-    from openprogram.state.store.snapshot.checkpoint import store as checkpoint_store
-    from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+    from tests.support.rewinds import note_rewind
 
     session_dir = tmp_path / "session"
-    journal = CheckpointStore(session_dir)
-    original_save = manifest.save
-    saves = 0
-
-    def crash_after_applying(path, value):
-        nonlocal saves
-        saves += 1
-        original_save(path, value)
-        if saves == 2:
-            raise RuntimeError("simulated rewind restart")
-
-    monkeypatch.setattr(checkpoint_store.manifest, "save", crash_after_applying)
-    stored_key = "turn-closure:revert:rewind-key"
-    with pytest.raises(RuntimeError, match="simulated rewind restart"):
-        journal.apply_rewind_operation(
-            [], expected_head_id=None, target_head_id=None,
-            get_head=lambda: None,
-            compare_and_set_head=lambda expected, target, rollback=False: True,
-            idempotency_key=stored_key, target_msg_id="revert:turn-r",
-        )
-
-    monkeypatch.setattr(checkpoint_store.manifest, "save", original_save)
-    recovered = journal.recover_rewind_intents(
-        get_head=lambda: "external",
-        compare_and_set_head=lambda intent, expected, target, rollback=False: False,
-    )
+    changed = tmp_path / "file.txt"
+    changed.write_text("somebody else", encoding="utf-8")
+    journal = note_rewind(
+        session_dir, "revert:turn-r:rewind-key", status="applying", target_msg_id="revert:turn-r",
+        actions=[{"path": str(changed), "expected_current": {"kind": "absent"}, "rollback": {"kind": "absent"},
+                  "target": {"kind": "regular", "digest": "sha256:0", "mode": "0644"}}])
+    recovered = journal.recover_operations()
     assert recovered[0]["status"] == "recovery_required"
     assert recovered[0]["error_code"] == "RECOVERY_REQUIRED"
-    rewind_path = journal._rewind_intent_path(stored_key)
-    legacy_intent = dict(json.loads(rewind_path.read_text(encoding="utf-8")))
-    legacy_intent.pop("error_code")
-    manifest.save(rewind_path, legacy_intent)
-    normalized = journal.read_rewind_intent(stored_key)
-    assert normalized["error_code"] == "RECOVERY_REQUIRED"
+    assert changed.read_text(encoding="utf-8") == "somebody else"
 
     class FakeStore:
         def _session_dir(self, session_id):

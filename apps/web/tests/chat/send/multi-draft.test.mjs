@@ -37,18 +37,19 @@ globalThis.fetch = async () => new Response(null, { status: 204 });
 const tabsModule = await import("../../../lib/tabs/center-tabs-store.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { sendChatMessage } = await import("../../../components/chat/composer/submit/send-chat-message.ts");
-const { runtimeState, setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../../lib/net/ws/socket.ts");
 const pendingUserText = await import("../../../lib/chat/send/pending-user-text.ts");
 const { applyChatWsMessage } = await import("../../../lib/net/ws/chat-stream.ts");
 const responseRouting = await import("../../../lib/runtime-bridge/session/chat-response-routing.ts");
 const channelDrafts = await import("../../../lib/runtime-bridge/actions/draft-channel-choice.ts");
-const chatHandlers = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+const { handleRunningTaskClear } = await import("../../../lib/net/ws/frames/runs.ts");
+const { wsHandleChatAck } = await import("../../../lib/net/ws/frames/chat.ts");
 const attachmentCache = await import("../../../components/chat/composer/attach/attachment-session-cache.ts");
 const { useCenterTabs, sessionTabId, sessionAckIsActive, webTabId, builtinTabId, insertTransferredTabs } = tabsModule;
 
 const sent = [];
 setSocket({ readyState: 1, send: (payload) => sent.push(JSON.parse(payload)) });
-runtimeState.currentSessionId = null;
+useSessionStore.setState({ currentSessionId: null });
 
 const store = () => useSessionStore.getState();
 // The focused chat's draft is composerDrafts[activeChatKey].
@@ -68,7 +69,7 @@ function newDraft() {
 function acknowledge({ session_id, client_request_id }, msg_id) {
   const data = { session_id, client_request_id, msg_id, execution_id: `run-${msg_id}` };
   applyChatWsMessage({ type: "chat_ack", data });
-  chatHandlers.wsHandleChatAck(data);
+  wsHandleChatAck(data);
   return data;
 }
 
@@ -167,7 +168,7 @@ describe("acknowledgements", () => {
     assert.deepEqual(sent.slice(before).filter((frame) => frame.action === "set_session_project"),
       [{ action: "set_session_project", session_id: second, project_id: "project-b" }]);
     assert.equal(store().pendingProjectsByChat[second], undefined);
-    assert.equal(chatHandlers.handleRunningTaskClear(second, accepted), true);
+    assert.equal(handleRunningTaskClear(second, accepted), true);
     assert.equal(pendingUserText.hasPendingFirstAck(first), true);
     assert.equal(pendingUserText.getPendingUserRequestId(first), sent[0].client_request_id);
   });
@@ -189,10 +190,10 @@ describe("acknowledgements", () => {
     assert.equal(pendingUserText.getPendingUserText(second), "follow-up");
     assert.equal(pendingUserText.getPendingUserText(first), "one");
     const firstAck = acknowledge(sent[0], "first-user");
-    assert.equal(chatHandlers.handleRunningTaskClear(first, firstAck), true);
+    assert.equal(handleRunningTaskClear(first, firstAck), true);
     assert.equal(pendingUserText.getPendingUserRequestId(second), next.client_request_id);
     const nextAck = acknowledge(next, "follow-up-user");
-    assert.equal(chatHandlers.handleRunningTaskClear(second, nextAck), true);
+    assert.equal(handleRunningTaskClear(second, nextAck), true);
     assert.equal(pendingUserText.hasPendingUserText(second), false);
   });
 
@@ -230,8 +231,8 @@ describe("acknowledgements", () => {
     assert.deepEqual(channelDrafts.draftChannelChoiceFor(host, team), { channel: "slack", account_id: "team" });
     const teamAck = acknowledge(teamFrame, "team-user");
     assert.equal(channelDrafts.draftChannelChoiceFor(host, team), null);
-    assert.equal(chatHandlers.handleRunningTaskClear(work, workAck), true);
-    assert.equal(chatHandlers.handleRunningTaskClear(team, teamAck), true);
+    assert.equal(handleRunningTaskClear(work, workAck), true);
+    assert.equal(handleRunningTaskClear(team, teamAck), true);
   });
 });
 

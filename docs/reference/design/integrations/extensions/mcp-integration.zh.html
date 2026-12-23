@@ -59,7 +59,8 @@
 <tr><th scope="row"><code translate="no">env</code></th><td>对继承环境的覆盖和追加</td></tr>
 <tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code> 停用但不删除</td></tr>
 <tr><th scope="row"><code translate="no">timeout_seconds</code></th><td>启动、列表、读取资源或 prompt 的最长时间，默认 30</td></tr>
-<tr><th scope="row"><code translate="no">tool_timeout_seconds</code></th><td>运行中的工具调用最长可以多久没有动静，进度通知也算动静。默认 300；<code translate="no">timeout_seconds</code> 更长时用它</td></tr>
+<tr><th scope="row"><code translate="no">tool_timeout_seconds</code></th><td>运行中的工具调用最长可以多久没有动静，进度通知也算动静。不写时为 300；<code translate="no">timeout_seconds</code> 更长时用它。状态里有配置的值（默认为 <code translate="no">null</code>）和实际生效的时限（<code translate="no">call_limit_seconds</code>）；不是大于 0 的数时，API 拒绝，文件里的则忽略</td></tr>
+<tr><th scope="row"><code translate="no">always_load</code></th><td><code translate="no">true</code> 时，server 的工具随每次请求发送，不必等 <code translate="no">tool_search</code>，它的<a href="#instructions">说明</a>写入系统提示</td></tr>
 </tbody>
 </table>
 
@@ -73,6 +74,13 @@
 <tr><th scope="row">名字带空字符串</th><td>删除</td></tr>
 </tbody>
 </table>
+<p>地址里也可能有凭据，因此状态中的地址不显示可能是凭据的部分（<code translate="no">disclosure.shown_address</code>）：</p>
+<ul>
+<li>用户部分、查询参数的值、片段和像密钥的路径段各以 <code translate="no">***</code> 代替。</li>
+<li>适用于 <code translate="no">url</code>、安装来源 catalog 的地址，以及 <code translate="no">command</code> 参数里的地址。其他参数原样显示：凭据应放在 <code translate="no">env</code>。</li>
+<li>原样发回即表示已存的地址；改动过的地址必须完整。</li>
+<li><code translate="no">POST /api/mcp/test</code> 带 <code translate="no">"stored": name</code> 时，用该 server 保留的凭据测试这次编辑。</li>
+</ul>
 <p class="note"><code translate="no">auth.token</code> 和 <code translate="no">auth.client_secret</code> 同样规则。改 <code translate="no">auth.kind</code> 会丢弃另一种的密钥。Web UI 打开时密钥输入框为空，只列出已存名字。</p>
 <details>
 <summary>序列化与存储</summary>
@@ -95,6 +103,8 @@
 <tr><th scope="row"><code translate="no">config.py</code></th><td><code translate="no">MCPServerConfig</code>、<code translate="no">load_configs</code>、<code translate="no">save_configs</code></td></tr>
 <tr><th scope="row"><code translate="no">client.py</code></th><td><code translate="no">MCPClient</code>：单个服务的传输、<code translate="no">ClientSession</code>、supervisor 任务</td></tr>
 <tr><th scope="row"><code translate="no">adapter.py</code></th><td>MCP 类型与 <code translate="no">AgentTool</code> 的无状态转换</td></tr>
+<tr><th scope="row"><code translate="no">disclosure.py</code></th><td>server 的地址和故障可以显示哪些内容</td></tr>
+<tr><th scope="row"><code translate="no">progress.py</code></th><td>把一次调用的进度通知变成其工具行上有上限的更新</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>全局管理器</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE 授权和回环回调</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>：token、客户端注册、服务元数据</td></tr>
@@ -143,9 +153,34 @@
 <p>远程调用用同样的时限。HTTP 客户端不给响应设时限：server 处理调用时不发送任何内容，而使用 SSE 时，一个响应就是整条连接。</p>
 <p>SDK 不会报告正在进行的调用的流已经中断，所以有调用在进行时，每 30 秒向远程 server 发一次 ping；如果它回答不认识这个会话（说明它重新启动过），这些调用按断开处理。这时 ping 没有回应不说明问题：server 可能正忙于这次调用。</p>
 
+<h2 id="progress">运行中调用的进度</h2>
+<p>server 用 <code translate="no">notifications/progress</code> 报告的内容，在调用运行期间显示在它的工具行里：<code translate="no">45/100 · Indexing files</code>。它走所有运行中工具的更新通道（<code translate="no">on_update</code>、<code translate="no">tool_execution_update</code>），以流事件 <code translate="no">tool_progress</code> 发出；终端和 <code translate="no">--print</code> 显示同一行。</p>
+<ul>
+<li>不管来多少通知，每秒最多四次更新，最新的一条一定会显示。结果之后不再更新。慢的连接只保留每次调用最新的一条。</li>
+<li>一行可打印的文本，最多 200 个字符。不保存，模型也读不到。</li>
+</ul>
+
+<h2 id="failures">用户看到的错误</h2>
+<p><code translate="no">error</code> 是稳定的代码，<code translate="no">error_detail</code> 是原因：<code translate="no">HTTP 503 Service Unavailable (https://mcp.example)</code>。设置页、终端、<code translate="no">openprogram mcp</code> 和失败调用的文本都取自同一处：<code translate="no">disclosure.py</code>。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">故障</th><th scope="col">显示</th></tr></thead>
+<tbody>
+<tr><th scope="row">HTTP 状态</th><td>状态码和它的标准原因，不用 server 发来的短语</td></tr>
+<tr><th scope="row">网络、TLS、时限</th><td>操作系统或 TLS 自己的说法；是哪个时限到了</td></tr>
+<tr><th scope="row">JSON-RPC 错误</th><td>错误码和消息，最多 300 个字符，去掉该 server 配置里的任何值和像密钥的文本</td></tr>
+<tr><th scope="row">本地 server</th><td>缺少的文件或沙箱给出的原因；否则只写错误类型。它的 stderr 只进日志</td></tr>
+<tr><th scope="row">其他</th><td>错误类型</td></tr>
+</tbody>
+</table>
+<p>地址只写来源（origin）。请求头、令牌、查询字符串和响应正文从不包含在内。</p>
+
 <h2 id="decisions">机制</h2>
 <h3 id="tool-namespace">工具名</h3>
-<p><code translate="no">adapter.namespace_tool_name(server, tool)</code> 把 <code translate="no">[A-Za-z0-9_-]</code> 之外的字符换成 <code translate="no">_</code>，截断到 OpenAI 上限 64，保留工具后缀。用双下划线是因为 OpenAI 的名称规则拒绝 opencode 的冒号。重名时后注册的生效。</p>
+<p><code translate="no">adapter.namespace_tool_name(server, tool)</code> 把 <code translate="no">[A-Za-z0-9_-]</code> 之外的字符换成 <code translate="no">_</code>。用双下划线是因为 OpenAI 的名称规则拒绝 opencode 的冒号。</p>
+<ul>
+<li>超过 64 个字符（OpenAI 和 Anthropic 的上限）或含有非 ASCII 字母的名字，以 <code translate="no">_</code> 加完整名字 SHA-256 的八位十六进制数结尾，所以同一 server 的两个这样的工具不会重名，重启后名字也不变。</li>
+<li>只差一个被替换的 ASCII 字符的短名字仍是同一个名字，后注册的生效。</li>
+</ul>
 
 <h3 id="content-conversion">内容转换</h3>
 <table class="stack fixed">
@@ -160,6 +195,13 @@
 </table>
 <h3 id="instructions">server 的说明与工具顺序</h3>
 <p>server 在 <code translate="no">initialize</code> 中返回的 <code translate="no">instructions</code>，随第一次加载它的工具的 <code translate="no">tool_search</code> 交给模型，最多 2,048 个字符，并写明是 server 的话。放在系统提示里的话，每次有 server 连上都会改变已缓存的前缀。</p>
+<p>用户设为 <code translate="no">always_load</code> 的 server 不经过搜索，所以它的说明放在系统提示的 <code translate="no">mcp_instructions</code> 一节（<code translate="no">prompt_assembly/server_instructions.py</code>）：</p>
+<ul>
+<li>只看用户的设置。server 用 <code translate="no">_meta</code> <code translate="no">anthropic/alwaysLoad</code> 标记的工具会被加载，但不会把文字带进提示。</li>
+<li>这段文字不可信：每个 server 的说明放在写有 server 名字的块里，注明由 server 而不是用户所写；尖括号经过转义，无法结束这个块；并带有与工具结果相同的注入提示。</li>
+<li>所有 server 在提示词中合计 8,192 个字符，按名字排序；放不下的整段略去，并写明是哪个 server。</li>
+<li>它是可移动的节：server 连上或离开时改变的是消息，不是已记录的提示（<a href="../../context/composition.zh.html#l2">组成</a>）。</li>
+</ul>
 <p>各个 server 连上的先后不固定，所以它们的工具按名字排在工具列表最后：重启后发送的列表不变。</p>
 <p class="note"><code translate="no">isError=True</code> 写入 <code translate="no">details["is_error"]</code>；模型看到结果文本，与本地工具一致。</p>
 
@@ -201,7 +243,7 @@
 <tr><th scope="row">传输</th><td>stdio、Streamable HTTP、SSE。远程认证：静态 bearer、OAuth 2.1 PKCE。</td></tr>
 <tr><th scope="row">工具、资源、prompt、采样</th><td>已实现。资源和 prompt 元工具复用持久客户端；MCP prompt 与斜杠命令注册表同步。没有配置宿主模型时采样返回结构化错误。</td></tr>
 <tr><th scope="row">MCP Apps</th><td><code translate="no">ui://</code> 资源提供的工具视图显示在网页工具卡片里：<a href="mcp-apps.zh.html">MCP Apps</a>。</td></tr>
-<tr><th scope="row">管理</th><td>添加、移除、重启作用于选中的客户端，不必重启 worker。<code translate="no">server_status()</code> 和服务详情给出就绪、错误、认证状态、工具数和掩码凭据。</td></tr>
+<tr><th scope="row">管理</th><td>添加、移除、重启作用于选中的客户端，不必重启 worker。<code translate="no">server_status()</code> 和服务详情给出就绪、错误及其原因、认证状态、工具数、调用时限、掩码地址和掩码凭据。</td></tr>
 <tr><th scope="row">并发限制</th><td>本地 server 最多同时 2 个调用，远程 4 个（<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>）；其余等待。</td></tr>
 <tr><th scope="row">工具列表</th><td>每次连接时和收到 <code translate="no">notifications/tools/list_changed</code> 时读取全部分页，并同步注册表。</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>模块全局变量；测试通过 <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code> 重置。</td></tr>

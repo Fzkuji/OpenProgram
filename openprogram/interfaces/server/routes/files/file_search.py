@@ -539,8 +539,7 @@ def _allowed_roots() -> list[Path]:
     roots = [_default_root()]
     try:
         from openprogram.state.paths import get_state_dir
-        projects = Path(get_state_dir()).resolve() / "projects"
-        roots.extend(sorted(d for d in projects.glob("*/chats") if d.is_dir()))
+        roots.extend(_attach._chats_roots(Path(get_state_dir()).resolve()))
     except Exception:  # noqa: BLE001
         # Session workdirs only widen the allowed set; the default root stays.
         _log.debug("session workdir roots not listed", exc_info=True)

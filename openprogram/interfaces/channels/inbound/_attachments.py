@@ -2,16 +2,18 @@
 
 adapter 只在 parse 时把 platform 附件元数据填进
 :class:`._message.Attachment`; 下载发生在 base 的 per-message 线程里
-(不堵 poll loop), 文件落在账号状态目录:
+(不堵 poll loop), 文件先落在账号状态目录:
 
     <state>/channels/<channel>/accounts/<account_id>/attachments/
 
+算出会话以后移进会话自己的 ``files/`` (:func:`keep_with_conversation`), 跟着消息删除.
+
 之后两条腿:
 
-* 图片 (png/jpeg/webp/gif, ≤ :data:`IMAGE_INLINE_BYTES`) 额外转成
-  TurnRequest.attachments 的 image block (base64) — vision 模型直接看.
+* 图片额外转成 TurnRequest.attachments 的 image block (base64), 尺寸缩到
+  模型能看到的大小 (:mod:`image_scaling`) — vision 模型直接看.
 * 每个落盘文件都在 user_text 里追加一行
-  ``[attachment: <绝对路径> (<mime>, <size>)]`` — agent 用文件工具打开.
+  ``[attachment: ...]`` 标记 — agent 用文件工具打开.
   非图片文件只有这条腿.
 
 语音消息 (``Attachment.voice``) 另外经 :mod:`openprogram.runtime.speech_link`
@@ -31,6 +33,7 @@ adapter 只在 parse 时把 platform 附件元数据填进
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import mimetypes
 import os
@@ -55,10 +58,6 @@ _log = logging.getLogger(__name__)
 
 #: 单个附件下载上限 (字节). 超限跳过并记日志.
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
-#: 图片额外作为 vision 输入的上限 (字节) — 更大的图片仍落盘, 只走
-#: 文件路径那条腿.
-IMAGE_INLINE_BYTES = 4 * 1024 * 1024
-IMAGE_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
 
 _SAFE_NAME = re.compile(r"[^\w.\-]+")
 
@@ -240,21 +239,23 @@ def _resolve_telegram_file(account_id: str, file_id: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 def to_turn_attachments(saved: list[dict]) -> list[dict]:
-    """落盘清单里的小图片 → TurnRequest.attachments image block."""
+    """落盘清单里的图片 → TurnRequest.attachments image block. 读不出来的
+    图片只剩文件路径那条腿."""
+    from openprogram.models.providers.shared import image_scaling
+
     out: list[dict] = []
     for row in saved:
-        if row.get("mime") not in IMAGE_MIMES:
-            continue
-        if int(row.get("size") or 0) > IMAGE_INLINE_BYTES:
+        if not str(row.get("mime") or "").startswith("image/"):
             continue
         try:
-            data = Path(row["path"]).read_bytes()
-        except OSError:
+            image = image_scaling.fit(Path(row["path"]).read_bytes())
+        except (OSError, image_scaling.Unreadable) as exc:
+            _log.warning("image %r goes as a file only: %s", row.get("name"), exc)
             continue
         out.append({
             "type": "image",
-            "data": base64.b64encode(data).decode("ascii"),
-            "media_type": row["mime"],
+            "data": base64.b64encode(image.data).decode("ascii"),
+            "media_type": image.mime,
         })
     return out
 
@@ -319,13 +320,55 @@ def attachment_notes(saved: list[dict]) -> list[str]:
     图片在网页上打开同一会话时, 那行标记被当成正文 markdown 渲染出来.
     两侧共用一个 formatter 就不会再各走各的.
     """
+    from openprogram.models.providers.shared.image_scaling import scope
     from openprogram.state.messages.attachment_markers import format_marker
+
+    def shown(row: dict) -> str:
+        """原图比模型看到的大时写出原图尺寸, 模型据此用 read 的 region 看细节."""
+        if not str(row.get("mime") or "").startswith("image/"):
+            return ""
+        try:
+            return scope(Path(row["path"]).read_bytes())
+        except OSError:
+            return ""
+
     return [
         format_marker(
             row.get("name") or Path(row["path"]).name,
             row["path"],
             int(row.get("size") or 0),
             mime=row.get("mime") or "",
+            count=shown(row),
         )
         for row in saved
     ]
+
+
+def keep_with_conversation(session_key: str, text: str) -> str:
+    """The files these markers name move from the account's folder into the conversation, once the message has one:
+    the same content is kept once, and goes when its message goes. One that cannot be moved keeps its place."""
+    from openprogram.host._platform.filesystem import remove_file
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.attachments import _channel_attachment_dirs, resolve_within
+    from openprogram.state.messages.attachment_markers import find_markers
+    from openprogram.state.store.record.database import StoreError
+    from openprogram.state.store.session.files.held import hold
+
+    markers = find_markers(text)
+    folders = _channel_attachment_dirs() if markers else []
+    for marker, name, path in markers:
+        source = resolve_within(path, folders)
+        if source is None or not source.is_file():
+            continue
+        try:
+            kept = hold(default_db()._session_dir(session_key), source, name=name)
+        except (OSError, StoreError):
+            _log.warning("an attachment stays in the folder of its account", exc_info=True)
+            continue
+        text = text.replace(marker, marker.replace(json.dumps(path, ensure_ascii=False), json.dumps(str(kept), ensure_ascii=False)))
+        try:
+            remove_file(source, read_only=True)
+        except OSError:
+            # Another program has it open (Windows). The message has its own copy and goes on.
+            _log.warning("the received file of a kept attachment stays", exc_info=True)
+    return text

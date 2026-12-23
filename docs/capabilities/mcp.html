@@ -38,7 +38,9 @@ openprogram mcp show drawio</code></pre>
     }
   }
 }</code></pre>
-<p>A tool call may stay silent for 300 s, or for <code translate="no">tool_timeout_seconds</code> if the entry sets it; progress the server reports counts as a sign of life. A call that got no answer is not sent again unless the tool only reads.</p>
+<p>A tool call may stay silent for 300 s, or for <code translate="no">tool_timeout_seconds</code> if the entry sets it ("Tool call timeout" in the settings page); progress the server reports counts as a sign of life and stands in the call's row while it runs. A call that got no answer is not sent again unless the tool only reads.</p>
+<p>Tools are loaded when the model searches for them. <code translate="no">"always_load": true</code> ("Always load tool schemas") sends them with every request and puts the server's own instructions in the system prompt, marked as the server's; use it for a small server you trust.</p>
+<p>A server that does not connect says why, as <code translate="no">HTTP 503 Service Unavailable (https://mcp.example)</code>. Addresses are shown with possible credentials as <code translate="no">***</code>: leave such an address as it is to keep them, or enter the whole address.</p>
 <h2 id="transports-and-auth">Transports and auth</h2>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">type</code></th><th scope="col">Transport</th><th scope="col">Fields</th></tr></thead>

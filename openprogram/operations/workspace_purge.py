@@ -71,55 +71,14 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
 
-def _collect_workspace_session_ids(sd: Path, workspace_id: str) -> list[str]:
-    session_ids: list[str] = []
-    is_pg = configured_relational_dialect() == "postgres"
-    chats_dir = sd / "projects" / workspace_id / "chats"
-    if chats_dir.is_dir():
-        for child in chats_dir.iterdir():
-            if child.is_dir() and child.name:
-                session_ids.append(child.name)
-    sessions_root = sd / "sessions"
-    if sessions_root.is_dir():
-        for child in sessions_root.iterdir():
-            meta_file = child / "session.json" if child.is_dir() else None
-            if meta_file and meta_file.is_file():
-                try:
-                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    meta = {}
-                if meta.get("workspace_id") == workspace_id or meta.get("project_id") == workspace_id:
-                    session_ids.append(child.name)
-    sessions_db = sd / "sessions.db"
-    if is_pg:
-        rel = open_relational_store("sessions", sessions_db)
-        try:
-            if _pg_has_table(rel, "sessions"):
-                cols = _pg_table_columns(rel, "sessions")
-                for col in ("workspace_id", "project_id"):
-                    if col in cols:
-                        rows = rel.fetchall(
-                            f"SELECT session_id FROM sessions WHERE {col} = ?",
-                            (workspace_id,),
-                        )
-                        session_ids.extend(str(r[0]) for r in rows if r[0])
-        finally:
-            rel.close()
-    elif sessions_db.is_file():
-        conn = _connect_sqlite(sessions_db)
-        try:
-            if _has_table(conn, "sessions"):
-                cols = _table_columns(conn, "sessions")
-                for col in ("workspace_id", "project_id"):
-                    if col in cols:
-                        rows = conn.execute(
-                            f"SELECT session_id FROM sessions WHERE {col} = ?",
-                            (workspace_id,),
-                        ).fetchall()
-                        session_ids.extend(str(r[0]) for r in rows if r[0])
-        finally:
-            conn.close()
-    return sorted(set(session_ids))
+def _conversations(sd: Path):
+    """The store of the conversations in this state directory, or None before the first one."""
+    from openprogram.state.store.session.files.placement import conversations_of
+    from openprogram.state.store.session.session_store import SessionStore
+    if not conversations_of(sd / "projects").is_dir():
+        return None
+    # The store of this profile also gives up the shadow repositories a conversation used.
+    return SessionStore() if sd == Path(get_state_dir()) else SessionStore(sd / "projects")
 
 
 def purge_workspace_data(
@@ -168,7 +127,8 @@ def purge_workspace_data(
     files_removed = 0
     api_keys_revoked = 0
 
-    ws_sessions = _collect_workspace_session_ids(sd, ws)
+    store = _conversations(sd)
+    ws_sessions = sorted(id for id, project in store.catalog.owners().items() if project == ws) if store else []
 
     usage_db = sd / "usage.db"
     if is_pg:
@@ -465,42 +425,15 @@ def purge_workspace_data(
                 vault.close()
 
     if delete_sessions:
-        sessions_db = sd / "sessions.db"
-        if is_pg and ws_sessions:
-            srel = open_relational_store("sessions", sessions_db)
-            try:
-                if _pg_has_table(srel, "sessions"):
-                    marks = ", ".join("?" for _ in ws_sessions)
-                    sessions_deleted = len(ws_sessions)
-                    if not dry_run:
-                        srel.execute(
-                            f"DELETE FROM sessions WHERE session_id IN ({marks})",
-                            tuple(ws_sessions),
-                        )
-            finally:
-                srel.close()
-        elif sessions_db.is_file() and ws_sessions:
-            conn = _connect_sqlite(sessions_db)
-            try:
-                if _has_table(conn, "sessions"):
-                    marks = ", ".join("?" for _ in ws_sessions)
-                    sessions_deleted = len(ws_sessions)
-                    if not dry_run:
-                        conn.execute(
-                            f"DELETE FROM sessions WHERE session_id IN ({marks})",
-                            tuple(ws_sessions),
-                        )
-                        conn.commit()
-            finally:
-                conn.close()
+        sessions_deleted = files_removed = len(ws_sessions)
+        if not dry_run:
+            for session_id in ws_sessions:
+                store.delete_session(session_id)
 
         candidate_pairs: list[tuple[Path, Path]] = [
             (sd / "projects", sd / "projects" / ws),
             (sd / "repo_index", sd / "repo_index" / ws),
             (sd / "project-file-history", sd / "project-file-history" / ws),
-            *((sd / "sessions", sd / "sessions" / sid) for sid in ws_sessions),
-            *((sd / "tool_results", sd / "tool_results" / sid) for sid in ws_sessions),
-            *((sd / "large_nodes", sd / "large_nodes" / sid) for sid in ws_sessions),
         ]
         sd_resolved = sd.resolve()
         seen_paths: set[Path] = set()
@@ -522,6 +455,9 @@ def purge_workspace_data(
                     remove_tree(target, ignore_errors=True)
                 else:
                     target.unlink(missing_ok=True)
+
+    if store is not None:
+        store.close()
 
     kg_purged: dict[str, int] = {"memories": 0, "entities": 0, "edges": 0, "history": 0}
     kg_db = sd / "memory" / "knowledge_graph.sqlite"

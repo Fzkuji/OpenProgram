@@ -212,7 +212,7 @@ def test_full_texts_live_and_die_with_their_conversation(tmp_path, monkeypatch):
     finally:
         binding.reset_current_session_id(token)
     session_dir = Path(store._session_dir("s"))
-    assert path.parent == session_dir / "tool_results"
+    assert path.parent == session_dir / "files"
     assert path.read_text() == "whole\ntext"
     assert not shared.exists()
 

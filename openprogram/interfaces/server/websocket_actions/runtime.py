@@ -305,7 +305,7 @@ async def _send_command_update(ws, command, execution) -> None:
             try:
                 from openprogram.runtime.execution import ExecutionCheckpointStore, default_store
 
-                checkpoint = ExecutionCheckpointStore(default_store()).get(checkpoint_id)
+                checkpoint = await asyncio.to_thread(lambda: ExecutionCheckpointStore(default_store()).get(checkpoint_id))
                 command_data["managed_action_count"] = len(
                     checkpoint.completed_actions if checkpoint is not None else (),
                 )
@@ -328,7 +328,7 @@ async def _send_command_update(ws, command, execution) -> None:
     await ws.send_text(json.dumps(
         execution_update_frame(execution_data, cursor), default=str,
     ))
-    _broadcast_execution(execution_data, cursor)
+    await asyncio.to_thread(_broadcast_execution, execution_data, cursor)
 
 
 def _cluster_wait_allowed_for_ws_actor(
@@ -611,6 +611,12 @@ async def handle_revision_publish(ws, cmd: dict):
     await _handle_revision_control(ws, cmd, "revision.publish")
 
 
+def _skill_rows() -> list[dict[str, str]]:
+    from openprogram.extensions.skills.loader import offered_skills
+
+    return [{"name": s.name, "slug": s.leaf} for s in offered_skills()]
+
+
 async def handle_stats(ws, cmd: dict):
     """Welcome-banner data: agent, programs, skills, tools, providers, channels."""
     from openprogram.interfaces.server import server as _s
@@ -659,10 +665,10 @@ async def handle_stats(ws, cmd: dict):
         top_applications = []
 
     try:
-        from openprogram.extensions.skills import list_skills
-        skills_count = len(list_skills())
+        top_skills = await asyncio.to_thread(_skill_rows)
     except Exception:
-        skills_count = 0
+        top_skills = []
+    skills_count = len(top_skills)
 
     try:
         from openprogram.runtime.context.session_database import default_db as _session_db
@@ -672,12 +678,6 @@ async def handle_stats(ws, cmd: dict):
     except Exception:
         conversations_count = 0
         session_rows = []
-
-    try:
-        from openprogram.extensions.skills import list_skills as _ls
-        top_skills = [{"name": s.name, "slug": s.leaf} for s in _ls()]
-    except Exception:
-        top_skills = []
 
     try:
         top_agents = [
@@ -857,8 +857,7 @@ async def handle_subscribe_execution_stream(ws, cmd: dict):
         node = None
         try:
             from openprogram.runtime.context.session_database import default_db
-            nodes = await run_for_conversation(session_id, default_db().get_nodes, session_id)
-            node = next((n for n in nodes if n.id == node_id), None)
+            node = await run_for_conversation(session_id, default_db().get_node, session_id, node_id)
             if node is not None:
                 stream_meta = (node.metadata or {}).get("stream")
         except Exception:
@@ -975,7 +974,7 @@ def _validate_session_id_list(value: object) -> list[str] | None:
 
 
 async def handle_subscribe_sessions(ws, cmd: dict) -> None:
-    """Filter live broadcasts delivered over ``ws`` to the requested session IDs."""
+    """Send the text of the requested sessions only; every other frame still arrives."""
     from openprogram.interfaces.server.ws_errors import OperationError
 
     try:
@@ -992,13 +991,8 @@ async def handle_subscribe_sessions(ws, cmd: dict) -> None:
             session_ids = sorted(allowed)
         elif any(sid not in allowed for sid in session_ids):
             raise OperationError("unauthorized", scope="transport")
-    sub_fn = getattr(ws, "subscribe_sessions", None)
-    if callable(sub_fn):
-        sub_fn(session_ids)
-    subscribed = getattr(ws, "subscribed_sessions", None)
-    from openprogram.interfaces.server.server_runtime.broadcasts import get_broadcast_topic_index
-
-    get_broadcast_topic_index().register(ws, subscribed)
+    ws.take_text_of(session_ids)
+    subscribed = ws.text_sessions
     await ws.send_text(json.dumps({
         "type": "sessions_subscribed",
         "data": {
@@ -1035,8 +1029,6 @@ async def handle_replay_frames(ws, cmd: dict) -> None:
         if any(sid not in allowed for sid in requested_sessions):
             raise OperationError("unauthorized", scope="transport")
     session_ids = requested_sessions
-    if session_ids is None:
-        session_ids = getattr(ws, "subscribed_sessions", None)
     if allowed is not None:
         if session_ids is None:
             session_ids = sorted(allowed)

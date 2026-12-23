@@ -22,6 +22,7 @@ import pytest
 
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.interfaces.server.websocket_actions import project as ws_project
+from tests.support.conversations import put_in_project
 
 
 class FakeWS:
@@ -83,7 +84,7 @@ def test_rebind_rejected_once_session_has_turns(env, tmp_path: Path):
     a = P.resolve_project(tmp_path / "a", name="a")
     b = P.resolve_project(tmp_path / "b", name="b")
     db.create_session("s1", "main")
-    P.bind_session("s1", a.id)
+    put_in_project("s1", a.id)
     _add_turn(db, "s1")
 
     ws = FakeWS()
@@ -99,13 +100,13 @@ def test_rebind_rejected_once_session_has_turns(env, tmp_path: Path):
 
 def test_rebind_to_same_project_still_allowed_after_turns(env, tmp_path: Path):
     """草稿转正：第一帧带 project_id 建库，chat_ack 再补一次幂等 bind，
-    此时会话已有轮次——同项目重绑必须放行，否则反向索引写不进去。"""
+    此时会话已有轮次——同项目重绑必须放行，否则第一帧之后的确认会报错。"""
     db = env
     from openprogram.state.store.project import project_store as P
     (tmp_path / "a").mkdir()
     a = P.resolve_project(tmp_path / "a", name="a")
     # create_session(project_id=...) 就是 handle_chat 走的那条路，它已经
-    # 顺手 bind_session；ack 后的那次 set_session_project 是补幂等。
+    # 把项目写进对话；ack 后的那次 set_session_project 是补幂等。
     db.create_session("s1", "main", project_id=a.id)
     _add_turn(db, "s1")
 
@@ -130,7 +131,7 @@ def test_project_workdir_none_when_directory_missing(env, tmp_path: Path,
     gone.mkdir()
     proj = P.resolve_project(gone, name="gone")
     env.create_session("s1", "main")
-    P.bind_session("s1", proj.id)
+    put_in_project("s1", proj.id)
     shutil.rmtree(gone)
 
     assert _workdir.project_workdir_for("s1") is None
@@ -144,7 +145,7 @@ def test_project_path_missing_none_when_directory_present(env, tmp_path: Path):
     live.mkdir()
     proj = P.resolve_project(live, name="live")
     env.create_session("s1", "main")
-    P.bind_session("s1", proj.id)
+    put_in_project("s1", proj.id)
 
     assert _workdir.project_workdir_for("s1") == live
     assert _workdir.project_path_missing("s1") is None
@@ -203,7 +204,7 @@ def test_relocate_records_a_graph_node(env, tmp_path: Path):
     new.mkdir()
     proj = P.resolve_project(old, name="old")
     db.create_session("s1", "main")
-    P.bind_session("s1", proj.id)
+    put_in_project("s1", proj.id)
     _add_turn(db, "s1")
     head_before = db.get_session("s1").get("head_id") if hasattr(db, "get_session") else None
 
@@ -260,53 +261,31 @@ def test_relocate_rejects_non_directory(env, tmp_path: Path):
 
 
 def _git_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """独立 SessionStore（git 仓库版），并让 project_store 的
+    """独立 SessionStore，并让 project_store 的
     relocate → default_store() 拿到它。"""
     from openprogram.state.store.session.session_store import SessionStore
-    store = SessionStore(tmp_path / "state" / "sessions")
+    store = SessionStore(tmp_path / "state" / "projects")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store", lambda: store)
     return store
 
 
-def test_relocate_rewrites_session_locations(env, tmp_path: Path, monkeypatch):
+def test_relocate_moves_no_conversation(env, tmp_path: Path, monkeypatch):
     from openprogram.state.store.project import project_store as P
     store = _git_store(tmp_path, monkeypatch)
     old = tmp_path / "old"
     old.mkdir()
     store.create_session("s1", "main", project_path=str(old))
     proj = P.project_for_session("s1")
-    nested = store.root_path / proj.id / "chats" / "s1"
-    assert Path(store._locations["s1"]) == nested
+    folder = store._session_dir("s1")
 
     new = tmp_path / "new"
     shutil.move(str(old), str(new))
     P.relocate_project(proj.id, new)
 
-    assert Path(store._locations["s1"]) == nested
-    assert (store._session_dir("s1") / "main.jsonl").is_file()
+    assert store._session_dir("s1") == folder and store.get_session("s1")["project_id"] == proj.id
     assert not (new / ".openprogram" / "sessions" / "s1").exists()
-
-
-def test_stale_location_heals_from_project_registry(env, tmp_path: Path,
-                                                    monkeypatch):
-    """locations.json 指向死路径、注册表已是新路径（先搬家再定位、然后
-    换进程重启的顺序）→ 查找回退到项目当前路径并回写索引。"""
-    from openprogram.state.store.project import project_store as P
-    store = _git_store(tmp_path, monkeypatch)
-    old = tmp_path / "old"
-    old.mkdir()
-    store.create_session("s1", "main", project_path=str(old))
-    proj = P.project_for_session("s1")
-    new = tmp_path / "new"
-    shutil.move(str(old), str(new))
-    P.relocate_project(proj.id, new)
-    nested = store.root_path / proj.id / "chats" / "s1"
-    store._record_location("s1", old / ".openprogram" / "sessions" / "s1")
-
-    healed = store._session_dir("s1")
-    assert healed == nested
-    assert (healed / "main.jsonl").is_file()
 
 
 def test_resolve_project_claims_moved_folder(env, tmp_path: Path, monkeypatch):
@@ -324,9 +303,7 @@ def test_resolve_project_claims_moved_folder(env, tmp_path: Path, monkeypatch):
 
     assert claimed.id == proj.id
     assert Path(claimed.path) == new.resolve()
-    nested = store.root_path / proj.id / "chats" / "s1"
-    assert Path(store._locations["s1"]) == nested
-    assert (nested / "main.jsonl").is_file()
+    assert store.get_session("s1")["project_id"] == proj.id
 
 
 def test_resolve_project_does_not_claim_a_copy(env, tmp_path: Path, monkeypatch):
@@ -346,21 +323,18 @@ def test_resolve_project_does_not_claim_a_copy(env, tmp_path: Path, monkeypatch)
     assert Path(P.get_project(proj.id).path) == old.resolve()
 
 
-def test_startup_cleanup_keeps_unreachable_project_sessions(env, tmp_path: Path,
-                                                            monkeypatch):
-    """项目移走且未定位时重启 worker → 会话不能被当空壳清除。"""
+def test_a_conversation_of_a_project_that_cannot_be_reached_stays(env, tmp_path: Path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
     store = _git_store(tmp_path, monkeypatch)
     old = tmp_path / "old"
     old.mkdir()
-    store.create_session("s1", "main", project_path=str(old),
-                         created_at=0.0, updated_at=0.0)
-    store._flush_index()
+    store.create_session("s1", "main", project_path=str(old), created_at=0.0, updated_at=0.0)
     shutil.move(str(old), str(tmp_path / "elsewhere"))
 
-    reopened = SessionStore(tmp_path / "state" / "sessions")
+    reopened = SessionStore(tmp_path / "state" / "projects")
+    reopened.reconcile_index()
 
-    assert "s1" in reopened._index
+    assert [row["id"] for row in reopened.list_sessions()] == ["s1"]
 
 
 def test_additional_dirs_still_editable_after_freeze(env, tmp_path: Path):
@@ -370,7 +344,7 @@ def test_additional_dirs_still_editable_after_freeze(env, tmp_path: Path):
     (tmp_path / "a").mkdir()
     a = P.resolve_project(tmp_path / "a", name="a")
     db.create_session("s1", "main")
-    P.bind_session("s1", a.id)
+    put_in_project("s1", a.id)
     _add_turn(db, "s1")
     extra = tmp_path / "extra"
     extra.mkdir()

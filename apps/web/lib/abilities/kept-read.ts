@@ -1,5 +1,6 @@
 /**
- * Reads a page shows, kept for the app's lifetime.
+ * Reads a page shows, kept for the app's lifetime in its query client
+ * (lib/query-client.ts).
  *
  * A page opened again draws the last answer at once and asks again behind
  * it; a read that fails is tried again after a growing pause, with a console
@@ -8,42 +9,40 @@
  * hover and at idle (`prefetchKept`), so even a first visit usually finds
  * its answer already here.
  */
-import { sharedRead } from "@/lib/net/shared-get";
-
-const kept = new Map<string, unknown>();
+import { CancelledError } from "@tanstack/react-query";
+import { getQueryClient, KEPT_READ } from "@/lib/query-client";
 
 /** The last answer the read named `key` gave, if any. */
 export function lastKept<T>(key: string): T | undefined {
-  return kept.get(key) as T | undefined;
+  return getQueryClient().getQueryData<T>([KEPT_READ, key]);
 }
 
 /** Remember an answer a page changed locally (an action's reply). */
 export function keep<T>(key: string, value: T): void {
-  kept.set(key, value);
+  getQueryClient().setQueryData([KEPT_READ, key], value);
 }
 
 /** Forget one kept answer and cancel any pending retry for it. */
 export function forgetKey(key: string): void {
-  kept.delete(key);
-  const entry = retries.get(key);
-  if (entry?.timer) clearTimeout(entry.timer);
-  retries.delete(key);
+  getQueryClient().removeQueries({ queryKey: [KEPT_READ, key], exact: true });
+  answered(key);
 }
 
 /** Forget every kept answer (tests). */
 export function forgetKept(): void {
-  kept.clear();
-  for (const entry of retries.values()) if (entry.timer) clearTimeout(entry.timer);
-  retries.clear();
+  getQueryClient().removeQueries({ queryKey: [KEPT_READ] });
+  for (const key of [...retries.keys()]) answered(key);
 }
 
-/** One read, shared with callers asking at the same moment; its answer is kept. */
+/** One read, shared with callers asking at the same moment; its answer is
+ *  kept. Forgotten while it is under way, it is asked for once more: what it
+ *  was reading has changed. */
 export function readKept<T>(key: string, read: () => Promise<T>): Promise<T> {
-  return sharedRead(key, async () => {
-    const value = await read();
-    kept.set(key, value);
-    return value;
-  });
+  return getQueryClient().fetchQuery({ queryKey: [KEPT_READ, key], queryFn: read, staleTime: 0, retry: false })
+    .catch((cause: unknown) => {
+      if (cause instanceof CancelledError) return readKept(key, read);
+      throw cause;
+    });
 }
 
 /** Start a read ahead of the page that shows it. A failure only warns. */
@@ -128,7 +127,7 @@ export async function readUntilAnswered<T>(key: string, read: () => Promise<T>, 
       return value;
     } catch (cause) {
       if (signal?.aborted || isAbort(cause)) throw aborted();
-      if (isPermanent(cause)) { kept.delete(key); throw cause; }
+      if (isPermanent(cause)) { getQueryClient().removeQueries({ queryKey: [KEPT_READ, key], exact: true }); throw cause; }
       console.warn(`[read] ${key} failed; trying again`, cause);
       await pause(retryDelay(attempt), signal);
     }

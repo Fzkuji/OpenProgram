@@ -13,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote, urlsplit
 
+from openprogram.operations.mesh.ending import end_tasks
 from openprogram.operations.mesh.coordinator import (
     MeshCoordinatorError,
     _assert_safe_mesh_route_dns,
@@ -258,15 +259,7 @@ class OutboundMeshRelayClient:
         if ws is not None:
             with contextlib.suppress(Exception):
                 await ws.close()
-        if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        for t in inflight:
-            if not t.done():
-                t.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await t
+        await end_tasks([task, *inflight])
 
     async def _send_json(self, payload: dict[str, Any]) -> bool:
         with self._lock:
@@ -871,10 +864,7 @@ class FederatedRelayBridgeClient:
 
     async def stop(self) -> None:
         self._stop = True
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._task
+        await end_tasks([self._task])
 
     async def _run_loop(self) -> None:
         import websockets  # local import keeps lightweight CLI import fast
@@ -917,9 +907,7 @@ class FederatedRelayBridgeClient:
                             if isinstance(msg, dict) and msg.get("type") == "relay.federated":
                                 self.broker.forward_federated_frame(reg_id, msg)
                     finally:
-                        out_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError, Exception):
-                            await out_task
+                        await end_tasks([out_task])
             except asyncio.CancelledError:
                 raise
             except Exception:

@@ -1,4 +1,4 @@
-"""Junctions of Windows in the folders that a snapshot, an archive and a migration copy."""
+"""Junctions of Windows in the folders that a snapshot, an archive and a conversion copy."""
 from __future__ import annotations
 
 import io
@@ -65,20 +65,19 @@ def test_an_archive_of_a_folder_holds_each_file_once(workspace):
         assert archive.getnames() == ["a", "a/index.js", "a/node_modules", "b", "b/index.js", "b/node_modules"]
 
 
-def test_a_migrated_folder_is_whole_and_its_junctions_lead_into_it(workspace, tmp_path):
-    from openprogram.state.store.session.files import migration
+def test_a_converted_conversation_keeps_its_working_folder_whole_and_its_junctions_lead_into_it(workspace, tmp_path):
+    from openprogram.operations.convert_records import convert_some
+    from tests.support.old_conversations import folder, unpack
 
-    staged, final = tmp_path / "staging" / "session", tmp_path / "final"
-    inventory = migration._inventory_tree(workspace)
-    assert {row["rel"]: row["target"] for row in inventory if row["kind"] == "symlink"}[
-        os.path.join("a", "node_modules", "b")] == os.path.join(".", "b")
-    migration._copy_tree(workspace, staged, moved_to=final)
-    migration._fsync_tree(staged)
-    migration._verify_inventory(staged, inventory, moved_to=final)
-    os.rename(staged, final)
-    migration._verify_inventory(final, inventory)
-    assert os.path.samefile(final / "a" / "node_modules" / "b", final / "b")
-    assert os.path.samefile(final / "shared", tmp_path / "shared")
+    state = unpack(tmp_path / "state", "helpers")
+    filesystem.copy_tree(workspace, folder(state, "helpers") / "workdir")
+    [converted] = convert_some(state).results
+    assert (converted.state, converted.reason) == ("converted", "")
+    work = state / "conversations" / "helpers" / "work"
+    assert os.path.samefile(work / "a" / "node_modules" / "b", work / "b")
+    assert os.path.samefile(work / "shared", tmp_path / "shared")
+    _write_through_every_link(work)
+    assert _originals(work) == {"changed"}
 
 
 @pytest.mark.parametrize("copy", ["build", "switch"])

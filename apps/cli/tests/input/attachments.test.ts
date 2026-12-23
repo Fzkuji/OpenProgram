@@ -87,8 +87,8 @@ describe('attachments', () => {
     expect(pdf.data).toBeUndefined();
   });
 
-  it('refuses what the model or server would not take', () => {
-    expect(attachmentFromPath('/shots/a.png', 1, fs(6 * 1024 * 1024))).toEqual({ error: 'a.png: too large to attach (images up to 5 MB)' });
+  it('refuses what the server would not take', () => {
+    expect(attachmentFromPath('/shots/a.png', 1, fs(40 * 1024 * 1024))).toEqual({ error: 'a.png: too large to attach (up to 32 MB)' });
     expect(attachmentFromPath('/docs/big.pdf', 1, fs(40 * 1024 * 1024))).toEqual({ error: 'big.pdf: too large to attach (up to 32 MB)' });
     expect(attachmentFromPath('/x/notes.txt', 1, fs(1))).toEqual({ error: 'notes.txt: only images and PDFs can be attached' });
     expect(attachmentFromPath('/x/gone.png', 1, { size: () => { throw new Error('ENOENT'); }, read: () => Buffer.alloc(0) }))

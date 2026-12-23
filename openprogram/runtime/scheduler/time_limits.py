@@ -158,7 +158,7 @@ def _end_exited(store: Any, execution: Any) -> bool:
 
     # What the process wrote last may be its ending, with the conversation
     # still to be told.
-    store.tables.take_up_other_process_turns(execution.session_id)
+    store.tables.ensure_session(execution.session_id)
     settle_owed_endings(store, session_id=execution.session_id)
     current = store.get_execution(execution.execution_id)
     if current is None or current.status in TERMINAL_EXECUTION_STATUSES or not _process_exited(store, current):
@@ -186,15 +186,13 @@ def end_runs_of_exited_processes(session_id: str | None = None) -> list[str]:
     from openprogram.runtime.conversation.run_control import is_worker_stopping
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.event_effects import settle_owed_endings
-    from openprogram.state.store.session.files.session_log import is_main_writer
+    from openprogram.host.worker import lock
 
-    if not is_main_writer() or is_worker_stopping():
+    if not lock.this_process_is_the_worker() or is_worker_stopping():
         return []
     store = default_store()
     if session_id:
         store.tables.ensure_session(session_id)
-        # Loaded before the run started, the session does not show its turn yet.
-        store.tables.take_up_other_process_turns(session_id)
         # A process killed right after it recorded an ending did not apply it.
         settle_owed_endings(store, session_id=session_id)
     ended: list[str] = []

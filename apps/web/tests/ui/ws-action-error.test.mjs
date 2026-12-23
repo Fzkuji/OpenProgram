@@ -1,22 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { registerHooks } from "node:module";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 
-const WEB_ROOT = new URL("../../", import.meta.url);
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith("@/")) {
-      const base = new URL(specifier.slice(2), WEB_ROOT).href;
-      const file = `${base}.ts`;
-      const url = existsSync(fileURLToPath(file)) ? file : `${base}/index.ts`;
-      return { url, shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-});
+import { installLoader } from "../_support/load.mjs";
+
+installLoader();
 
 const {
   actionErrorNotice,

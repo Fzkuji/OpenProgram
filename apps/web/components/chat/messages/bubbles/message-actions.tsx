@@ -38,8 +38,8 @@ import { copiedParts, rememberCopiedMessage } from "@/lib/chat/clipboard/copied-
 import { forkFromMessage, requestRewind } from "@/lib/chat/rewind/rewind-actions";
 import { disabledReason, isRewindable } from "@/lib/chat/rewind/rewind-logic";
 import { useForkDisabled, useRewindAllowed, useRewindDisabled } from "@/lib/chat/rewind/use-rewind-disabled";
-import { setRunActive } from "@/lib/runtime-bridge/session/chat-handlers";
-import { runtimeState } from "@/lib/runtime-bridge/state";
+import { setRunActive } from "@/lib/chat/run/run-slot";
+import { rowToShow } from "@/lib/chat/history/row-to-show";
 import { followCheckout, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
@@ -348,7 +348,7 @@ export function MessageActions({
     });
     Promise.resolve(pendingBranchSettings(sessionId)).then(() => postJson("/api/chat/checkout", { session_id: sessionId, msg_id: targetId }))
       .then((reply) => {
-        runtimeState._postCheckoutScrollTo = targetId;
+        rowToShow.message = targetId;
         followCheckout(sessionId, reply);
       })
       .catch((err) => {

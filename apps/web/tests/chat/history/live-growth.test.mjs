@@ -15,7 +15,7 @@ await build({ absWorkingDir: root, stdin: { contents: `
 export {seedWholeRead,loadOlderSessionHistory} from './lib/runtime-bridge/session/session-history-loader';
 export {applyTranscriptUpdate} from './lib/runtime-bridge/session/transcript-updates';
 export {applyReadToView} from './lib/chat/transcript/apply-read';
-export {runtimeState,setSocket} from './lib/runtime-bridge/state';
+export { setSocket } from './lib/net/ws/socket';
 export {useSessionStore} from './lib/session-store';
 export {useSessionHistory} from './lib/chat/history/session-history';
 export {setRowHeight,heightsFor} from './lib/chat/history/message-window';
@@ -33,7 +33,7 @@ class Socket extends EventTarget {
 }
 globalThis.WebSocket = Socket;
 const {
-  seedWholeRead, loadOlderSessionHistory, applyTranscriptUpdate, applyReadToView, runtimeState, setSocket, useSessionStore,
+  seedWholeRead, loadOlderSessionHistory, applyTranscriptUpdate, applyReadToView, setSocket, useSessionStore,
   useSessionHistory, queueTextFrame, flushTextFrames, subscribeRowText,
 } = await import(pathToFileURL(join(dir, "test.mjs")));
 const LIMIT = 6 * 25;
@@ -48,7 +48,7 @@ const rested = () => new Promise((resolve) => setTimeout(resolve, 5));
 function open(id, count = 10) {
   const turns = Array.from({ length: count }, (_, n) => turn(n));
   useSessionStore.setState({ rowsByView: {}, messageOrder: {}, overlaysByView: {}, heldFramesByView: {} });
-  runtimeState.currentSessionId = "elsewhere";
+  useSessionStore.setState({ currentSessionId: "elsewhere" });
   setSocket(new Socket());
   applyReadToView(id, seedWholeRead(id, turns, { head_id: "h", revision: 1, start: 0, end: count, total: count, before: null, after: null }));
   let revision = 1, next = count;

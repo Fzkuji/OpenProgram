@@ -7,8 +7,9 @@
  * 点一类（或分段条上那一段）进入它的详情：这一类自己的分段条和子项，
  * 子项展开看实际发出去的原文；对话详情里的消息点击后跳到聊天中那一条。
  *
- * Snapshot is warmed when the session is focused. This panel never shows
- * a loading spinner — it paints cache (or zeros) immediately.
+ * The parts are read when the panel opens (started as the pointer or the
+ * focus reaches the ring) and again when the count moves while it is open. It never shows a
+ * loading spinner: it paints the last parts (or zeros) immediately.
  */
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ChevronRight, FoldVertical } from "lucide-react";
@@ -25,13 +26,15 @@ import {
   MENU_TRAILING,
   itemCls,
 } from "@/components/ui/menu/menu-styles";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { revealMessage } from "@/lib/chat/history/reveal-message";
 import { occupancyOf, occupancySnapshot } from "@/lib/chat/context-occupancy";
 import {
   readContextBreakdownCache,
   readDraftContextBreakdown,
+  showContextParts,
   subscribeContextBreakdownCache,
+  warmDraftContextBreakdown,
   type ContextBreakdown as Breakdown,
 } from "@/lib/chat/context-breakdown-cache";
 import { isCompacting } from "@/lib/chat/run/run-operation";
@@ -358,7 +361,12 @@ export function ContextBreakdownPanel({ sessionId, headId, onClose }: Props) {
   const draftModel = useSessionStore((s) => s.agentSettings.chat?.model);
   const draftProjectId = useSessionStore((s) =>
     s.activeChatKey ? s.pendingProjectsByChat[s.activeChatKey] ?? null : null);
-  // A chat with no session yet reads the draft estimate (the badge warms it).
+  useEffect(() => {
+    if (sessionId) return showContextParts(sessionId, headId);
+    if (draftProvider || draftModel) warmDraftContextBreakdown(draftProvider, draftModel, draftProjectId, { parts: true });
+    return undefined;
+  }, [sessionId, headId, draftProvider, draftModel, draftProjectId]);
+  // A chat with no session yet reads the draft estimate.
   const readCached = () => sessionId
     ? readContextBreakdownCache(sessionId, headId)
     : readDraftContextBreakdown(draftProvider, draftModel, draftProjectId);

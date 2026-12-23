@@ -159,7 +159,10 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
     if committed:
         turn, user_msg, effective_permission = committed
         try:
-            _broadcast_user_message(_s, ws, turn, user_msg)
+            # Reads the project of the conversation, for whom the message is.
+            _, shown_interrupted = await settle_transition(
+                run_for_conversation(req.session_id, _broadcast_user_message, _s, ws, turn, user_msg))
+            interrupted = interrupted or shown_interrupted
             if interrupted is None:
                 await _send_chat_ack(ws, req, turn, effective_permission)
                 turn_performance.acknowledged(turn.session_id, turn.msg_id, received)
@@ -195,7 +198,12 @@ async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
         await _send_chat_error(ws, req.session_id, "branch_config_conflict",
                                "The selected branch changed. Reload it before sending.")
         return
-    await _persist_turn_attachments(_s, req, msg_id)
+    try:
+        await _persist_turn_attachments(_s, req, msg_id)
+    except MessageRefused:
+        # A file could not be kept because its conversation is gone: the sender hears that.
+        await run_for_conversation(req.session_id, _refuse_deleted, _s, req.session_id, msg_id)
+        raise
     from openprogram.runtime.conversation.production_driver import AgentDriverError
     try:
         turn, user_msg = await run_for_conversation(req.session_id,
@@ -222,7 +230,7 @@ async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
 
 def _admit_and_commit(_s, ws, req: _ChatRequest, conv: dict, msg_id: str,
                       run_cfg, effective_permission):
-    """Admit the turn and commit its user message; ``(turn, user_msg)``."""
+    """Admit the turn together with its user message; ``(turn, user_msg)``."""
     # Deleted while the attachments were stored: nothing is admitted in it.
     _refuse_deleted(_s, req.session_id, msg_id)
     _backfill_title(req)
@@ -239,12 +247,12 @@ def _admit_and_commit(_s, ws, req: _ChatRequest, conv: dict, msg_id: str,
         raise
     turn = _admit_turn(
         _s, req, conv, msg_id, run_cfg, effective_permission,
-        parsed, local_authority, surface_context, release_surface,
+        parsed, local_authority, surface_context, release_surface, user_msg,
     )
     # The deletion marks the conversation before it lists the work to stop:
     # a turn admitted after that list is ended here.
     _refuse_deleted(_s, req.session_id, msg_id, turn)
-    _commit_user_message(_s, req, turn, user_msg)
+    _announce_user_message(_s, req, turn)
     return turn, user_msg
 
 
@@ -668,11 +676,11 @@ async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:
             req.text = await _persist_attachments_async(
                 req.session_id, attachments, req.text,
             )
+            attachments = await asyncio.to_thread(_attachments_for_dispatch, attachments)
         except BaseException:
             await run_for_conversation(
                 req.session_id, _s._release_run_reservation, req.session_id, msg_id)
             raise
-        attachments = _attachments_for_dispatch(attachments)
     req.user_attachments = attachments
     if req.recording_images:
         attachments = (attachments or []) + req.recording_images
@@ -960,7 +968,7 @@ def _side_branch_fields(req: _ChatRequest) -> dict:
 
 def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
                 effective_permission, parsed: dict, _local_authority: dict,
-                surface_context, _release_surface_bindings) -> _AdmittedTurn:
+                surface_context, _release_surface_bindings, user_msg: dict) -> _AdmittedTurn:
     # Admission is the sole source of execution identity. The message id is
     # retained only as transport/DAG provenance and never becomes ownership.
     session_id = req.session_id
@@ -992,7 +1000,21 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
             surface_context=surface_context,
             **_surface_fields(session_id, req, parsed, admitted),
         )
-        _admission = _adapter.admit(
+        turn = _AdmittedTurn(
+            session_id=session_id,
+            msg_id=msg_id,
+            conv=conv,
+            adapter=_adapter,
+            admission=None,
+            surface_context=surface_context,
+            release_surface_bindings=_release_surface_bindings,
+            response_format=req.response_format,
+            execution_id="",
+            side_branch_id=req.side_branch_id,
+            branch_from=_request.branch_from if req.side_branch_id else None,
+            branch_id=admitted,
+        )
+        turn.admission = _adapter.admit(
             _request,
             trusted_actor=_local_authority,
             user_message_id=msg_id,
@@ -1005,53 +1027,39 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
             # A stop can name this send before the ack names its execution.
             client_request_id=client_request_id_of(req.cmd),
             client_request_fingerprint=req.client_request_fingerprint,
+            # Runs only once the bounded canonical payload is accepted, so an
+            # oversized or malformed request leaves no message behind either.
+            write_message=lambda: _write_user_message(_s, turn, user_msg),
         )
+        turn.execution_id = turn.admission.execution_id
     except BaseException:
         _release_surface_bindings(surface_context)
         _s._release_run_reservation(session_id, msg_id)
+        # No turn is admitted in a conversation that is gone.
+        _refuse_deleted(_s, session_id, msg_id)
         raise
     if _request.run_note:
         # ``--print`` on the Worker: note what its requests send, for the
         # result frame (``wire_facts``).
         from openprogram.models.providers.recording import wire_facts as _wire
-        _wire.watch(_admission.execution_id, msg_id)
-    return _AdmittedTurn(
-        session_id=session_id,
-        msg_id=msg_id,
-        conv=conv,
-        adapter=_adapter,
-        admission=_admission,
-        surface_context=surface_context,
-        release_surface_bindings=_release_surface_bindings,
-        response_format=req.response_format,
-        execution_id=_admission.execution_id,
-        side_branch_id=req.side_branch_id,
-        branch_from=_request.branch_from if req.side_branch_id else None,
-        branch_id=admitted,
-    )
+        _wire.watch(turn.execution_id, msg_id)
+    return turn
 
 
-def _commit_user_message(_s, req: _ChatRequest, turn: _AdmittedTurn,
-                         user_msg: dict) -> None:
+def _write_user_message(_s, turn: _AdmittedTurn, user_msg: dict) -> None:
+    """Store the message of a turn, in the transaction that admits it: neither is left behind alone."""
+    if turn.side_branch_id:
+        _append_side_branch_message(turn, user_msg, turn.side_branch_id)
+    elif _left_since_admission(turn):
+        # The person switched away after the send was admitted: the
+        # message goes on the branch it was sent to, not the one now shown.
+        _append_side_branch_message(turn, user_msg, turn.branch_id)
+    else:
+        _s._append_msg(turn.conv, user_msg, strict=True)
+
+
+def _announce_user_message(_s, req: _ChatRequest, turn: _AdmittedTurn) -> None:
     session_id, msg_id = turn.session_id, turn.msg_id
-    # User/DAG content is committed only after the bounded canonical payload
-    # has been admitted. If admission rejects an oversized or malformed
-    # request, no user node is left behind without an execution record.
-    try:
-        if turn.side_branch_id:
-            _append_side_branch_message(turn, user_msg, turn.side_branch_id)
-        elif _left_since_admission(turn):
-            # The person switched away after the send was admitted: the
-            # message goes on the branch it was sent to, not the one now shown.
-            _append_side_branch_message(turn, user_msg, turn.branch_id)
-        else:
-            _s._append_msg(turn.conv, user_msg, strict=True)
-    except BaseException:
-        turn.adapter.fail_admission(turn.admission, reason_code="user_persist_failed")
-        turn.release_surface_bindings(turn.surface_context)
-        _s._release_run_reservation(session_id, msg_id)
-        raise
-
     # chat.before_send on the bus — plugin subscribers observe the
     # message about to enter the runtime. emit_safe swallows failures
     # so a bad subscriber can't poison the chat path.
@@ -1126,6 +1134,7 @@ async def _send_chat_ack(ws, req: _ChatRequest, turn: _AdmittedTurn,
 
     first_read, end_parking = await _join_and_read(ws, turn.session_id)
     try:
+        status_version = await run_for_conversation(turn.session_id, lambda: turn.admission.status_version)
         await ws.send_text(json.dumps({
             "type": "chat_ack",
             "data": _with_client_request_id({
@@ -1138,7 +1147,7 @@ async def _send_chat_ack(ws, req: _ChatRequest, turn: _AdmittedTurn,
                 # Goal label from here, before the transcript row arrives.
                 **({"starts_goal": True} if req.starts_goal else {}),
                 "execution_id": turn.execution_id,
-                "status_version": turn.admission.status_version,
+                "status_version": status_version,
                 # The mode the turn runs with: a turn-only override
                 # (``turn_permission_mode``) wins over the branch's own.
                 "permission_mode": req.turn_permission_mode or effective_permission,
@@ -1176,8 +1185,8 @@ async def _join_and_read(ws, session_id: str):
         db = default_db()
         head = await run_for_conversation(session_id, lambda: (db.get_session(session_id) or {}).get("head_id"))
         view = await run_for_conversation(session_id, turn_index.get_view, db, session_id, head)
-        publisher.read_view(session_id, view)
-        turns, window = await run_for_conversation(session_id, reader.first_read, db, view)
+        turns, window = await run_for_conversation(
+            session_id, publisher.read_for_holder, db, session_id, view, reader.first_read)
     except asyncio.CancelledError:
         end_parking()
         raise

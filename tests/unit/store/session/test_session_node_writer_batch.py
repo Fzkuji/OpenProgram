@@ -3,17 +3,14 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import random
-from pathlib import Path
 
 import pytest
 
 from openprogram.host._platform import changes
 from openprogram.state.store import SessionNodeWriter, SessionStore
-from openprogram.state.store.session import session_node_writer
-from openprogram.state.store.session.files import session_lock, session_log
-from openprogram.state.store.session.files.session_log import SessionLog
+from openprogram.state.store.record.write import Write
+from openprogram.state.store.session import change_notices, session_node_writer
 from openprogram.state.store.session.nodes import Call
 from openprogram.state.store.session.session_store.shared import PredecessorMissingError
 
@@ -34,21 +31,20 @@ def make_store(tmp_path):
         store.close()
 
 
-def _folded(store: SessionStore, session_id: str = SID) -> dict:
-    """What a fresh process reads from the log, and what this one holds of it."""
-    log = SessionLog(store._session_dir(session_id))
-    index = store._open(session_id)[1]
+def _stored(store: SessionStore, session_id: str = SID) -> dict:
+    """What the record holds of the conversation, and what the list says of it."""
+    log = store._open(session_id)[1]
+    nodes = [node.to_dict() for node in log.nodes_by_seq]
+    row = store.listed_session(session_id)
     state = {
-        "nodes": log.list_history(),
+        "nodes": nodes,
         "meta": {key: value for key, value in log.read_meta().items() if key not in ("created_at", "updated_at")},
-        "seqs": [(node.id, node.seq) for node in index.nodes_by_seq],
-        "edges": [index.children_by_predecessor, index.children_by_caller],
-        "head": index.head_id,
-        "next_seq": index.next_seq,
-        "preview": (store._index.get(session_id) or {}).get("preview"),
-        "damaged": log.skipped_lines,
+        "edges": [{id: held.get(id) for id in ["ROOT", *log.nodes_by_id]}
+                  for held in (log.children_by_predecessor, log.children_by_caller)],
+        "head": log.head_id,
+        "row": {key: value for key, value in row.items() if key not in ("created_at", "updated_at")},
     }
-    text = json.dumps(state, sort_keys=True)
+    text = json.dumps(state, sort_keys=True, default=str)
     root = json.dumps(str(store.root_path))[1:-1]  # as a path stands inside JSON, on Windows too
     for written in (json.dumps(root)[1:-1], root):  # an attachment's path is in JSON inside JSON
         text = text.replace(written, "<root>")
@@ -56,7 +52,7 @@ def _folded(store: SessionStore, session_id: str = SID) -> dict:
 
 
 def _random_nodes(rng: random.Random) -> list[Call]:
-    """A conversation with calls, notices, a summary, given seqs, repeated ids and large results."""
+    """A conversation with calls, notices, repeated ids and large results."""
     nodes = [Call(id="ROOT", created_at=1.0, role="user", output="", metadata={"display": "root"})]
     tips = ["ROOT"]
     for i in range(rng.randrange(5, 60)):
@@ -76,8 +72,6 @@ def _random_nodes(rng: random.Random) -> list[Call]:
                 call.caller = rng.choice(tips)
             else:
                 call.metadata = {"caller": rng.choice(tips)}
-        if rng.random() < 0.05:
-            call.seq = 200 + i
         nodes.append(call)
         if rng.random() < 0.05:
             nodes.append(copy.deepcopy(rng.choice(nodes)))
@@ -98,7 +92,7 @@ def test_any_nodes_in_any_batches_equal_one_by_one(make_store, monkeypatch, adva
         one = SessionNodeWriter(single, SID, advance_head=advance_head)
         for node in copy.deepcopy(nodes):
             one.append(node)
-        assert _folded(batched) == _folded(single), seed
+        assert _stored(batched) == _stored(single), seed
 
 
 def test_a_node_that_may_not_be_written_stops_after_the_ones_before_it(make_store):
@@ -108,28 +102,16 @@ def test_a_node_that_may_not_be_written_stops_after_the_ones_before_it(make_stor
              Call(id="lost", role="user", output="three"), Call(id="after", role="llm", predecessor="r1")]
     with pytest.raises(PredecessorMissingError):
         SessionNodeWriter(store, SID).append_many(nodes)
-    assert [node["id"] for node in _folded(store)["nodes"]] == ["u1", "r1"]
-    assert nodes[2].seq == nodes[3].seq == -1
+    assert [node["id"] for node in _stored(store)["nodes"]] == ["u1", "r1"]
 
 
-def test_a_node_no_line_can_hold_stops_after_the_ones_before_it(make_store):
+def test_half_a_surrogate_pair_is_kept_and_stops_nothing(make_store):
     store = make_store("sessions")
     store.create_session(SID, "main", title="t")
     nodes = [Call(id=f"n{i}", role="code", name="x", caller="ROOT", output="o") for i in range(5)]
-
-    class NoText:
-        def __str__(self):
-            raise TypeError("not a text")
-
-    nodes[3].output = NoText()
-    for _ in range(2):  # and the import that comes again finds them, and stops there again
-        with pytest.raises(TypeError, match="not a text"):
-            SessionNodeWriter(store, SID).append_many(nodes)
-        assert [node["id"] for node in _folded(store)["nodes"]] == ["n0", "n1", "n2"]
-    assert nodes[3].seq == nodes[4].seq == -1
-    nodes[3].output = "whole"
+    nodes[3].output = "half a pair \ud83d"
     SessionNodeWriter(store, SID).append_many(nodes)
-    assert [(node["id"], node["seq"]) for node in _folded(store)["nodes"]] == [(f"n{i}", i) for i in range(5)]
+    assert [node.output for node in store.get_nodes(SID)] == ["o", "o", "o", "half a pair \ud83d", "o"]
 
 
 def test_half_a_surrogate_pair_is_stored_and_read_back_as_it_was(make_store):
@@ -154,112 +136,112 @@ def test_the_nodes_it_had_already_are_returned_and_left_alone(make_store):
     nodes.append(Call(id="a", role="code", name="x", caller="ROOT", output="first"))
     again = Call(id="a", role="code", name="x", caller="ROOT", output="second")
     assert nodes.append_many([again, Call(id="b", role="code", name="x", caller="ROOT")]) == [again]
-    assert [(node["id"], node["output"]) for node in _folded(store)["nodes"]] == [("a", "first"), ("b", None)]
+    assert [(node["id"], node["output"]) for node in _stored(store)["nodes"]] == [("a", "first"), ("b", None)]
 
 
 # -- what a batch costs ------------------------------------------------------------
 
 
-def test_a_batch_costs_what_one_node_does(make_store, monkeypatch):
+@pytest.fixture
+def writes(monkeypatch) -> list[list[tuple[int, int]]]:
+    """The writes of a conversation, one after another; of each, the nodes and the characters it took."""
+    made: list[list[tuple[int, int]]] = []
+    original, node = Write.__init__, session_node_writer.SessionNodeWriter._append_batch
+
+    def begun(self, *args, **kwargs):
+        made.append([])
+        original(self, *args, **kwargs)
+
+    def batch(self, log, idx, nodes):
+        known = node(self, log, idx, nodes)
+        made[-1] += [(len(nodes), sum(len(call.output or "") for call in nodes))]
+        return known
+
+    monkeypatch.setattr(Write, "__init__", begun)
+    monkeypatch.setattr(session_node_writer.SessionNodeWriter, "_append_batch", batch)
+    return made
+
+
+def test_a_batch_is_one_write_that_is_told_once(make_store, monkeypatch, writes):
     store = make_store("sessions")
     store.create_session(SID, "main", title="t")
-    store._open(SID)
-    seen: list = []
-    real_write, real_sync, real_row = os.write, os.fsync, store._project_row
-    monkeypatch.setattr(session_log.os, "write", lambda fd, data: (seen.append(("write", len(data))), real_write(fd, data))[1])
-    monkeypatch.setattr(session_log.os, "fsync", lambda fd: (seen.append(("fsync",)), real_sync(fd))[1])
-    monkeypatch.setattr(store, "_project_row", lambda *a, **kw: (seen.append(("row",)), real_row(*a, **kw))[1])
-    monkeypatch.setattr(changes, "signal", lambda topic, *_keys: topic == session_log.RECORDS_TOPIC and seen.append(("signal",)))
-    session_log.set_record_observer(lambda *args: seen.append((args[1], args[2])))
+    writes.clear()
+    told: list = []
+    monkeypatch.setattr(changes, "signal", lambda topic, *_keys: topic == change_notices.RECORDS_TOPIC and told.append("signal"))
+    change_notices.set_record_observer(lambda *args: told.append((args[1], args[2])))
     try:
         SessionNodeWriter(store, SID, advance_head=False).append_many(
             [Call(id=f"n{i}", role="code", name="x", caller="ROOT", output="o" * 100) for i in range(150)])
     finally:
-        session_log.set_record_observer(None)
-    kinds = [entry[0] for entry in seen]
-    # The nodes' lines, then the line with the session's changed fields (no fsync: only a moved head needs one).
-    assert kinds == ["write", "fsync", "node.put", "signal", "write", "meta.patch", "signal", "row"]
-    assert seen[2][1] == tuple(f"n{i}" for i in range(150))
+        change_notices.set_record_observer(None)
+    assert len(writes) == 1
+    assert [entry[0] for entry in told if entry != "signal"][0] == "node.put" and told.count("signal") == 1
+    assert sorted(id for kind, ids in told[:-1] if kind == "node.put" for id in ids) == sorted(f"n{i}" for i in range(150))
 
 
-def test_no_hold_of_the_lock_writes_more_than_the_limits(make_store, monkeypatch):
+def test_no_write_takes_more_than_the_limits_and_others_get_between(make_store, monkeypatch, writes):
     store = make_store("sessions")
     store.create_session(SID, "main", title="t")
-    batches: list[tuple[int, int]] = []  # how many nodes, and the bytes of their lines
-    real = SessionLog.append_records
-
-    def counted(self, records, **kw):
-        assert session_lock.conversation_lock(SID, store.root_path).held_by_current_thread()
-        before = sum(self.stat_fingerprint())
-        real(self, records, **kw)
-        if records[0][0] == "node.put":
-            batches.append((len(records), sum(self.stat_fingerprint()) - before))
-
-    monkeypatch.setattr(SessionLog, "append_records", counted)
-    free: list[bool] = []
+    writes.clear()
+    between: list[bool] = []
+    other = SessionStore(store.root_path)
     monkeypatch.setattr(session_node_writer.time, "sleep",
-                        lambda _seconds: free.append(session_lock.session_lock_available(SID, root=store.root_path)))
-    # Text outside ASCII and quotes are longer in the line than in memory.
+                        lambda _seconds: between.append(other.update_session(SID, title=f"t{len(between)}") or True))
+    # Text outside ASCII and quotes are longer in the record than in memory.
     texts = ["o"] * 450 + ["长" * 20_000] * 30 + ['"' * 30_000] * 30 + ["big" * 300_000]
     SessionNodeWriter(store, SID).append_many(
         [Call(id=f"n{i}", role="code", name="x", caller="ROOT", output=text, metadata={"spilled": {}})
          for i, text in enumerate(texts)])
+    batches = [batch for write in writes for batch in write]
     assert max(count for count, _size in batches) == session_node_writer.BATCH_NODES
-    envelope = 400  # a line's own fields around the content
-    assert all(size <= session_node_writer.BATCH_BYTES + count * envelope for count, size in batches if count > 1)
+    assert all(size <= session_node_writer.BATCH_BYTES for count, size in batches if count > 1)
     assert sum(count for count, _size in batches) == len(texts)
-    assert free and all(free)
+    assert len(between) == len(batches) - 1 and store.get_session(SID)["title"] == f"t{len(between) - 1}"
 
 
-def test_a_write_that_fails_inside_a_batch_is_completed_by_the_next(make_store, monkeypatch):
+def test_a_write_that_fails_inside_a_batch_leaves_nothing_of_it(make_store, monkeypatch):
     store = make_store("sessions")
     store.create_session(SID, "main", title="t")
     nodes = [Call(id=f"n{i}", created_at=1.0, role="code", name="x", caller="ROOT", output="o" * 50) for i in range(20)]
-    real = os.write
+    real, left = Write.node, [12]
 
-    def full(descriptor, data):
-        monkeypatch.setattr(session_log.os, "write", real)
-        real(descriptor, data[:1500])
-        raise OSError(28, "No space left on device")
+    def full(self, *args, **kwargs):
+        left[0] -= 1
+        if left[0] == 0:
+            raise OSError(28, "No space left on device")
+        return real(self, *args, **kwargs)
 
-    monkeypatch.setattr(session_log.os, "write", full)
+    monkeypatch.setattr(Write, "node", full)
     writer_ = SessionNodeWriter(store, SID)
     with pytest.raises(OSError):
         writer_.append_many(nodes)
-    assert all(node.seq == -1 for node in nodes)
-    assert store._sessions[SID][1].nodes_by_id == {}  # The lines come first, then the index.
+    assert store.get_nodes(SID) == []
     writer_.append_many(nodes)
-    assert [(node["id"], node["seq"]) for node in _folded(store)["nodes"]] == [(f"n{i}", i) for i in range(20)]
+    assert [node.id for node in store.get_nodes(SID)] == [f"n{i}" for i in range(20)]
 
 
 # -- a process that only reads -----------------------------------------------------
 
 
-def test_a_process_that_forbids_writes_still_checkpoints_a_fold(make_store, monkeypatch):
+def test_a_process_that_forbids_writes_writes_nothing(make_store, monkeypatch):
     store = make_store("sessions")
     store.create_session(SID, "main", title="t")
     SessionNodeWriter(store, SID).append_many([Call(id=f"n{i}", role="code", name="x", caller="ROOT") for i in range(4)])
     folder = store._session_dir(SID)
-    before = {path: path.read_bytes() for path in folder.rglob("*.jsonl")}
-    monkeypatch.setattr(session_log, "_writes_forbidden", False)
-    monkeypatch.setattr(session_log, "CHECKPOINT_MIN_BYTES", 1)
-    assert not (folder / "checkpoint" / "nodes.json").exists()
-    session_log.forbid_writes()
-    log = SessionLog(folder)
-    message = {"id": "m", "role": "user", "content": "x"}
+    stamp = store.stamp_of(SID)
+    monkeypatch.setattr(change_notices, "_writes_forbidden", False)
+    change_notices.forbid_writes()
     for write in (
         lambda: SessionNodeWriter(store, SID).append(Call(id="n", role="code", name="x", caller="ROOT")),
-        lambda: store.append_message(SID, message),
+        lambda: store.append_message(SID, {"id": "m", "role": "user", "content": "x"}),
         lambda: store.update_session(SID, title="other"),
-        lambda: store.append_turn_record(SID, "turn.note", {}),
+        lambda: store.write_turn(SID, "n0", lambda w, reply: w.set(reply, name="y")),
         lambda: store.write_state_line(folder, "a.json", "{}"),
         lambda: store.create_session("new", "main", title="t"),
-        lambda: log.delete_nodes(["n0"]),
-        lambda: log._ensure_init(),
+        lambda: store._open(SID)[0].delete_nodes(["n0"]),
     ):
-        with pytest.raises(session_log.ConversationWriteForbidden):
+        with pytest.raises(change_notices.ConversationWriteForbidden):
             write()
-    assert {path: path.read_bytes() for path in folder.rglob("*.jsonl")} == before
-    assert [node["id"] for node in log.list_history()] == ["n0", "n1", "n2", "n3"]
-    assert (folder / "checkpoint" / "nodes.json").exists()
-    assert not store._session_dir("new").exists()
+    assert store.stamp_of(SID) == stamp
+    assert [node.id for node in store.get_nodes(SID)] == ["n0", "n1", "n2", "n3"]
+    assert store.get_session("new") is None

@@ -283,6 +283,13 @@ def build_title_context(messages: list[dict]) -> str:
     return "\n\n".join(p for p in parts if p)[:_MAX_CONTEXT_CHARS]
 
 
+def said_in(messages: list[dict], context: str) -> list[str]:
+    """The ids of the messages a title context quotes. What is made from it is purged with one of them."""
+    texts = [(m["id"], _clean_for_title(m["content"])[:40]) for m in messages
+             if m.get("id") and isinstance(m.get("content"), str)]
+    return [id for id, text in texts if text and text in context]
+
+
 def _opened_with_small_talk(messages: list[dict]) -> bool:
     """True when the branch's first user message is a greeting or other
     low-content opener, so the turn-1 title was made from it."""
@@ -407,7 +414,7 @@ def _maybe_auto_title(db, session_id: str, session: dict,
         if not truncated_title:
             return
         try:
-            db.update_session(session_id, title=truncated_title,
+            db.update_session(session_id, title=truncated_title, made_from=said_in(branch, stripped),
                               _auto_titled=True,
                               _title_gen_count=1)
         except Exception:
@@ -445,7 +452,7 @@ def _maybe_auto_title(db, session_id: str, session: dict,
                 return
             if cur.get("title", "") != expected_title:
                 return
-            db.update_session(session_id, title=llm_title,
+            db.update_session(session_id, title=llm_title, made_from=said_in(msgs, build_title_context(msgs)),
                               _auto_titled=True,
                               _title_gen_count=title_gen_count + 1)
         except Exception:
@@ -495,7 +502,7 @@ def fn_form_llm_title(db, session_id: str, stage1_title: str) -> None:
             return
         if cur.get("title", "") != stage1_title:
             return
-        db.update_session(session_id, title=llm_title, _auto_titled=True)
+        db.update_session(session_id, title=llm_title, made_from=said_in(msgs, result_text), _auto_titled=True)
     except Exception:
         logger.debug("fn-form background title write failed", exc_info=True)
         return
@@ -623,7 +630,7 @@ def maybe_auto_name_branch(db, session_id: str, head_id: str) -> None:
             if cur.get("name_locked") or cur.get("archived"):
                 return
             db.set_branch_name(
-                session_id, head_id, label,
+                session_id, head_id, label, made_from=[m["id"] for m in chain[-6:] if m.get("content")],
                 auto_named=True, name_gen_count=gen_count + 1,
             )
         except Exception:

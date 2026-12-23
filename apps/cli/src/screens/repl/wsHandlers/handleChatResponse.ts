@@ -11,22 +11,15 @@
  *      streaming…" updates without polluting the user's current
  *      transcript.
  *
- *   2. Current conv: original streaming behaviour — text deltas
- *      append to the streaming Turn, tool_use opens a tool block,
- *      tool_result attaches its preview, result finalizes into a
- *      committed Turn.
+ *   2. Current conv: the rows come as transcript updates; here a text
+ *      delta joins its row (`showText`), and the frames drive the
+ *      activity line and the end of the turn.
  */
-import { Turn, TurnBlock } from '../../../components/Turn.js';
 import { stripProviderPrefix } from '../helpers.js';
 import { backendBase, backendFetch } from '../../../utils/backend.js';
-import {
-  streamText,
-  upsertStreamingText,
-  upsertStreamingThinking,
-  appendStreamingTool,
-  finalizeStreamingTools,
-  completeToolBlocks,
-} from './streamingHelpers.js';
+import { streamText } from './streamingHelpers.js';
+import { replyIdOf } from '../shownTurn.js';
+import type { TranscriptRows } from '../transcriptRows.js';
 import type { ChatResponseData, CompactionStep, ContextStats, StreamStep } from '../../../ws/client.js';
 import type { WsEventsCtx } from '../useWsEvents.js';
 
@@ -106,24 +99,20 @@ export function handleChatResponse(
     return;
   }
   if (d.type === 'result' && typeof d.content === 'string') {
-    handleResult(d.content, c);
+    handleResult(c);
     return;
   }
   if (d.type === 'local_command' && typeof d.content === 'string') {
-    c.setStreaming(null);
-    c.setCommitted((m) => [
-      ...m,
-      { id: `local-${Date.now()}`, role: 'system', text: d.content as string },
-    ]);
+    c.transcript.withdrawOutput();
+    c.transcript.close();
+    c.pushSystem(d.content);
     c.finishTurn();
     return;
   }
   if (d.type === 'error' && typeof d.content === 'string') {
-    c.setStreaming(null);
-    c.setCommitted((m) => [
-      ...m,
-      { id: `e-${Date.now()}`, role: 'system', text: `error: ${d.content}` },
-    ]);
+    c.transcript.hide(c.turn.replyId ?? replyIdOf(c.turn.messageId));
+    c.transcript.close();
+    c.pushSystem(`error: ${d.content}`);
     c.finishTurn();
     return;
   }
@@ -247,28 +236,35 @@ function routeForeignConv(
   }
 }
 
+/** Join a text or thinking delta to its row. False when one before it was lost. */
+export function showText({ event, row_id, item_id, item_index, offset }: StreamStep, transcript: TranscriptRows): boolean {
+  if ((event?.type !== 'text' && event?.type !== 'thinking') || typeof event.text !== 'string') return true;
+  if (!row_id || !item_id || item_index === undefined || offset === undefined) return true;
+  return transcript.frame({
+    type: event.type, text: event.text, separator: event.separator,
+    rowId: row_id, itemId: item_id, itemIndex: item_index, offset,
+  });
+}
+
 function handleStreamEvent(d: StreamStep, c: WsEventsCtx): void {
   const inner = d.event;
   if (!inner) return;
   if (inner.type === 'structured_output_retry') {
-    c.setStreaming(null);
+    c.transcript.withdrawOutput();
     return;
   }
-  if (inner.type === 'tool_result' && inner.tool) {
-    // Finish the call this result belongs to (by call id, else the
-    // newest running call of that tool).
-    const ev = { ...inner, tool: inner.tool };
-    c.setStreaming((s) => (s ? { ...s, blocks: completeToolBlocks(s.blocks ?? [], ev) } : s));
+  if (inner.type === 'tool_progress' && typeof inner.text === 'string') {
+    // What a running call says of itself, on the line that names it.
+    const said = inner.text.slice(0, 50);
+    c.setActivity((a) => (a ? { ...a, verb: `Calling ${inner.tool ?? 'a tool'}`, detail: said } : a));
     return;
   }
   if (inner.type === 'thinking' && typeof inner.text === 'string') {
-    upsertStreamingThinking(c.setStreaming, inner.text);
     c.setActivity((a) => (a ? { ...a, verb: 'Thinking' } : a));
     return;
   }
   if (inner.type === 'text' && typeof inner.text === 'string') {
     const delta = inner.text;
-    upsertStreamingText(c.setStreaming, delta, inner.separator ?? '');
     c.setActivity((a) => {
       if (!a) return a;
       return {
@@ -278,22 +274,10 @@ function handleStreamEvent(d: StreamStep, c: WsEventsCtx): void {
         streamStartedAt: a.streamStartedAt ?? Date.now(),
       };
     });
-  } else if (inner.type === 'tool_use' && inner.tool) {
-    appendStreamingTool(c.setStreaming, inner.tool, inner.input, inner.tool_call_id ?? undefined);
-    c.setActivity((a) =>
-      a
-        ? {
-            ...a,
-            verb: `Calling ${inner.tool}`,
-            detail: inner.input ? inner.input.slice(0, 50) : undefined,
-          }
-        : a,
-    );
   }
 }
 
-function handleResult(text: string, c: WsEventsCtx): void {
-  finalizeStreamingTools(c.setStreaming);
+function handleResult(c: WsEventsCtx): void {
   // Ring terminal bell if the turn took long enough that the user
   // might have switched away. 5s threshold matches Claude Code's
   // default. Suppressed via /bell.
@@ -303,25 +287,7 @@ function handleResult(text: string, c: WsEventsCtx): void {
     }
     return null;
   });
-  c.setStreaming((s) => {
-    // Preserve the streamed block sequence so the committed turn
-    // renders text + tool calls in the order they actually arrived
-    // from the model. Fall back to a single text block if nothing was
-    // streamed.
-    const blocks: TurnBlock[] = s?.blocks && s.blocks.length > 0
-      ? s.blocks
-      : text
-        ? [{ kind: 'text', text }]
-        : [];
-    const final: Turn = {
-      id: s?.id ?? `a-${Date.now()}`,
-      role: 'assistant',
-      text,
-      blocks,
-    };
-    c.setCommitted((m) => [...m, final]);
-    return null;
-  });
+  c.transcript.close();
 }
 
 function handleContextStats(d: ContextStats, c: WsEventsCtx): void {

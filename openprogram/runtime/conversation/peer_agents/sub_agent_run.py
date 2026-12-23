@@ -672,18 +672,8 @@ def write_attach_pointer_for_spawn(
         if placeholder is None and not result.head_id:
             return None
         target_session = target_session_id or session_id
-        source_commit_id = None
         failed = bool(result.failed or result.error or not result.head_id)
         terminal_status = "errored" if failed else "completed"
-        if result.head_id:
-            try:
-                from openprogram.state.store.session.context_commit.store import load_commit_for_head
-                _src = load_commit_for_head(store, target_session, result.head_id)
-                if _src is not None:
-                    source_commit_id = _src.id
-            except Exception:
-                # No commit id: the attach card falls back to the final text.
-                _log.debug("source commit lookup failed for session %s", target_session, exc_info=True)
 
         content = (result.final_text or result.error or "(no output)").strip()
         attach: dict[str, Any] = {
@@ -691,7 +681,6 @@ def write_attach_pointer_for_spawn(
             "head_id": result.head_id,
             "label": label or "",
             "prompt": prompt[:500],
-            "source_commit_id": source_commit_id,
             "status": terminal_status,
         }
         if delivery:
@@ -795,7 +784,6 @@ def write_attach_placeholder_for_spawn(
             "head_id": None,
             "label": label or "",
             "prompt": prompt[:500],
-            "source_commit_id": None,
             "status": "running",
             "job_id": job_id,
         }

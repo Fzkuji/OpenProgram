@@ -2,7 +2,7 @@
 <meta name="covers" content="openprogram/state/store/record/">
 <meta name="description" content="每个对话一个 SQLite 文件：数据表、写入、多进程、读取、清除，以及供扩展使用的接口。">
 <h1 id="conversation-record">对话记录</h1>
-<p>一个 SQLite 文件保存一个对话的全部内容；列表、搜索索引和界面都可以只凭它重建。代码在 <code translate="no">openprogram/state/store/record/</code>。目前还没有启用，现行格式见<a href="storage.zh.html">数据模型</a>。</p>
+<p>一个 SQLite 文件保存一个对话的全部内容；列表、搜索和界面都由它生成。代码在 <code translate="no">openprogram/state/store/record/</code>。存储之外的代码通过 <code translate="no">SessionStore</code> 读写对话，见<a href="storage.zh.html">数据模型</a>。</p>
 
 <h2 id="files">文件</h2>
 <pre translate="no" tabindex="0"><code>&lt;state&gt;/conversations/
@@ -10,8 +10,10 @@
 │   ├── record.sqlite       记录本身；空闲时只有它有内容
 │   ├── record.sqlite-wal   使用期间的日志
 │   ├── record.lock         锁，以及日志合并的次数
-│   └── files/&lt;sha256&gt;.&lt;ext&gt; 附件、图片、压缩后超过 1 MB 的文本
-├── .deleted/&lt;id&gt;           导入时不得恢复的对话
+│   ├── files/&lt;sha256&gt;.&lt;ext&gt; 附件、图片、压缩后超过 1 MB 的文本
+│   └── file-undo/          对话编辑过的文件的早先版本
+├── .deleted/&lt;id&gt;           不得恢复的对话
+├── .converting/            <a href="#conversion">转换</a>：正在生成的、等待的和被拒绝的
 └── .trash/                 正在清空的文件夹</code></pre>
 <p>文件夹名中，除 <code translate="no">a-z 0-9 . _ -</code> 以外的字符都写成 <code translate="no">%xx</code>，大写字母也一样：在 macOS 和 Windows 上 <code translate="no">a</code> 与 <code translate="no">A</code> 是同一个名字。超过 100 个字符的名字用 SHA-256 缩短。</p>
 
@@ -24,7 +26,7 @@
 <tr><th scope="row"><code translate="no">body</code></th><td>调用的输入和输出；模型发出和读到的内容与之不同时，另存一份</td></tr>
 <tr><th scope="row"><code translate="no">stream</code></th><td>仍在到达的片段，以及运行中的调用打印的内容。关闭 part 时合并进去</td></tr>
 <tr><th scope="row"><code translate="no">file</code></th><td>哪条消息引用哪个文件</td></tr>
-<tr><th scope="row"><code translate="no">item</code></th><td>所有带名字的小值，按 space 和 key 存放：标题、分支、运行表、所有者的操作。<code translate="no">node</code> 是它所依据的消息</td></tr>
+<tr><th scope="row"><code translate="no">item</code></th><td>所有带名字的小值，按 space 和 key 存放：标题、分支、运行表、所有者的操作、它跟随的其他 agent 的对话以及各自写到了哪里（<code translate="no">source</code>，见<a href="external-import.zh.html">导入其他 agent 的会话</a>）。<code translate="no">node</code> 是它所依据的消息</td></tr>
 </tbody>
 </table>
 <ul>
@@ -63,7 +65,7 @@
 <thead class="sr"><tr><th scope="col">读取</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">screen</code></th><td>最近的消息，共约 60 个 part；调用只带一行摘要和大小。开销与对话长度无关</td></tr>
-<tr><th scope="row"><code translate="no">request</code></th><td>模型接下来读到的内容：模型所见的输入输出，按最后一个 <code translate="no">view</code> 缩短的结果，不含重新请求过的轮次，但保留用户在其间说的话</td></tr>
+<tr><th scope="row"><code translate="no">request</code></th><td>模型接下来读到的内容：模型所见的输入输出，按最后一个 <code translate="no">view</code> 缩短的结果，不含重新请求过的轮次，但保留用户在其间说的话。加上 <code translate="no">until</code> 则给出过去某一轮的请求：结果按当时读到的样子，不含之后才写的摘要。<code translate="no">runtime/context/past_requests.py</code> 为上下文面板列出各轮</td></tr>
 <tr><th scope="row"><code translate="no">chain</code></th><td>一个分支的消息。沿分支覆盖最远的摘要代替它覆盖的消息；定位摘要时计入已撤回的消息，所以删除其中一条不会让摘要失效</td></tr>
 <tr><th scope="row"><code translate="no">changes</code></th><td>某个戳之后改变的全部节点和 item 的当前状态，以及下次使用的戳</td></tr>
 <tr><th scope="row"><code translate="no">structure</code>、<code translate="no">walk</code></th><td>全部节点，不含内容；全部节点及内容，分段读取</td></tr>
@@ -71,7 +73,7 @@
 </table>
 
 <h3 id="parts-of-a-message">一条消息的 part</h3>
-<p>存储之外的代码不读取行或存储的 JSON，只调用 <code translate="no">openprogram/state/store/session/reading/parts.py</code>，参数是节点或由它生成的消息行。命名与本记录一致，所以两种存储由同一组函数回答。</p>
+<p>存储之外的代码不读取行或存储的 JSON，只调用 <code translate="no">openprogram/state/store/session/reading/parts.py</code>，参数是节点或由它生成的消息行。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">函数</th><th scope="col">结果</th></tr></thead>
 <tbody>
@@ -84,8 +86,49 @@
 </table>
 <ul>
 <li><strong>损坏：</strong>无法读取的 part 被略过，其余照常读取。</li>
-<li><strong>开销：</strong>在 <code translate="no">parsed_once()</code> 内，一条回复的内容只解析一次。内容中没有答案的查询不会触发解析：对没有轮次标记的回复调用 <code translate="no">responses_of</code>，或查询它没有保存的事实。</li>
-<li><strong>测试：</strong><code translate="no">tests/contracts/core/test_reply_parts_readers.py</code> 列出仍在处理存储格式的每个文件，列表只能缩短。<code translate="no">tests/unit/store/record/test_reply_parts_fit.py</code> 把同样的回复写入本记录，比较两边的 part 和调用。</li>
+<li><strong>开销：</strong>在 <code translate="no">parsed_once()</code> 内，一条回复的内容只解析一次。</li>
+<li><strong>测试：</strong><code translate="no">tests/contracts/core/test_reply_parts_readers.py</code> 列出仍在处理回复存储格式的每个文件，列表只能缩短。</li>
+</ul>
+
+<h2 id="turn">运行中的轮次</h2>
+<p>轮次把做过的事写进自己的回复，不在旁边另存。暂停、重启或被终止之后继续的轮次，直接读回自己的回复。写入方是 <code translate="no">openprogram/state/store/session/record_turns.py</code>，轮次一侧是 <code translate="no">openprogram/runtime/execution/turn_record.py</code>。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">时刻</th><th scope="col">写入内容</th><th scope="col">轮次继续之前是否已落盘</th></tr></thead>
+<tbody>
+<tr><th scope="row">文本到达</th><td>在 250 毫秒内写入未结束的 part</td><td>否。进程被终止时丢失的不超过这一段；中断在这里的响应会重新请求</td></tr>
+<tr><th scope="row">一次响应结束</th><td>模型发来的各个 part；每次调用一个 <code translate="no">pending</code> 状态的调用节点，带模型给出的输入；以及 <code translate="no">round</code>，包含停止原因、用量、签名、已加载的工具，以及本次请求的提示词和工具的摘要值</td><td>是，在同一个事务里，先于任何工具启动</td></tr>
+<tr><th scope="row">工具启动</th><td><code translate="no">running</code> 和 <code translate="no">started</code>；能否自行接着执行（<code translate="no">resumes</code>）；编辑文件时还有文件当时的状态</td><td>是，只读工具除外</td></tr>
+<tr><th scope="row">工具结束</th><td>输出、模型所见的结果、状态、结局、累计的失败及其文本、已加载的工具</td><td>是，在同一个事务里</td></tr>
+<tr><th scope="row">用户在轮次中发言</th><td>一个 <code translate="no">steer</code> part，指向那条消息</td><td>是</td></tr>
+<tr><th scope="row">响应失败并重新请求</th><td>它的 <code translate="no">round</code> 标记为 <code translate="no">failed</code></td><td>是。任何请求都不包含它；其间的 <code translate="no">steer</code> 归入下一次响应</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>调用已结束</strong>：节点上有回执，回执保存结果中节点本身没有的字段。已结束的调用不会再次执行。</li>
+<li><strong>已启动但没有回执的调用</strong>，结局未知。只读工具、文件未改变的编辑和持久化函数会再次执行；其他调用得到“已中断”的结果。</li>
+<li><strong>检查点</strong>只记位置：哪条回复、其中多少个 part、多少次已结束的调用。它不保存内容。</li>
+<li><strong>分叉</strong>从复制该位置之前的 part 开始：共用当时已结束的调用，其余调用重新建立节点，因此来源之后做的事不会出现在分叉里。</li>
+<li><strong>持久化函数</strong>把步骤保存为 <code translate="no">step.&lt;execution&gt;</code> 中的 item（<code translate="no">runtime/execution/function_steps.py</code>）。</li>
+</ul>
+<p>上限：一次响应的结束、它的三次调用的启动和结果，写入的 WAL 日志合计不超过 60 KB。</p>
+
+<h2 id="withdrawing">回退、删除与合并</h2>
+<p>每一项都是一次写入，以后还需要知道的内容作为一项操作保存在空间 <code translate="no">op</code> 里。操作保留幂等键，所以同一个请求再来一次，不论来自哪个进程、是否重启过，都得到第一次的结果。它只保存消息的编号和 id，不保存文本。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col"><code translate="no">op</code> 中的键</th><th scope="col">含义</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">files:&lt;key&gt;</code></th><td>一次同时恢复文件的回退，或对一轮文件改动的撤销、重做。动第一个文件之前的状态是 <code translate="no">prepared</code></td></tr>
+<tr><th scope="row"><code translate="no">deletion:&lt;id&gt;</code></th><td>一次删除：<code translate="no">done</code>、<code translate="no">undone</code>，一天后为 <code translate="no">purged</code></td></tr>
+<tr><th scope="row"><code translate="no">run:&lt;id&gt;</code></th><td>一个正在运行的前台操作，以及它对工作目录文件的占用。已经结束的进程不占用任何东西</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>回退。</strong>一个事务给目标之后的内容写上 <code translate="no">hidden</code> 并移动 head。只有这一列说明它们已撤回。</li>
+<li><strong>带文件的回退。</strong>先写下计划，再改文件，最后在一个事务里写入消息的变化和结果。中途被杀死的进程留下计划：下一次为写入而打开时把文件恢复原状；如果消息已经移动，则完成剩下的部分。只读的 store 在此之前拒绝这个对话（<code translate="no">UnfinishedRewindError</code>）。</li>
+<li><strong>删除。</strong>消息及其调用被隐藏，后面的内容接到前一条消息上。24 小时内可以撤销，之后由批量进程清除（<code translate="no">operations/utility_host/upkeep.py</code>）。</li>
+<li><strong>由消息生成的名称。</strong><code translate="no">title_from</code> 和 <code translate="no">name_from</code> 保存自动标题或分支名所依据的消息编号。清除其中一条消息时，名称一并移除。用户自己起的名称保留。</li>
+<li><strong>副本。</strong>把对话分支到新对话时，消息会得到新的 id。<code translate="no">fork.ids</code> 从原消息指向它的副本，所以删除时能列出仍保留副本的对话。</li>
+<li><strong>合并。</strong>回复保存 <code translate="no">merged_from</code>，即它由哪些分支末端合成；每个被合并的分支保存 <code translate="no">merged_into</code>。两者在同一个事务里写入。</li>
 </ul>
 
 <h2 id="removing">清除</h2>
@@ -94,9 +137,16 @@
 <li><strong>后半步可能失败</strong>：有读取方未结束、进程被终止或磁盘已满。标记 <code translate="no">clean</code> 一直保留到所有文件都不再含有这段文本；那时 <code translate="no">purge()</code> 才返回 <code translate="no">True</code>，之前由 <code translate="no">clean()</code> 继续。</li>
 <li><strong>页内的副本。</strong><code translate="no">secure_delete</code> 会覆盖被删除的行，但页拆分后留在未用部分的副本不会被覆盖。<code translate="no">scrub.py</code> 以 8 MB 为一段覆盖所有页的未用部分：50 MB 用 0.1 秒 CPU。</li>
 <li><strong>派生的对话</strong>有自己的副本。<code translate="no">copies_of()</code> 列出仍保存某条消息的每个对话，包括由它写成的摘要中的，以及隔着已删除对话的，并逐个询问所有者。派生期间发生清除时，派生以 <code translate="no">Purged</code> 结束，不留下任何内容。</li>
-<li><strong>不搜索：</strong>工作文件夹和被编辑文件的原始版本。向所有者确认时会说明这一点。</li>
+<li><strong>不搜索：</strong>工作文件夹和被编辑文件的原始版本。</li>
 </ul>
 <p>删除对话时，先用 <code translate="no">field.removed</code> 停止所有写入，在 <code translate="no">.deleted/</code> 留下标记，再在锁内移走文件夹。在 Windows 上要等其他进程关闭文件；<code translate="no">finish_deletions()</code> 会再次尝试。</p>
+
+<h2 id="copies">复制与恢复</h2>
+<ul>
+<li><strong><code translate="no">copy(record, target)</code></strong> 把记录写成一个文件，内容是同一时刻的状态。它只占用一次读取，不持有锁，写入方可以继续。加上 <code translate="no">files=True</code> 时，在同一次读取里把记录引用的每个文件链接到副本旁边。期间有清除操作删除了其中的文件，就重新开始，所以副本不会引用缺少的文件。</li>
+<li><strong><code translate="no">put_in_place(copy, path)</code></strong> 恢复副本。它在锁内先删除原有记录的日志，再替换记录，否则 SQLite 会把旧日志写进新文件。已经打开这个对话的进程从下一次读取起读到恢复的记录。</li>
+<li><strong><code translate="no">openprogram backup</code></strong> 使用这两个函数。</li>
+</ul>
 
 <h2 id="damage">损坏</h2>
 <p>日志写到一半时，留下的是完整的前一部分。文件损坏时，<code translate="no">repair()</code> 逐页读取，把找到的内容写入新文件，并保留损坏的文件。丢失一页平均损失约三个 body；丢失的节点变成空行，对话仍然连贯。</p>
@@ -123,8 +173,27 @@ changed = record.changes(stamp)                   # 之后保存 changed.stamp</
 <p><code translate="no">openprogram conversations show</code>、<code translate="no">export</code> 和 <code translate="no">import</code> 直接处理记录，不需要 Worker。导出结果是 <code translate="no">record.jsonl</code> 和 <code translate="no">files/</code>。导入失败时不留下任何内容。</p>
 <p>导出是为了交给别人，因此已删除或已回退的消息在其中只是空行，它们的调用、缩短后的结果和覆盖它们的摘要也不导出，除非使用 <code translate="no">--withdrawn</code>。</p>
 
+<h2 id="conversion">旧格式的转换</h2>
+<p>只有 <code translate="no">openprogram/operations/convert_records/</code> 读取旧版本的只追加日志（<code translate="no">projects/&lt;project&gt;/chats/&lt;id&gt;/</code>）。Worker 启动后，它在 <a href="../operations/worker-processes.zh.html">utility host</a> 的 <code translate="no">bulk</code> 进程中运行，从最新的对话开始，直到没有等待的为止。等待转换的对话不出现在任何列表中。<code translate="no">.converting/list.json</code> 记录等待的和被拒绝的对话。</p>
+<ol>
+<li>在 <code translate="no">conversations/.converting/&lt;name&gt;/</code> 中生成记录。当时正在运行或在等人的轮次变为 <code translate="no">interrupted</code>（<code translate="no">settle.py</code>）。</li>
+<li>与日志比较两次。<strong>字段：</strong>节点、分支、已撤回的内容、每个摘要的范围、运行行、文档、轮次日志和文件。<strong>视图：</strong>每个分支的消息、最后一屏和下一次请求，两边都用产品自己的代码渲染。</li>
+<li>写入一条说明，记下它由哪些日志生成；然后关闭、落盘，并改名为 <code translate="no">conversations/&lt;name&gt;/</code>。</li>
+<li>更新分叉关系和目录。旧文件夹最后才移到 <code translate="no">conversations-before/&lt;name&gt;/</code>，内容不变。位于用户项目内的旧文件夹留在原处。</li>
+</ol>
+<ul>
+<li><strong>拒绝：</strong>只要有差异就丢弃记录，保留旧文件夹；列表只写每种差异出现的次数，不写任何文本。日志或转换规则改变后再试。</li>
+<li><strong>重试：</strong>文件被其他程序占用、内存不足或数据库出错，都不说明对话本身有问题。对话继续等待：第一次 5 分钟，以后每次加倍，最长一天。磁盘已满时结束这一步。</li>
+<li><strong>损坏的行：</strong>前一条消息丢失时，消息接在主线上最近的较早消息之后，聊天界面在该处说明（<code translate="no">unreadable_before</code>）。</li>
+<li><strong>被强制结束：</strong>尚未改名的部分重新生成。两个文件夹都在时，说明表示比较已通过，只差收尾。</li>
+<li><strong>项目：</strong>旧的 <code translate="no">projects.json</code> 拆成每个项目一个 <code translate="no">project.json</code>，在 Worker 查询任何项目之前完成。列出某个对话的项目写进它的记录；列表优先于对话自己的说法。</li>
+<li><strong>日志旁的文件：</strong><code translate="no">file-undo/</code> 和不在记录中的文件，如 <code translate="no">events.jsonl</code>、<code translate="no">always_on_reports.jsonl</code> 和 <code translate="no">topics.json</code>，进入新文件夹。检查点和锁文件不复制。</li>
+<li><strong>已删除：</strong><code translate="no">.deleted/</code> 中的 id 不转换，其旧文件夹被删除。对话中第一次清除消息或删除对话时，它在 <code translate="no">conversations-before/</code> 中的文件夹一并删除。</li>
+<li><strong>开销：</strong>499 个对话共 176,500 个节点，用了 111 秒 CPU；内存最多 1.2 GB，出现在 2.3 GB 的日志上。</li>
+</ul>
+
 <h2 id="limits">由测试保证的上限</h2>
-<p>工作量由 SQLite 自己计数，所以在任何机器上数字都相同。文本从 50 MB 增加到 2,000 MB 时，最多增加 5%。</p>
+<p>工作量由 SQLite 计数。文本从 50 MB 增加到 2,000 MB 时，最多增加 5%。</p>
 <table>
 <thead><tr><th scope="col">操作</th><th scope="col">步数</th><th scope="col">语句数</th></tr></thead>
 <tbody>
@@ -136,7 +205,7 @@ changed = record.changes(stamp)                   # 之后保存 changed.stamp</
 <tr><th scope="row">查询改变，改变了一个节点</th><td>60</td><td>5</td></tr>
 </tbody>
 </table>
-<p>另外：100 个字符的增量最多写 5 KB 日志，一次调用最多 40 KB，文件最多为文本的 0.65 倍，一屏最多占用 5 MB 内存。测试在 <code translate="no">tests/component/store/record/</code>，使用真实进程的在 <code translate="no">tests/integration/store/record/</code>；完整版本带有标记 <code translate="no">slow</code>。</p>
+<p>另外：100 个字符的增量最多写 5 KB 日志，一次调用最多 40 KB，文件最多为文本的 0.65 倍，一屏最多占用 5 MB 内存。</p>
 
 <h2 id="status">实现状态</h2>
-<p>代码包、命令和测试已经存在，所有读取方都调用 <code translate="no">reading/parts.py</code>，它从现有节点的 <code translate="no">metadata.extra</code> 回答。<a href="conversation-catalog.zh.html">目录和搜索索引</a>也已完成。还没有对话以这种形式保存；转换工具和 <code translate="no">SessionStore</code> 的迁移尚未实现。</p>
+<p>列表中的对话都以这种形式保存。等待转换的对话不在列表里，最新的先转换。打开等待中的对话或向它发送消息时，先转换它（<code translate="no">utility_host/conversations.py</code> 的 <code translate="no">convert_now()</code>）。还有对话在等待时，不从其他应用导入对话。</p>

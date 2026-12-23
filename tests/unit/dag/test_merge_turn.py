@@ -1,7 +1,7 @@
 """process_merge_turn — peer-session merge.
 
 The merge aggregates N independent peer sessions into one new turn on
-the target session, writing a multi-parent ContextCommit. No git
+the target session, whose reply names the branches it was made from. No git
 branches, no worktrees — just session ids.
 """
 from __future__ import annotations
@@ -14,11 +14,9 @@ import pytest
 @pytest.fixture
 def store(tmp_path, monkeypatch, request):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_database as sdb_mod
 
     s = SessionStore(tmp_path / "sessions-git")
     request.addfinalizer(s.close)
-    monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store", lambda: s,
     )
@@ -107,7 +105,6 @@ def test_merges_two_peer_sessions(store, fake_dispatcher):
     assert out.error is None, out.error
     assert not out.failed
     assert out.final_text == "(merged)"
-    assert out.commit_id and out.commit_id.startswith("commit_")
     # New routing: peers' content goes into context via attach pointers
     # (expanded by the generator), not bundled inline. Prompt still
     # carries the label list so a transcript scan can recover which
@@ -133,12 +130,40 @@ def test_merges_two_peer_sessions(store, fake_dispatcher):
     assert "a_peer_a" in referenced_heads
     assert "a_peer_b" in referenced_heads
 
-    # ContextCommit is written with commit_parents covering each peer's
-    # latest commit id (plus any prior target commit).
-    from openprogram.state.store.session.context_commit.store import load_commit
-    commit = load_commit(store, out.commit_id, session_id="p1")
-    assert commit is not None
-    assert commit.commit_parents == out.commit_parents
+    # The reply names the branch ends it was made from; those of other
+    # conversations are not merged there.
+    ends = [{"session_id": "peer_a", "head_id": "a_peer_a"}, {"session_id": "peer_b", "head_id": "a_peer_b"}]
+    assert out.merged_from == ends
+    reply, = store.get_messages_by_id("p1", ["merge_a"])
+    assert reply["merged_from"] == ends
+    assert store.merged_heads("p1") == store.merged_heads("peer_a") == set()
+
+
+def test_a_merge_and_its_branches_are_one_write(store, fake_dispatcher, monkeypatch):
+    """The reply names what it was made from and the branches are merged, or neither."""
+    from openprogram.runtime.conversation.peer_agents.addressing import _absorbed_by_merge_or_parent
+    from openprogram.runtime.conversation.peer_agents.merge import process_merge_turn
+
+    for id in ("one", "two"):
+        store.append_message("p1", {"id": f"u_{id}", "role": "user", "content": id, "timestamp": 0, "predecessor": "ROOT"}, advance_head=False)
+        store.append_message("p1", {"id": f"a_{id}", "role": "assistant", "content": id, "timestamp": 0, "predecessor": f"u_{id}"},
+                             advance_head=False)
+    peers = [{"session_id": "p1", "head_id": "a_one"}, {"session_id": "p1", "head_id": "a_two"}]
+    with monkeypatch.context() as broken:
+        def fails(*_args, **_kwargs):
+            raise OSError("no space left")
+        broken.setattr(type(store), "_update_meta", fails)
+        store.append_message("p1", {"id": "before", "role": "assistant", "content": "", "timestamp": 0, "predecessor": "a1"},
+                             advance_head=False)
+        with pytest.raises(OSError):
+            store.mark_merged("p1", ["a_one"], reply_id="before", merged_from=peers)
+    assert "merged_from" not in store.get_messages_by_id("p1", ["before"])[0] and store.merged_heads("p1") == set()
+
+    out = process_merge_turn(target_session_id="p1", peers=peers, message="both", agent_id="main")
+    assert out.error is None and out.merged_from == peers
+    assert store.merged_heads("p1") == {"a_one", "a_two"}
+    assert _absorbed_by_merge_or_parent(store, "p1", "a_one", "merge_a")
+    assert not _absorbed_by_merge_or_parent(store, "p1", "a1", "merge_a")
 
 
 def test_unknown_peers_drop_to_error(store, fake_dispatcher):
@@ -289,7 +314,7 @@ def test_a_merge_stopped_before_it_starts_reports_the_stop(store, fake_dispatche
 
     assert len(stopped) == 1
     assert "prompt" not in fake_dispatcher
-    assert (out.failed, out.error, out.commit_id) == (True, STOPPED_BEFORE_START, None)
+    assert (out.failed, out.error, out.merged_from) == (True, STOPPED_BEFORE_START, [])
     attaches = [m for m in store.get_messages("p1") if m.get("function") == "attach"]
     assert attaches
     assert {(m.get("status"), m.get("reason_code")) for m in attaches} == {("failed", "stopped_before_start")}

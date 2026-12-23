@@ -77,7 +77,6 @@ const painted = () => new Promise((resolve) => afterNextPaint(resolve));
 const { useCenterTabs } = await import("../../lib/tabs/center-tabs-store.ts");
 const { flushCenterTabsPersist, readCenterTabsPayload, persistedState } = await import("../../lib/tabs/center-tabs-persistence.ts");
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
-const { runtimeState } = await import("../../lib/runtime-bridge/state.ts");
 const { useWS } = await import("../../lib/net/ws/use-ws.ts");
 const require = createRequire(import.meta.url);
 const { createSelfUpdateReopen } = require("../../../desktop/main/self-update/self-update-reopen.js");
@@ -143,8 +142,7 @@ async function setup(tabs, activeId, windowId = "main") {
   localStorage.setItem(`centerTabs:${windowId}`, JSON.stringify({ version: 2, tabs, activeId, groups: [], splitWebTabId: null, splitRatio: .5 }));
   useCenterTabs.setState(persistedState(readCenterTabsPayload()));
   useSessionStore.setState({ currentSessionId: null, activeChatKey: null, conversations: {}, rowsByView: {}, overlaysByView: {}, messageOrder: {} });
-  runtimeState.conversations = {};
-  runtimeState.currentSessionId = null;
+  useSessionStore.setState({ currentSessionId: null });
 }
 function transcript(socket, id = "origin") {
   socket.message("session_loaded", { id, request_id: socket.sent.findLast(request => request.action === "load_session" && request.session_id === id)?.request_id, title: "Original conversation", turns: [{ id: "restored-message", rows: [

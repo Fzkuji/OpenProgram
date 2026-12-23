@@ -11,12 +11,13 @@
 <tr><th scope="row">L0 builtin</th><td>源码</td><td>OpenProgram</td><td>重启</td></tr>
 <tr><th scope="row">L1 plugin</th><td><code translate="no">~/.openprogram/plugins/&lt;pkg&gt;/...</code> 下的 <code translate="no">entrypoints.commands</code></td><td>插件作者</td><td>插件重载</td></tr>
 <tr><th scope="row">L2 mcp</th><td>已连接服务器的 <code translate="no">list_prompts()</code></td><td>MCP 服务器</td><td>会话重连、<code translate="no">/api/commands?refresh=mcp</code></td></tr>
-<tr><th scope="row">L3 skill</th><td><code translate="no">~/.openprogram/skills/&lt;name&gt;/SKILL.md</code></td><td>skill 作者、用户</td><td>watcher</td></tr>
+<tr><th scope="row">L3 skill</th><td><code translate="no">~/.openprogram/skills/&lt;name&gt;/SKILL.md</code>；项目的技能在<a href="../integrations/extensions/skills-and-plugins.zh.html#project-skills">受信任</a>之后加入</td><td>skill 作者、用户</td><td>watcher</td></tr>
 <tr><th scope="row">L4 user</th><td><code translate="no">~/.openprogram/commands/**/*.md</code></td><td>当前用户</td><td>watcher</td></tr>
-<tr><th scope="row">L5 project</th><td><code translate="no">&lt;cwd&gt;/.openprogram/commands/**/*.md</code></td><td>项目维护者</td><td>watcher</td></tr>
+<tr><th scope="row">L5 project</th><td><code translate="no">&lt;project&gt;/.openprogram/commands/**/*.md</code></td><td>项目维护者</td><td>watcher</td></tr>
 </tbody>
 </table>
 <ul>
+<li>项目的命令文件和技能只属于该项目的对话：<code translate="no">/api/commands</code> 接受 <code translate="no">session_id</code> 或 <code translate="no">project_id</code>。Worker 自己所在的文件夹从不读取。</li>
 <li>同名时后面的层胜出。被覆盖的命令仍可用 <code translate="no">/(plugin)name</code>、<code translate="no">/(mcp:linear)name</code>、<code translate="no">/(skill)name</code>、<code translate="no">/(user)name</code>、<code translate="no">/(project)name</code> 调用。</li>
 <li>同一来源内，相同 realpath 只加载一次。</li>
 <li>菜单里的冲突：主条目标 <code translate="no">(+2 more)</code>；⇥ 切换来源。</li>
@@ -154,7 +155,7 @@ Source: .openprogram/commands/review.md</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">输入</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">命令文件</th><td><code translate="no">realpath</code> 后必须落在所扫描的受信根内（<code translate="no">~/.openprogram/</code>、<code translate="no">$cwd/.openprogram/</code>）</td></tr>
+<tr><th scope="row">命令文件</th><td><code translate="no">realpath</code> 后必须落在所扫描的受信根内（<code translate="no">~/.openprogram/</code>、<code translate="no">&lt;project&gt;/.openprogram/</code>）</td></tr>
 <tr><th scope="row">YAML</th><td><code translate="no">yaml.safe_load</code></td></tr>
 <tr><th scope="row">Glob</th><td><code translate="no">fnmatch</code>；禁用 <code translate="no">..</code> 和绝对路径</td></tr>
 <tr><th scope="row"><code translate="no">!</code> 块</th><td>除非 <code translate="no">commands.allow_shell: true</code> 否则关闭；MCP 上下文中关闭；2 秒超时；禁 fork 炸弹；stdout 上限 64 KB</td></tr>
@@ -176,7 +177,7 @@ Source: .openprogram/commands/review.md</pre>
 </table>
 <ol class="flow">
   <li><strong>用户输入</strong><small><code translate="no">/review xxx</code></small></li>
-  <li><strong><code translate="no">dispatch.invoke(text, session_id, cwd)</code></strong><small><code translate="no">registry.resolve</code>，再渲染模板</small></li>
+  <li><strong><code translate="no">dispatch.invoke(text, session_id, cwd, project)</code></strong><small><code translate="no">registry.resolve</code>，再渲染模板</small></li>
   <li class="flow-end"><strong>按 kind 返回</strong><small><code translate="no">prompt</code>：宿主发送文本。<code translate="no">local</code>：运行 handler。<code translate="no">mcp_prompt</code>：从服务器获取。</small></li>
 </ol>
 <table class="stack fixed">
@@ -184,7 +185,7 @@ Source: .openprogram/commands/review.md</pre>
 <tbody>
 <tr><th scope="row"><code translate="no">GET /api/commands</code></th><td>合并列表；<code translate="no">?source=</code>、<code translate="no">?include_hidden=</code></td></tr>
 <tr><th scope="row"><code translate="no">GET /api/commands/{name}</code></th><td>单条，含正文</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/commands/invoke</code></th><td>请求体 <code translate="no">{text, session_id, cwd}</code>：解析并渲染，不发送</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/commands/invoke</code></th><td>请求体 <code translate="no">{text, session_id, cwd, project_id}</code>：解析并渲染，不发送</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/plugins/commands</code></th><td>旧的仅插件列表</td></tr>
 </tbody>
 </table>

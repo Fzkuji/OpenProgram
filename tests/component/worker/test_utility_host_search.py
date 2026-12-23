@@ -1,7 +1,7 @@
 """The search index and the conversation facts are brought up to date by the Utility host.
 
 The Worker sends ids; the child reads each conversation once, writes its search rows and
-``checkpoint/facts.json`` and no conversation. Tests with the ``host`` fixture start the
+``facts.json`` and no conversation. Tests with the ``host`` fixture start the
 real child on a state folder of their own.
 """
 from __future__ import annotations
@@ -20,11 +20,11 @@ import pytest
 from openprogram.host._platform.processes import process_alive
 from openprogram.operations.utility_host import index_refresh, service
 from openprogram.operations.utility_host.service import JobFailed, UtilityHost
-from openprogram.state.store.session.files.session_log import SessionLog
+from openprogram.state.store.catalog.search import Search
+from openprogram.state.store.record.database import Busy
 from openprogram.state.store.session.reading import index_refresh as reading
-from openprogram.state.store.session.reading.search_index import SessionSearchIndex
 from openprogram.state.store.session.session_store import SessionStore, facts, shared
-from openprogram.state.store.snapshot.checkpoint import CheckpointStore, manifest
+from tests.support.rewinds import note_rewind
 
 
 def _until(condition, seconds=20.0):
@@ -40,6 +40,13 @@ def _say(store: SessionStore, sid: str, name: str, text: str, at: float = 1.0, b
     if store.listed_session(sid) is None:
         store.create_session(sid, "main")
     store.append_message(sid, {"id": name, "role": "user", "content": text, "timestamp": at, "predecessor": before})
+
+
+def _without_index_file(store: SessionStore) -> None:
+    index = store.get_search_index()
+    index.close()
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{index.path}{suffix}").unlink(missing_ok=True)
 
 
 def _ids(hits) -> list[str]:
@@ -58,11 +65,20 @@ def store(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def folds(monkeypatch) -> list[str]:
-    """The conversations this process read whole."""
+def reads(monkeypatch) -> list[str]:
+    """The conversations this process read the messages of, for the index and for the facts."""
     read: list[str] = []
-    list_history = SessionLog.list_history
-    monkeypatch.setattr(SessionLog, "list_history", lambda log: read.append(log.path.name) or list_history(log))
+    update, made = Search.update, SessionStore.conversation_facts
+
+    def updated(self, record, **kwargs):
+        done = update(self, record, **kwargs)
+        if done:        # else it looked at a stamp
+            read.append(f"index {Path(record.folder).name}")
+        return done
+
+    monkeypatch.setattr(Search, "update", updated)
+    monkeypatch.setattr(SessionStore, "conversation_facts", lambda self, sid: read.append(
+        f"facts {sid}") or made(self, sid))
     return read
 
 
@@ -105,7 +121,6 @@ def _here(store, sent=None):
     def call(args):
         if sent is not None:
             sent.append((list(args["changed"]), list(args["deleted"])))
-        reader.get_search_index().open_file()
         return reading.refresh(reader, args["changed"], args["deleted"], seconds=args["seconds"])
 
     call.index = reader.get_search_index()
@@ -115,27 +130,27 @@ def _here(store, sent=None):
 # One read
 
 
-def test_one_refresh_reads_a_conversation_once_and_leaves_valid_rows_and_facts(store, folds):
+def test_one_refresh_reads_what_is_due_once_and_leaves_valid_rows_and_facts(store, reads):
     _say(store, "s", "m1", "zircon plan")
     _say(store, "other", "o1", "nothing to read here")
     reader = SessionStore(store.root_path, read_only=True)
-    folds.clear()
+    reads.clear()
     assert reading.refresh(reader, ["s"]) == {"left": [], "unread": {}}
-    assert folds == ["s"] and not reader._sessions
+    assert reads == ["index s", "facts s"]
 
     fresh = SessionStore(store.root_path, read_only=True)
     assert _ids(fresh.search_messages("zircon", refresh=False)) == ["m1"]
     assert fresh.facts_for(["s"], wait=0)["s"]["preview"] == "zircon plan"
     assert fresh.unindexed_count() == 1
-    assert reading.refresh(reader, ["s"]) == {"left": [], "unread": {}} and folds == ["s"]
+    assert reading.refresh(reader, ["s"]) == {"left": [], "unread": {}} and len(reads) == 2
 
     # Facts that are gone are written again without touching the rows, and the other way round.
-    (store._session_dir("s") / "checkpoint" / "facts.json").unlink()
+    (store._session_dir("s") / "facts.json").unlink()
     reading.refresh(reader, ["s"])
-    assert folds == ["s", "s"] and fresh.facts_for(["s"], wait=0)["s"]
-    reader.get_search_index().delete_sessions(["s"])
+    assert reads[2:] == ["facts s"] and fresh.facts_for(["s"], wait=0)["s"]
+    reader.get_search_index().forget("s")
     reading.refresh(reader, ["s"])
-    assert folds == ["s", "s", "s"] and _ids(fresh.search_messages("zircon", refresh=False)) == ["m1"]
+    assert reads[3:] == ["index s"] and _ids(fresh.search_messages("zircon", refresh=False)) == ["m1"]
 
 
 def test_a_call_ends_after_its_time_and_names_what_is_left(store):
@@ -152,12 +167,7 @@ def test_a_call_ends_after_its_time_and_names_what_is_left(store):
 def test_a_conversation_that_cannot_be_read_is_reported_and_the_others_are_indexed(store, tmp_path):
     for sid in ("stopped", "blamed", "good"):
         _say(store, sid, f"{sid}1", "zircon")
-    path = CheckpointStore(store._session_dir("stopped"))._rewind_intent_path("key")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    manifest.save(path, {
-        "version": 1, "transaction_id": "rewind_test", "idempotency_key": "key", "turn_ids": [],
-        "expected_head_id": "stopped1", "target_head_id": None, "target_msg_id": "stopped1", "status": "prepared",
-        "actions": [], "conflicts": [], "unavailable": [], "error": None})
+    journal = note_rewind(store._session_dir("stopped"), expected_head_id="stopped1", target_head_id=None, target_msg_id="stopped1")
     reader = SessionStore(store.root_path, read_only=True)
     asked = []
 
@@ -168,11 +178,12 @@ def test_a_conversation_that_cannot_be_read_is_reported_and_the_others_are_index
     answer = reading.refresh(reader, ["stopped", "blamed", "good"], starting=starting)
     assert answer == {"left": [], "unread": {"stopped": "unfinished_rewind", "blamed": "skipped"}}
     assert asked == ["stopped", "blamed", "good", None]
-    assert _ids(reader.search_messages("zircon", refresh=False)) == ["good1"]
-    assert reader.unindexed_count() == 2
-    path.unlink()  # As the owner's next open leaves it.
+    # Its rows show the record as it stands; only what the rewind may still change waits for it.
+    assert set(_ids(reader.search_messages("zircon", refresh=False))) == {"stopped1", "good1"}
+    assert reader.unindexed_count() == 1 and reader.facts_for(["stopped"], wait=0)["stopped"] is None
+    journal.operations.save("key", {**journal.operations.read("key"), "status": "rolled_back"})  # As the owner's next open leaves it.
     assert reading.refresh(reader, ["stopped"]) == {"left": [], "unread": {}}
-    assert reader.unindexed_count() == 1
+    assert reader.facts_for(["stopped"], wait=0)["stopped"]
 
 
 def test_a_damaged_index_is_made_again(store):
@@ -181,9 +192,10 @@ def test_a_damaged_index_is_made_again(store):
     reading.refresh(reader, ["s"])
     index = reader.get_search_index()
     index.close()
-    data = bytearray(index.db_path.read_bytes())
+    path = Path(index.path)
+    data = bytearray(path.read_bytes())
     data[4096:] = b"\xff" * (len(data) - 4096)  # The header stays, so it opens.
-    index.db_path.write_bytes(data)
+    path.write_bytes(data)
     assert reader.search_messages("zircon", refresh=False) == [] and reader.unindexed_count() == 1
     for _ in range(2):  # The first call may be the one that finds the damage.
         try:
@@ -196,27 +208,26 @@ def test_a_damaged_index_is_made_again(store):
 # The child
 
 
-def test_a_search_and_facts_come_from_the_child(store, host, refresher, folds, monkeypatch):
+def test_a_search_and_facts_come_from_the_child(store, host, refresher, reads, monkeypatch):
     monkeypatch.setattr(facts, "MAX_WAIT_SECONDS", 20.0)
-    monkeypatch.setattr(SessionSearchIndex, "_reindex_one", lambda *a, **k: pytest.fail("indexed in the Worker"))
     refresher()
     _say(store, "s", "m1", "zircon plan")
-    folds.clear()
+    reads.clear()
     assert _ids(store.search_messages("zircon")) == ["m1"]
     assert host._child is not None
     _say(store, "s", "m2", "more zircon", 2.0, "m1")
     assert _ids(store.search_messages("zircon")) == ["m2", "m1"]
     known = store.facts_for(["s", "gone"], wait=20.0)
     assert known["s"]["preview"] == "more zircon" and known["gone"] is None
-    assert folds == []
+    assert reads == []
 
 
 def test_any_conversation_write_in_the_child_raises(store):
     _say(store, "s", "m1", "zircon")
-    before = (store._session_dir("s") / "main.jsonl").read_bytes()
+    before = store.read_disk_meta("s"), store.get_messages("s")
     program = """
 import sys
-from openprogram.state.store.session.files.session_log import ConversationWriteForbidden, SessionLog
+from openprogram.state.store.session.change_notices import ConversationWriteForbidden
 from openprogram.state.store.session.reading import index_refresh
 from openprogram.state.store.session.session_store import ReadOnlyStoreError, SessionStore
 root = sys.argv[1]
@@ -225,8 +236,7 @@ row = {"id": "x", "role": "user", "content": "x"}
 for write, refusal in (
     (lambda: index_refresh._child_store.append_message("s", row), ReadOnlyStoreError),
     (lambda: SessionStore(root).append_message("s", {**row, "predecessor": "m1"}), ConversationWriteForbidden),
-    (lambda: SessionLog(index_refresh._child_store._session_dir("s")).write_meta({"title": "x"}),
-     ConversationWriteForbidden),
+    (lambda: SessionStore(root).create_session("new", "main"), ConversationWriteForbidden),
 ):
     try:
         write()
@@ -238,35 +248,18 @@ for write, refusal in (
                           cwd=Path(__file__).resolve().parents[3], timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith("{'left': [], 'unread': {}}")
-    assert (store._session_dir("s") / "main.jsonl").read_bytes() == before
+    assert store.read_disk_meta("s"), store.get_messages("s") == before
 
 
-@pytest.mark.parametrize("why", ["off", "postgres"])
-def test_without_the_child_the_worker_gives_the_same_answers(store, host, refresher, monkeypatch, why):
-    from openprogram.state import relational
-
+def test_without_the_child_the_worker_gives_the_same_answers(store, host, refresher, monkeypatch):
     refresher()
     _say(store, "s", "m1", "zircon plan")
     _say(store, "t", "t1", "zircon in another", 2.0)
     with_child = store.search_sessions("zircon")
-    store.get_search_index().close()
-    host.stop()     # First: Windows deletes no file the child has open.
-    (store.root_path / "search_index.sqlite").unlink()
+    host.stop()
+    _without_index_file(store)
     monkeypatch.setattr(service, "bulk", UtilityHost())
-    if why == "off":
-        monkeypatch.setenv(service.SWITCH, "off")
-    else:
-        # Only where the job runs: the test has no server, so the index stays a file.
-        call = index_refresh._call
-
-        def on_postgres(args):
-            with monkeypatch.context() as patch:
-                patch.setattr(relational, "configured_relational_dialect", lambda: "postgres")
-                patch.setattr(reading, "refresh_here", lambda **args: args)
-                assert call(args) == args  # not sent to the child
-            return reading.refresh_here(**args)
-
-        refresher(on_postgres)
+    monkeypatch.setenv(service.SWITCH, "off")
     try:
         _say(store, "u", "u1", "a third zircon", 3.0)
         here = store.search_sessions("zircon")
@@ -286,13 +279,16 @@ def test_a_deleted_conversation_is_never_found(store, refresher, monkeypatch):
     _say(store, "t", "t1", "zircon", 2.0)
     assert _ids(store.search_messages("zircon")) == ["t1", "m1"]
     with monkeypatch.context() as patch:
+        def locked(*_args, **_kwargs):
+            raise Busy("the search index is locked")
+        patch.setattr(Search, "forget", locked)
         patch.setattr(store._search_changed, "set", lambda: None)  # The sender does not hear of it yet.
         store.delete_session("s")
-    # The index still has its rows; the registry decides.
-    assert "s" in store.get_search_index().fingerprints()
+    # The index still has its rows; the catalog decides.
+    assert not store.get_search_index().unindexed(["s"])
     assert _ids(store.search_messages("zircon", refresh=False)) == ["t1"]
     store._search_changed.set()
-    assert _until(lambda: "s" not in store.get_search_index().fingerprints(), 10)
+    assert _until(lambda: store.get_search_index().unindexed(["s"]), 10)
     assert (["s"] in [deleted for _changed, deleted in sent]) and _ids(store.search_messages("zircon")) == ["t1"]
 
 
@@ -307,9 +303,7 @@ def test_a_search_answers_without_the_index_file_and_recovers(store, refresher, 
     held.clear()
     if os.name == "nt":  # Windows deletes no file that is open.
         here.index.close()
-    reader_index = store.root_path / "search_index.sqlite"
-    for suffix in ("", "-wal", "-shm"):
-        Path(f"{reader_index}{suffix}").unlink(missing_ok=True)
+    _without_index_file(store)
     monkeypatch.setattr(reading, "QUERY_WAIT_SECONDS", 0.05)
     began = time.monotonic()
     assert store.search_messages("zircon") == [] and store.unindexed_count() == 3
@@ -360,7 +354,6 @@ def test_every_way_messages_are_written_reaches_the_index(store, refresher):
     store.restore_deleted_nodes("s", deleted["op_id"])
     assert _ids(store.search_messages("zircon")) == ["m3", "m2", "m1"]
 
-    store._flush_index()
     other = SessionStore(store.root_path)  # As another process has it.
     _say(other, "s", "m4", "zircon", 4.0, "m3")
     other.close()
@@ -384,7 +377,7 @@ def test_a_turn_on_a_branch_that_is_not_selected_is_a_running_one():
     assert index_refresh._installed is None and reading._refresher is None and facts._refresher is None
 
 
-def test_text_streamed_into_a_running_turn_is_found_within_the_interval(store, refresher, monkeypatch):
+def test_what_a_running_reply_has_finished_saying_is_found_within_the_interval(store, refresher, monkeypatch):
     monkeypatch.setattr(index_refresh, "WATCH_SECONDS", 0.05)
     monkeypatch.setattr(index_refresh, "RUNNING_SECONDS", 0.4)
     refresher(_here(store), {"s"})
@@ -392,15 +385,19 @@ def test_text_streamed_into_a_running_turn_is_found_within_the_interval(store, r
     store.append_message("s", {"id": "m2", "role": "assistant", "content": "", "timestamp": 2.0, "predecessor": "m1"})
     assert _ids(store.search_messages("hello")) == ["m1"]
     assert _until(lambda: not store._search_dirty)
-    store.update_stream_progress("s", "m2", output="a zircon so far", change={"output_tail": "a zircon so far"})
-    assert not store._search_dirty  # A quiet write is no signal; the files tell.
+    store.update_stream_progress("s", "m2", change={"from": 0, "blocks": [{"type": "text", "text": "a zircon so far"}]})
+    time.sleep(1.0)
+    assert store.search_messages("zircon", refresh=False) == []  # Its text can still change.
+    store.update_stream_progress("s", "m2", change={"from": 1, "blocks": [
+        {"type": "tool", "id": "c1", "tool_call_id": "c1", "tool": "read", "input": "{}"}]})
+    assert not store._search_dirty  # A quiet write is no signal; the record tells.
     assert _until(lambda: _ids(store.search_messages("zircon", refresh=False)) == ["m2"], 10)
 
 
 def test_after_the_first_page_every_conversation_is_looked_at(store, refresher):
     _say(store, "s", "m1", "zircon")
     _say(store, "t", "t1", "zircon", 2.0)
-    store.get_search_index().prepare()
+    store.get_search_index().unindexed([])
     store._drain_search_queues()  # As a new Worker starts: nothing is known to have changed.
     sent = []
     one = refresher(_here(store, sent))
@@ -414,7 +411,8 @@ def test_after_the_first_page_every_conversation_is_looked_at(store, refresher):
 
     asyncio.run(run())
     assert sorted(sent[0][0]) == ["s", "t"] and len(sent) == 1
-    assert all(store.facts_for(["s", "t"], wait=0).values())
+    # A conversation is known by its stamp only once it is at rest, which is noted a moment after its last write.
+    assert _until(lambda: all(store.facts_for(["s", "t"], wait=0).values()))
 
 
 def test_a_query_waits_only_a_moment_and_a_failed_call_is_repeated(store, refresher, monkeypatch):

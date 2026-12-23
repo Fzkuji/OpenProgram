@@ -49,7 +49,7 @@
 </details>
 
 <h2 id="storage-model-dag">存储：DAG</h2>
-<p>基于 git、只追加的会话存储（<code translate="no">openprogram/state/store/session/</code>）。没有规则会改写节点。每轮是一个提交，<code translate="no">predecessor</code> 指向它回应的对象。</p>
+<p>每个对话一个 SQLite <a href="../runtime/session/conversation-record.zh.html">记录</a>（<code translate="no">openprogram/state/store/session/</code>）。没有规则会改写节点的内容，<code translate="no">predecessor</code> 指向它回应的对象。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">效果</th></tr></thead>
 <tbody>
@@ -103,12 +103,15 @@
 <tr><th scope="row">结果形式</th><td>本轮把结果作为一个文本块发出，拼法与节点存的一致，图片留在原位，所以之后每个请求在任何提供商上发出的字节都一样</td></tr>
 <tr><th scope="row">结果大小</th><td>按权重计（<code translate="no">state/store/session/weight.py</code>：中日韩字符和全角字符算 1，其余算 0.25，约等于一个 token）。上限是模型的 <code translate="no">tool_output_weight</code>，默认 10,000（Codex 的 <code translate="no">truncation_policy</code>），不超过窗口的 30%；工具自己声明的 <code translate="no">max_result_weight</code> 更小时取它（<code translate="no">spill.result_cap</code>）。放得下 10,000 个汉字或 40,000 个英文字符；8,000 token 的窗口上限是 2,400</td></tr>
 <tr><th scope="row">只截一次</th><td>工具从不自己截断：<code translate="no">@function(max_result_weight=…)</code> 把上限记在 <code translate="no">details["cap"]</code>，由循环来截。截断在换行处保留开头（60%）和结尾，再写出完整文字的路径和要读的行，形如 <code translate="no">read("…", offset, limit)</code>。先量好说明的长度再定结尾，所以结果从不超过上限，行号范围也准确</td></tr>
-<tr><th scope="row">完整文字</th><td>按内容只存一份，在 <code translate="no">&lt;对话&gt;/tool_results/&lt;sha256&gt;.txt</code>，随对话删除和备份。不在对话里时存到 profile 的 <code translate="no">tool_results/</code>，Worker 每天清理一次：超过 24 小时、没有任何对话记录提到的文件被删除；只要有一份记录读不了，就一个都不删（<code translate="no">tool_output_collection.py</code>）</td></tr>
+<tr><th scope="row">完整文字</th><td>按内容只存一份，在 <code translate="no">&lt;对话&gt;/files/&lt;sha256&gt;.txt</code>，随最后一条引用它的消息删除，随对话备份。不在对话里时存到 profile 的 <code translate="no">tool_results/</code>，Worker 每天清理一次：超过 30 天的文件被删除；还有旧形式的对话等待转换时，一个都不删（<code translate="no">tool_output_collection.py</code>）</td></tr>
 <tr><th scope="row">空结果</th><td>既没有文字也没有媒体的结果写成 <code translate="no">(name completed with no output)</code> 或 <code translate="no">failed</code>；只有媒体时不带空文本块</td></tr>
 <tr><th scope="row">引导和 AGENTS.md</th><td>记在结果的 <code translate="no">details["attachment"]</code>（<code translate="no">{text, paths, guides}</code>）上，单独截断，每组结果之后作为一条消息发出：Anthropic 和 Bedrock 上是同一条用户消息里的文本块，其他提供商是一条用户消息。已经附过的 AGENTS.md 从请求自己的消息里读出，所以分支、压缩、重启后的 Worker 各看各的</td></tr>
 <tr><th scope="row">读取大小</th><td><code translate="no">read</code> 自己按上限分页：一次放不下的范围给出连续的一页，停在完整的一行（PDF 停在完整的一页），并给出接着读的 offset。附件不再占这一页的地方</td></tr>
-<tr><th scope="row">媒体</th><td>一轮发出的图片、音频、视频块按内容存在 <code translate="no">&lt;对话&gt;/media/&lt;sha256&gt;.&lt;ext&gt;</code>；节点记下 <code translate="no">metadata.media = [{sha, mime, index, path}]</code>，渲染时把每块放回原来的位置。用户粘贴的图片也一样</td></tr>
-<tr><th scope="row">图片预算</th><td>构建请求的最后一步（<code translate="no">media_budget.bound_images</code>）：图片超过 25 MiB 时，最早的换成一句说明，直到剩 15 MiB，所以截断点每 10 MiB 才动一次，不是每个请求都动。达到 100 张时同样处理，留 50 张：对 200,000 token 的模型，Anthropic 不接受一个请求里有更多图片；所有模型用同一个数，换模型时截断点不动。保留的图片里有一张的宽或高超过 3,000 像素时，这两个数是 20 和 10：一个请求超过 20 张图片时，Anthropic 不接受这样的图片。发给不收图片的模型时，用户的图片换成一句说明</td></tr>
+<tr><th scope="row">媒体</th><td>一轮发出的图片、音频、视频块按内容存在 <code translate="no">&lt;对话&gt;/files/&lt;sha256&gt;.&lt;ext&gt;</code>；节点记下 <code translate="no">metadata.media = [{sha, mime, index, path}]</code>，渲染时把每块放回原来的位置。用户粘贴的图片也一样</td></tr>
+<tr><th scope="row" id="image-size">图片尺寸</th><td>图片进入会话时缩到模型看得到的尺寸，只缩一次，发送和保存的都是这份字节：<code translate="no">shared/image_scaling.fit</code>。每边最多 2,576 像素、最多 4,784 个 28 像素的块，这是 Claude 4.7 及之后的模型看到的大小；base64 最多 5 MiB。所有模型用同一个尺寸，换模型时字节不变。合乎尺寸的 PNG、JPEG、WebP 原样发送；更大的缩小。BMP、TIFF、ICO、AVIF、16 位和 CMYK 图片转换格式；GIF 转成第一帧：Gemini 不收 GIF，OpenAI 不收动图，Claude 只看第一帧。</td></tr>
+<tr><th scope="row">缩放过的图片的原图</th><td>保留，并告诉模型原图尺寸、缩放比例和文件，所以 <code translate="no">read(path, region=[left, top, right, bottom])</code> 能按原尺寸看其中一块</td></tr>
+<tr><th scope="row">在哪里缩放</th><td>工具结果，包括 MCP 和电脑操作，在结果保存之前（<code translate="no">agent/loop/tool_images.py</code>）；用户从网页、App、TUI 和频道发来的附件，以及 OpenAI 接口请求里的图片，在这一轮受理之前；程序交给模型的图片。读不了的图片会被拒绝并说明原因；在工具结果里则换成一行说明，写明文件</td></tr>
+<tr><th scope="row">图片预算</th><td>构建请求的最后一步（<code translate="no">media_budget.bound_images</code>）：图片超过 25 MiB 时，最早的换成一句说明，直到剩 15 MiB，所以截断点每 10 MiB 才动一次，不是每个请求都动。达到 100 张时同样处理，留 50 张：对 200,000 token 的模型，Anthropic 不接受一个请求里有更多图片；所有模型用同一个数，换模型时截断点不动。保留的图片里有一张的宽或高超过 3,000 像素时，这两个数是 20 和 10：一个请求超过 20 张图片时，Anthropic 不接受这样的图片。只有在图片开始缩放之前存下的会话里才有这样的图片。发给不收图片的模型时，用户的图片换成一句说明</td></tr>
 <tr><th scope="row">用户的消息</th><td>从不截断：本轮和之后每轮都完整发送。超过 1,048,576 个字符时拒绝发送（<code translate="no">input_too_large</code>），文字留在输入框里；<code translate="no">--print</code> 以 2 退出</td></tr>
 <tr><th scope="row">卡片</th><td>显示工具自己输出的开头（<code translate="no">details["preview"]</code>，4,000 字符），不显示写给模型的说明，并标出"共 N 行，全文已保存"；打开时读保存的文件（<code translate="no">details["output"]</code>）</td></tr>
 </tbody>
@@ -152,6 +155,8 @@
 <thead class="sr"><tr><th scope="col">话题</th><th scope="col">理由</th></tr></thead>
 <tbody>
 <tr><th scope="row">按内容存在历史旁边</th><td>Codex（<code translate="no">ImageReference::Inline</code>）、Pi 的会话文件和 OpenCode 的 <code translate="no">file</code> 片段都把 base64 内联在历史里。这里一个节点是一行历史，搜索索引也读它，内联字节会让两者都膨胀；文件按 sha256 命名，和 Claude Code 的粘贴存储给粘贴文字命名一样，所以同一张截图在几个分支上发过或被重试，也只有一个文件</td></tr>
+<tr><th scope="row">用 Pillow 缩放图片</th><td>三个平台用同一个库，每个平台都有现成的 wheel，安装后增加 6 到 22 MB。macOS 有 <code translate="no">sips</code>，每张图要一个进程和两个文件，0.25 秒；Windows 是另一套接口；Linux 没有。</td></tr>
+<tr><th scope="row">缩放的限制</th><td>第一张需要处理的图片才会导入 Pillow；只按开头字节所示的格式读取；超过 64 MiB、解码后超过 1 亿像素，或渐进式 JPEG 超过 50 次扫描的拒绝，因为每次扫描都要处理全部像素。5400 万像素的照片用一个核心 0.7 秒，在线程里做。Windows arm64 上不能读 AVIF</td></tr>
 <tr><th scope="row">什么时候去掉图片</th><td>压缩时不放进摘要的输入，同 Claude Code；超过 25 MiB 或 100 张（其中有超过 3,000 像素的图片时为 20 张）时最旧的换成一句说明（OpenCode 的滞回）；模型不收图片时换成说明（Codex）。别的情况都不去掉，所以前缀在这几处之间不动</td></tr>
 <tr><th scope="row">重试再发图片</th><td>重试的新分支就是同一条消息再发一次。不带图片，重试的那轮回答的是另一个问题，而且它之后的请求会带着第一次请求没带的图片</td></tr>
 <tr><th scope="row">不回填</th><td>旧消息保存的上传是原文件，不是发给模型的那份，后者可能缩小过；发原文件就是发本轮从没发过的东西。这些会话之后本来就只重发文字，不动它们就不改变任何字节</td></tr>
@@ -166,7 +171,7 @@
 <tbody>
 <tr><th scope="row">附着</th><td>被动：暂存，下次模型调用时读取</td></tr>
 <tr><th scope="row">子智能体汇报</th><td>指针含任务、最终回复和完整记录的 <code translate="no">read_conversation(session_id, head_id)</code> 地址。同步派生在 <code translate="no">agent</code> 工具结果里返回回复。</td></tr>
-<tr><th scope="row">合并</th><td><code translate="no">process_merge_turn()</code> 在目标 head 后为每个对等分支写一个指针，加一条合并指令，运行普通轮次。基准分支保持原文，其他可摘要。被合并的 head 打标，一个多父上下文提交记录来源。</td></tr>
+<tr><th scope="row">合并</th><td><code translate="no">process_merge_turn()</code> 在目标 head 后为每个对等分支写一个指针，加一条合并指令，运行普通轮次。基准分支保持原文，其他可摘要。在同一次写入里，回复记下它由哪些分支末端合成（<code translate="no">merged_from</code>），其中属于本对话的分支标为已合并。</td></tr>
 </tbody>
 </table>
 
@@ -188,7 +193,7 @@
 <thead class="sr"><tr><th scope="col">视图</th><th scope="col">显示</th></tr></thead>
 <tbody>
 <tr><th scope="row">历史</th><td>完整 DAG，每种角色一种节点形状：工具调用、重试分支、合并</td></tr>
-<tr><th scope="row">上下文时间线</th><td>已记录的上下文提交，同一分叉的兄弟分组；条目、状态徽标、令牌数。<code translate="no">apps/web/components/right-sidebar/context-commit-timeline/</code>、<code translate="no">websocket_actions/context_commits.py</code></td></tr>
+<tr><th scope="row">上下文时间线</th><td>过去每一轮的请求，从记录里读出（<code translate="no">runtime/context/past_requests.py</code>），同一分叉之后的归为一组；条目、当时读到的每个结果的状态、令牌数。<code translate="no">apps/web/components/right-sidebar/context-commit-timeline/</code>、<code translate="no">websocket_actions/context_commits.py</code></td></tr>
 <tr><th scope="row">圆环</th><td><code translate="no">apps/web/components/chat/badges/context-badge.tsx</code>：<code translate="no">total_used / window</code></td></tr>
 <tr><th scope="row"><code translate="no">/context</code> 面板</th><td><code translate="no">context-breakdown-panel.tsx</code>：相同字段，并算出 Free space</td></tr>
 </tbody>
@@ -197,7 +202,7 @@
 <h3 id="occupancy">占用：一条记录，两个读者</h3>
 <pre translate="no" tabindex="0"><code>{"window": int, "total_used": int, "basis": "measured" | "estimated",
  "estimated": int, "offset": int}   # offset：上次计数减去它的估算</code></pre>
-<p class="note"><code translate="no">openprogram/runtime/context/token_accounting/session_stats.py</code> 构建；<code translate="no">server.session_context_stats</code> 供给 <code translate="no">/context</code>；<code translate="no">server._broadcast_context_stats</code> 推送 <code translate="no">context_stats</code> 帧。<a href="occupancy-status.html">占用与压缩</a></p>
+<p class="note"><code translate="no">openprogram/runtime/context/token_accounting/session_stats.py</code> 构建；<code translate="no">server.session_context_stats</code> 供给 <code translate="no">/context</code>；<code translate="no">server._broadcast_context_stats</code> 推送 <code translate="no">context_stats</code> 帧，其中只有数字，没有明细。<a href="occupancy-status.html">占用与压缩</a></p>
 <table class="stack">
 <thead><tr><th scope="col">依据</th><th scope="col">何时</th><th scope="col"><code translate="no">total_used</code></th></tr></thead>
 <tbody>
@@ -260,7 +265,7 @@
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row">权威实现</th><td><code translate="no">openprogram/runtime/context/engine.py</code>、<code translate="no">nodes.py</code>、<code translate="no">render.py</code>、<code translate="no">compaction/view.py</code>、<code translate="no">state/store/session/files/spill.py</code>、<code translate="no">media.py</code></td></tr>
-<tr><th scope="row">部分</th><td>上下文提交在轮次收尾和合并轮写入，不在渲染路径上；时间线不显示普通轮次的渲染视图</td></tr>
+<tr><th scope="row">部分</th><td>时间线显示一轮的消息、调用、摘要和记录下来的 <code translate="no">view</code> 状态。某次请求只为放进窗口而截短或略去的内容（<code translate="no">compaction/request.py</code>）没有记录，不会显示</td></tr>
 <tr><th scope="row">尚未</th><td>摘要和分支摘要用固定提示（<code translate="no">compaction/prompts.py</code>），不跟随智能体的 <code translate="no">AGENTS.md</code>、身份或技能。没有手动固定或取消固定上下文条目。目录里还没有模型声明 <code translate="no">tool_output_weight</code>，所以每个模型都用默认值。输入框对 <code translate="no">input_too_large</code> 没有自己的提示（拒绝显示为"未发送"）；卡片上"全文已保存"那一行的样式还等确认。</td></tr>
 </tbody>
 </table>

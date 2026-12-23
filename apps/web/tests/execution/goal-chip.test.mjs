@@ -23,8 +23,9 @@ installDom({ pathname: "/chat" });
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { GoalChip, GoalDetails } = await import("../../components/chat/badges/goal-chip.tsx");
-const { runtimeState, setSocket } = await import("../../lib/runtime-bridge/state.ts");
-const { updateStatus } = await import("../../lib/runtime-bridge/ui.ts");
+const { setSocket, showConnection } = await import("../../lib/net/ws/socket.ts");
+const { useSessionGoals } = await import("../../lib/chat/goal-state.ts");
+const { receiveFrame } = await import("../../lib/net/ws/frames/index.ts");
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
 const { api } = await import("../../lib/net/api.ts");
 
@@ -40,7 +41,7 @@ const controls = (overrides = {}) => ({
 test("backend eligibility overrides a finished execution and explains why", async () => {
   reset(); useSessionStore.setState({ wsStatus: "open" });
   const goal = { ...snapshot(1, "paused"), execution_id: "finished" };
-  runtimeState.conversations.s1.goal = goal;
+  setGoal(goal);
   const original = api.getGoal;
   api.getGoal = async () => ({ goal, execution: { execution_id: "finished", finished: true },
     controls: controls({ can_resume: false, reasons: { resume: "active_owner" } }) });
@@ -55,7 +56,7 @@ test("backend eligibility overrides a finished execution and explains why", asyn
 test("untracked Goal reads backend controls and explicit Verify uses the ordinary action", async () => {
   reset(); useSessionStore.setState({ wsStatus: "open" });
   const goal = snapshot(1, "paused");
-  runtimeState.conversations.s1.goal = goal;
+  setGoal(goal);
   const original = api.getGoal, mutate = api.mutateGoal;
   let reads = 0, sent;
   api.getGoal = async () => { reads++; return { goal, execution: { execution_id: null, status: "untracked" },
@@ -67,14 +68,14 @@ test("untracked Goal reads backend controls and explicit Verify uses the ordinar
     await view.click("Verify");
     assert.equal(sent.action, "verify");
     assert.equal(sent.expected.goal_id, goal.goal_id);
-    assert.equal(runtimeState.conversations.s1.goal.status, "active");
+    assert.equal(goalOf("s1").status, "active");
   } finally { await view.close(); api.getGoal = original; api.mutateGoal = mutate; }
 });
 
 test("unknown operations expose exact identity without inventing a cancelled outcome", async () => {
   reset(); useSessionStore.setState({ wsStatus: "open" });
   const goal = { ...snapshot(1, "paused"), execution_id: "old" };
-  runtimeState.conversations.s1.goal = goal;
+  setGoal(goal);
   const original = api.getGoal;
   api.getGoal = async () => ({ goal, execution: { execution_id: "old", status: "reconciliation_required" },
     controls: controls({ operations: [{ effect_id: "effect-exact-123", execution_id: "old", status: "dispatched", tool_name: "write", created_at: 100 }] }) });
@@ -92,13 +93,13 @@ test("refresh adopts a newer server run instead of retaining disabled stale cont
   reset();
   const old = { ...snapshot(1, "paused"), run_id: "old", execution_id: "old-exec" };
   const latest = { ...old, version: 2, run_id: "new", execution_id: "new-exec" };
-  runtimeState.conversations.s1.goal = old;
+  setGoal(old);
   const original = api.getGoal;
   api.getGoal = async () => ({ goal: latest, controls: controls(), execution: { execution_id: "new-exec", status: "cancelled", finished: true } });
   const view = await mount();
   try {
     await view.open();
-    assert.equal(runtimeState.conversations.s1.goal.run_id, "new");
+    assert.equal(goalOf("s1").run_id, "new");
     assert.equal([...view.host.querySelectorAll("button")].find(b => b.textContent === "Resume").disabled, false);
   } finally { await view.close(); api.getGoal = original; }
 });
@@ -106,7 +107,7 @@ test("refresh adopts a newer server run instead of retaining disabled stale cont
 test("Inspect execution requests the exact old operation, not the newest execution", async () => {
   reset();
   const goal = { ...snapshot(1, "paused"), execution_id: "old-exec" };
-  runtimeState.conversations.s1.goal = goal;
+  setGoal(goal);
   const original = api.getGoal, fetch = globalThis.fetch;
   api.getGoal = async () => ({ goal, controls: controls(), execution: { execution_id: "old-exec", status: "reconciliation_required" } });
   const urls = [];
@@ -130,7 +131,7 @@ test("Inspect execution requests the exact old operation, not the newest executi
 test("historical Goal reuses details without reading or editing the current Goal", async () => {
   reset();
   const archived = { ...snapshot(3, "achieved"), text: "Archived objective", usage: { cost_known: true, cost_usd: 0.25 } };
-  runtimeState.conversations.s1.goal = { ...snapshot(4), goal_id: "new", text: "New objective" };
+  setGoal({ ...snapshot(4), goal_id: "new", text: "New objective" });
   let reads = 0;
   api.getGoal = async () => { reads++; throw new Error("historical record must not query current Goal"); };
   const view = await mount(createElement(GoalDetails, { sessionId: "s1", goal: archived, historical: true }));
@@ -161,17 +162,21 @@ async function mount(element = createElement(GoalChip)) {
   };
 }
 async function frame(goal, sid = "s1") {
-  await act(async () => window.dispatchEvent(new CustomEvent("op:ws-message", {
-    detail: { type: "goal_update", data: { session_id: sid, goal } },
-  })));
+  await act(async () => receiveFrame({ type: "goal_update", data: { session_id: sid, goal } }));
+}
+function goalOf(sid) {
+  return useSessionGoals.getState().goals[sid];
+}
+function setGoal(goal, sid = "s1") {
+  useSessionGoals.setState(({ goals }) => ({ goals: { ...goals, [sid]: goal } }));
 }
 function reset() {
-  runtimeState.conversations = { s1: { id: "s1", goal: snapshot(1) } };
+  useSessionGoals.setState({ goals: { s1: snapshot(1) } });
   useSessionStore.setState({ currentSessionId: "s1", wsStatus: "open" });
   // Default HTTP fixture describes an untracked Goal; action-specific tests
   // replace it with the corresponding canonical projection.
   api.getGoal = async (sid) => {
-    const goal = runtimeState.conversations[sid].goal;
+    const goal = goalOf(sid);
     return { goal, execution: { execution_id: goal.execution_id ?? null, status: "untracked" },
       controls: controls({ can_resume: goal.status === "paused", can_pause: goal.status === "active" }) };
   };
@@ -179,7 +184,7 @@ function reset() {
 
 test("Goal progress shows the current step and counted steps, never execution rounds", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1), turns_used: 12, max_turns: 150 };
+  setGoal({ ...snapshot(1), turns_used: 12, max_turns: 150 });
   const view = await mount();
   try {
     assert.equal(view.host.querySelector(".badge-short").textContent, "Goal · Active");
@@ -209,8 +214,8 @@ test("Goal progress shows the current step and counted steps, never execution ro
 
 test("completed todo progress remains Verifying until evidence passes", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1), phase: "verifying", checklist: [{ text: "Verify", done: true }],
-    progress: { task: "T2", step: null, done: 1, total: 1, anchor: "r9" } };
+  setGoal({ ...snapshot(1), phase: "verifying", checklist: [{ text: "Verify", done: true }],
+    progress: { task: "T2", step: null, done: 1, total: 1, anchor: "r9" } });
   const view = await mount();
   try {
     assert.equal(view.host.querySelector(".badge-short").textContent, "Goal · Verifying · 1/1");
@@ -221,10 +226,10 @@ test("completed todo progress remains Verifying until evidence passes", async ()
 
 test("partial usage displays known subtotal and unknown request counts", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1, "paused"), usage: {
+  setGoal({ ...snapshot(1, "paused"), usage: {
     total_tokens: 120, tokens_known: false, unknown_token_requests: 1,
     cost_usd: 0.42, cost_known: false, unknown_cost_requests: 2,
-  } };
+  } });
   const view = await mount();
   try {
     await view.open();
@@ -237,7 +242,7 @@ test("provider-only incomplete responses allow a new Goal turn without claiming 
   reset();
   useSessionStore.setState({ wsStatus: "open" });
   const goal = { ...snapshot(1, "paused_recoverable"), execution_id: "old-provider" };
-  runtimeState.conversations.s1.goal = goal;
+  setGoal(goal);
   const original = api.getGoal;
   api.getGoal = async () => ({ goal, controls: controls(), execution: {
     execution_id: goal.execution_id, status: "reconciliation_required",
@@ -257,7 +262,7 @@ test("unknown external effects permit restricted Resume without claiming cancell
   reset();
   useSessionStore.setState({ wsStatus: "open" });
   const goal = { ...snapshot(1, "paused_recoverable"), execution_id: "unknown-write", stop_requested: true };
-  runtimeState.conversations.s1.goal = goal;
+  setGoal(goal);
   const original = api.getGoal;
   api.getGoal = async () => ({ goal, controls: controls(), execution: {
     execution_id: goal.execution_id, status: "reconciliation_required", finished: false,
@@ -279,9 +284,9 @@ test("real connection updates enable Goal resume only after a fresh stop observa
   globalThis.WebSocket = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
   const socket = { readyState: WebSocket.CONNECTING };
   setSocket(socket);
-  updateStatus("connecting");
+  showConnection();
   const goal = { ...snapshot(2, "paused"), execution_id: "exec-resume", stop_requested: true };
-  runtimeState.conversations.s1.goal = goal;
+  setGoal(goal);
   const original = api.getGoal;
   let reads = 0;
   api.getGoal = async () => {
@@ -293,24 +298,24 @@ test("real connection updates enable Goal resume only after a fresh stop observa
     await view.open();
     const resume = () => [...view.host.querySelectorAll("button")].find(b => b.textContent === "Resume");
     assert.equal(resume().disabled, true);
-    await act(async () => { socket.readyState = WebSocket.OPEN; updateStatus("connected"); });
+    await act(async () => { socket.readyState = WebSocket.OPEN; showConnection(); });
     assert.equal(useSessionStore.getState().wsStatus, "open");
     assert.equal(resume().disabled, false);
     const connectedReads = reads;
-    await act(async () => { socket.readyState = WebSocket.CLOSED; updateStatus("disconnected"); });
+    await act(async () => { socket.readyState = WebSocket.CLOSED; showConnection(); });
     assert.equal(resume().disabled, true);
     assert.doesNotMatch(view.host.textContent, /Execution status unknown/);
     // A source/badge refresh must not report a disconnected socket as open.
-    await act(async () => updateStatus("connected", "Local"));
+    await act(async () => showConnection());
     assert.equal(useSessionStore.getState().wsStatus, "closed");
-    await act(async () => { socket.readyState = WebSocket.OPEN; updateStatus("connected"); });
+    await act(async () => { socket.readyState = WebSocket.OPEN; showConnection(); });
     assert.ok(reads > connectedReads);
     assert.equal(resume().disabled, false);
   } finally {
     await view.close();
     api.getGoal = original;
     setSocket(null);
-    updateStatus("disconnected");
+    showConnection();
     globalThis.WebSocket = previousWebSocket;
   }
 });
@@ -319,7 +324,7 @@ test("a cancelled Goal keeps stop controls until canonical termination is confir
   reset();
   useSessionStore.setState({ wsStatus: "open" });
   const goal = { ...snapshot(2, "cancelled"), execution_id: "exec-stop", stop_requested: true };
-  runtimeState.conversations.s1.goal = goal;
+  setGoal(goal);
   const originalGet = api.getGoal, originalMutate = api.mutateGoal;
   let finished = false, action;
   api.getGoal = async () => ({ goal, execution: { execution_id: "exec-stop", status: finished ? "cancelled" : "running", finished } });
@@ -350,7 +355,7 @@ test("late stop observations cannot enable a newer run and offline state stays u
   reset(); useSessionStore.setState({ wsStatus: "open" });
   const oldGoal = { ...snapshot(2, "paused"), run_id: "old", execution_id: "old-exec", stop_requested: true };
   const nextGoal = { ...oldGoal, version: 3, run_id: "new", execution_id: "new-exec" };
-  runtimeState.conversations.s1.goal = oldGoal;
+  setGoal(oldGoal);
   const original = api.getGoal;
   let finishOld;
   api.getGoal = async () => new Promise((resolve) => { finishOld = resolve; });
@@ -378,7 +383,7 @@ async function typeInto(node, value) {
 
 test("Goal actions include the snapshot identity shown to the user", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(3), run_id: "run-1" };
+  setGoal({ ...snapshot(3), run_id: "run-1" });
   const original = api.mutateGoal;
   let sent;
   api.mutateGoal = async (_sid, body) => { sent = body; return { goal: snapshot(4, "paused") }; };
@@ -392,7 +397,7 @@ test("Goal actions include the snapshot identity shown to the user", async () =>
 
 test("Goal details have no execution parameter editors", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1, "paused"), budget: { max_tokens: 5000 } };
+  setGoal({ ...snapshot(1, "paused"), budget: { max_tokens: 5000 } });
   const view = await mount();
   try {
     await view.open();
@@ -404,8 +409,8 @@ test("Goal details have no execution parameter editors", async () => {
 
 test("usage shows each explicit limit next to it", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1, "budget_exhausted"),
-    budget: { max_tokens: 8000, max_elapsed_s: 600 }, usage: { total_tokens: 1200, active_elapsed_s: 90 } };
+  setGoal({ ...snapshot(1, "budget_exhausted"),
+    budget: { max_tokens: 8000, max_elapsed_s: 600 }, usage: { total_tokens: 1200, active_elapsed_s: 90 } });
   const view = await mount();
   try {
     await view.open();
@@ -417,8 +422,8 @@ test("usage shows each explicit limit next to it", async () => {
 
 test("a stopped Goal explains its stop reason instead of a raw code", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1, "stalled"), pause_reason: "idle",
-    last_reason: "2 consecutive automatic turns called no tool" };
+  setGoal({ ...snapshot(1, "stalled"), pause_reason: "idle",
+    last_reason: "2 consecutive automatic turns called no tool" });
   const view = await mount();
   try {
     await view.open();
@@ -450,7 +455,7 @@ test("remote edits retain the local goal draft and require explicit reload", asy
 
 test("switching sessions closes the old Goal dialog and isolates late errors", async () => {
   reset();
-  runtimeState.conversations.s2 = { id: "s2", goal: { ...snapshot(1), goal_id: "goal-2", text: "Second goal" } };
+  setGoal({ ...snapshot(1), goal_id: "goal-2", text: "Second goal" }, "s2");
   const original = api.mutateGoal;
   let reject;
   api.mutateGoal = () => new Promise((_resolve, failure) => {
@@ -472,7 +477,7 @@ test("switching sessions closes the old Goal dialog and isolates late errors", a
 
 test("unknown cost is not displayed as a zero-dollar charge", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1), usage: { cost_known: false, cost_usd: 0 } };
+  setGoal({ ...snapshot(1), usage: { cost_known: false, cost_usd: 0 } });
   const view = await mount();
   try {
     await view.open();
@@ -525,7 +530,7 @@ test("a conflict fetches the latest Goal without replacing the local draft", asy
     await view.open();
     await typeInto(view.host.querySelector("textarea"), "Local draft");
     await view.click("Save edit");
-    assert.equal(runtimeState.conversations.s1.goal.text, "Saved remotely");
+    assert.equal(goalOf("s1").text, "Saved remotely");
     assert.equal(view.host.querySelector("textarea").value, "Local draft");
     assert.match(view.host.textContent, /changed elsewhere/);
   } finally { api.mutateGoal = mutate; api.getGoal = get; await view.close(); }
@@ -551,7 +556,7 @@ test("ending a Goal requires explicit confirmation", async () => {
 
 test("a failed resume acknowledgement is shown in the dialog", async () => {
   reset();
-  runtimeState.conversations.s1.goal = snapshot(1, "paused");
+  setGoal(snapshot(1, "paused"));
   const mutate = api.mutateGoal;
   const run = api.runFunction;
   api.mutateGoal = async () => { throw new Error("Execution could not start"); };
@@ -572,7 +577,7 @@ test("completion dismisses a pending end confirmation without changing the resul
     await view.click("End");
     await frame(snapshot(2, "achieved"));
     assert.doesNotMatch(view.host.textContent, /Confirm end/);
-    assert.equal(runtimeState.conversations.s1.goal.status, "achieved");
+    assert.equal(goalOf("s1").status, "achieved");
   } finally { await view.close(); }
 });
 
@@ -586,7 +591,7 @@ test("successful pause updates the visible Goal without a websocket and survives
     await view.open();
     await view.click("Pause");
     assert.match(view.host.textContent, /Paused/);
-    assert.equal(runtimeState.conversations.s1.goal.status, "paused");
+    assert.equal(goalOf("s1").status, "paused");
     await view.close();
     view = await mount();
     assert.match(view.host.textContent, /Paused/);
@@ -597,9 +602,7 @@ test("newer websocket snapshot persists and a late HTTP reply cannot overwrite i
   reset();
   const original = api.mutateGoal;
   api.mutateGoal = async () => {
-    window.dispatchEvent(new CustomEvent("op:ws-message", {
-      detail: { type: "goal_update", data: { session_id: "s1", goal: snapshot(4, "waiting_user") } },
-    }));
+    receiveFrame({ type: "goal_update", data: { session_id: "s1", goal: snapshot(4, "waiting_user") } });
     return { goal: snapshot(2, "paused") };
   };
   const view = await mount();
@@ -607,10 +610,10 @@ test("newer websocket snapshot persists and a late HTTP reply cannot overwrite i
     await view.open();
     await view.click("Pause");
     assert.match(view.host.textContent, /Waiting for you/);
-    assert.equal(runtimeState.conversations.s1.goal.version, 4);
+    assert.equal(goalOf("s1").version, 4);
     await frame(snapshot(3, "active"));
     assert.match(view.host.textContent, /Waiting for you/);
-    assert.equal(runtimeState.conversations.s1.goal.version, 4);
+    assert.equal(goalOf("s1").version, 4);
   } finally { api.mutateGoal = original; await view.close(); }
 });
 
@@ -619,7 +622,7 @@ test("background Goal updates are cached for a later session switch", async () =
   const view = await mount();
   try {
     await frame({ ...snapshot(7, "waiting_user"), text: "Other review" }, "s2");
-    assert.equal(runtimeState.conversations.s2?.goal.version, 7);
+    assert.equal(goalOf("s2").version, 7);
     await act(async () => useSessionStore.setState({ currentSessionId: "s2" }));
     assert.match(view.host.textContent, /Waiting for you/);
   } finally { await view.close(); }
@@ -632,13 +635,13 @@ test("late session hydration preserves the newest Goal while loading other sessi
   try {
     await frame(snapshot(5, "paused"));
     await act(async () => loadSessionData({ id: "s1", title: "Loaded title", messages: [], goal: snapshot(2) }));
-    assert.equal(runtimeState.conversations.s1.title, "Loaded title");
-    assert.equal(runtimeState.conversations.s1.goal.version, 5);
+    assert.equal(useSessionStore.getState().conversations.s1.title, "Loaded title");
+    assert.equal(goalOf("s1").version, 5);
     assert.match(view.host.textContent, /Paused/);
     await act(async () => loadSessionData({ id: "s1", messages: [], goal: null }));
-    assert.equal(runtimeState.conversations.s1.goal.version, 5);
+    assert.equal(goalOf("s1").version, 5);
     await act(async () => loadSessionData({ id: "s1", messages: [], goal: snapshot(6, "waiting_user") }));
-    assert.equal(runtimeState.conversations.s1.goal.version, 6);
+    assert.equal(goalOf("s1").version, 6);
     assert.match(view.host.textContent, /Waiting for you/);
   } finally { await view.close(); }
 });
@@ -650,7 +653,7 @@ test("terminal Goal leaves the composer without deleting its persisted result", 
     try {
       await frame(snapshot(2, status));
       assert.equal(Boolean(view.host.querySelector("button")), false, status);
-      assert.equal(runtimeState.conversations.s1.goal.status, status);
+      assert.equal(goalOf("s1").status, status);
       await view.close();
       const reloaded = await mount();
       try { assert.equal(Boolean(reloaded.host.querySelector("button")), false, status); }
@@ -662,7 +665,7 @@ test("terminal Goal leaves the composer without deleting its persisted result", 
 test("recoverable Goal states keep a usable details entry", async () => {
   for (const status of ["paused", "paused_recoverable", "waiting_user", "waiting_external", "failed", "stalled", "budget_exhausted"]) {
     reset();
-    runtimeState.conversations.s1.goal = snapshot(2, status);
+    setGoal(snapshot(2, status));
     const view = await mount();
     try {
       await view.open();
@@ -906,8 +909,8 @@ test("function form removes advanced execution fields without replacement contro
 
 test("the chip first goes to the open task block, and opens the details once the block is in view", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1),
-    progress: { task: "T2", title: "Migrate", step: "Dark theme comparison", done: 11, total: 12, anchor: "m_14_reply" } };
+  setGoal({ ...snapshot(1),
+    progress: { task: "T2", title: "Migrate", step: "Dark theme comparison", done: 11, total: 12, anchor: "m_14_reply" } });
   const stage = document.body.appendChild(document.createElement("div"));
   stage.innerHTML = `<div id="chatArea"><section class="tb" data-task-id="T2" data-anchor="m_14_reply" data-open="1"></section></div>`;
   const area = stage.querySelector("#chatArea"), block = stage.querySelector(".tb");
@@ -940,7 +943,7 @@ test("the chip first goes to the open task block, and opens the details once the
 
 test("with no task block on the page the chip opens the details as before", async () => {
   reset();
-  runtimeState.conversations.s1.goal = { ...snapshot(1), progress: { task: "T2", step: "x", done: 1, total: 2, anchor: "not_loaded" } };
+  setGoal({ ...snapshot(1), progress: { task: "T2", step: "x", done: 1, total: 2, anchor: "not_loaded" } });
   const view = await mount();
   try {
     await view.open();

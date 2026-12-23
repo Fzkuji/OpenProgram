@@ -649,6 +649,18 @@ async def _pull_async(url: str, namespace: str | None = None) -> list[str]:
         return await _pull_from_index(client, url, namespace=ns)
 
 
+def _pin_installed(names: list[str]) -> None:
+    """Pin the texts just written: the person asked for this version, so an
+    earlier pin of the same skill must not refuse it (``trust.py``)."""
+    from . import loader
+    from .trust import trust
+
+    wanted = set(names)
+    for skill in loader._iter_source_skills("remote-cache", remote_cache_dir()):
+        if skill.name in wanted:
+            trust(skill)
+
+
 def pull(url: str, namespace: str | None = None) -> list[str]:
     """Synchronous wrapper. Returns successfully pulled skill names.
 
@@ -659,10 +671,13 @@ def pull(url: str, namespace: str | None = None) -> list[str]:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_pull_async(url, namespace))
-    import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        return ex.submit(lambda: asyncio.run(_pull_async(url, namespace))).result()
+        pulled = asyncio.run(_pull_async(url, namespace))
+    else:
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            pulled = ex.submit(lambda: asyncio.run(_pull_async(url, namespace))).result()
+    _pin_installed(pulled)
+    return pulled
 
 
 # ---------------------------------------------------------------------------
@@ -912,12 +927,16 @@ def install_one(url: str, name: str, namespace: str | None = None) -> str | None
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_install_one_async(url, name, namespace))
-    import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        return ex.submit(
-            lambda: asyncio.run(_install_one_async(url, name, namespace))
-        ).result()
+        installed = asyncio.run(_install_one_async(url, name, namespace))
+    else:
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            installed = ex.submit(
+                lambda: asyncio.run(_install_one_async(url, name, namespace))
+            ).result()
+    if installed:
+        _pin_installed([installed])
+    return installed
 
 
 def _client_for(url: str):

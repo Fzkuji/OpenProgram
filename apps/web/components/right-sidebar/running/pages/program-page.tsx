@@ -81,7 +81,7 @@ export function ProgramPage({ target, context }: ActivityPageProps<"program">) {
         {() => <ActivityDetail>
           {item.truncated ? <ActivityNote>{text("Earlier output was truncated; the process record is retained.", "较早的输出已截断，程序记录仍然保留。")}</ActivityNote> : null}
           <div className={styles.programOutput}>
-            <ProgramOutput output={processes.detail?.output || ""} live={active} empty={processes.detail ? text("No output yet.", "还没有输出。") : ""} />
+            <ProgramOutput output={processes.detail?.output} live={active} empty={processes.detail ? text("No output yet.", "还没有输出。") : ""} />
           </div>
         </ActivityDetail>}
       </ActivityRow>

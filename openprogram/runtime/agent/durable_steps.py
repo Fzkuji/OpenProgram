@@ -1,4 +1,4 @@
-"""Durable, explicitly delimited function steps, recorded in the function's own log.
+"""Durable, explicitly delimited function steps, recorded with their conversation.
 
 ``step`` runs one action once; ``workflow`` nests an orchestration with its
 own step names; ``parallel`` runs named workflows at once. Orchestration
@@ -35,7 +35,7 @@ from openprogram.runtime.execution import AttemptStore, RuntimeControlService
 from openprogram.runtime.execution.recovery.checkpoints import CheckpointFragment
 from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.recovery.effects import EffectStatus
-from openprogram.runtime.execution.function_log import DISPATCHED, FunctionLog, function_log_at
+from openprogram.runtime.execution.function_steps import DISPATCHED, FunctionSteps, StepsPlace
 from openprogram.runtime.execution.model import CommandKind, CommandStatus
 
 
@@ -660,8 +660,8 @@ class _TableOwner:
 class _ParentOwner:
     """The owner inside a function subprocess: its parent, the Worker."""
 
-    def __init__(self, log, generation, parent_pid, on_admitted):
-        self.log = log
+    def __init__(self, steps, generation, parent_pid, on_admitted):
+        self.steps = steps
         self.generation = generation
         self.parent_pid = parent_pid
         self.on_admitted = on_admitted
@@ -672,7 +672,7 @@ class _ParentOwner:
 
     def stop_requested(self):
         self.validate()
-        requested = self.log.requested(self.generation)
+        requested = self.steps.requested(self.generation)
         return "cancel" if "cancel" in requested else "pause" if "pause" in requested else None
 
     def admitted(self, call_key, policy):
@@ -708,7 +708,7 @@ def publish_function_checkpoint(store, execution_id, attempt_id, call_key, polic
 
 @dataclass
 class _Execution:
-    log: FunctionLog
+    steps: FunctionSteps
     owner: object
     attempt_id: str
     generation: int
@@ -722,14 +722,14 @@ class _Execution:
 
     def save(self, kind, key, value):
         self.owner.validate()
-        if kind == "function.admitted" and self.log.saved(kind, key) is not None:
+        if kind == "function.admitted" and self.steps.saved(kind, key) is not None:
             raise FunctionCompatibilityError("Function invocation was concurrently admitted")
-        self.log.save(kind, key, value)
+        self.steps.save(kind, key, value)
         if kind == "function.admitted" and key == self.call_key and not self.ancestors:
             self.owner.admitted(key, self.policy)
 
     def load(self, kind, key):
-        return self.log.saved(kind, key)
+        return self.steps.saved(kind, key)
 
     def boundary(self):
         from openprogram.host.cancellation import Cancelled
@@ -777,7 +777,7 @@ def function_execution(
     owner = _TableOwner(store, attempt_id, generation, attempt.execution_id, checkpoint_root)
     owner.validate()
     context = _Execution(
-        store.function_log(attempt.execution_id), owner, attempt_id, generation,
+        store.function_steps(attempt.execution_id), owner, attempt_id, generation,
         call_key, policy, attempt.execution_id,
     )
     try:
@@ -785,7 +785,7 @@ def function_execution(
             yield
     except FunctionSuspended as exc:
         if isinstance(exc, FunctionCompatibilityError):
-            context.log.save("function.incompatible", call_key, {"reason": str(exc), "policy": policy})
+            context.steps.save("function.incompatible", call_key, {"reason": str(exc), "policy": policy})
             request_incompatible_pause(store, context.execution_id, attempt_id)
         if publish_pause:
             _publish_pause(store, context, attempt_id, generation, call_key, policy)
@@ -847,19 +847,20 @@ def _publish_pause(store, context, attempt_id, generation, call_key, policy):
 
 @contextmanager
 def subprocess_function_execution(
-    log_path, *, execution_id, attempt_id, generation, call_key, policy, on_admitted=None,
+    place, *, attempt_id, generation, call_key, policy, on_admitted=None,
 ):
-    """Bind a function subprocess to its own log; its parent keeps the run state."""
-    log = function_log_at(log_path)
+    """Bind a function subprocess to its own steps; its parent keeps the run state."""
+    place = StepsPlace(*place)
+    steps = FunctionSteps(place)
     context = _Execution(
-        log, _ParentOwner(log, generation, os.getppid(), on_admitted),
-        attempt_id, generation, call_key, policy, execution_id,
+        steps, _ParentOwner(steps, generation, os.getppid(), on_admitted),
+        attempt_id, generation, call_key, policy, place.execution_id,
     )
     try:
         with _bound(context):
             yield
     except FunctionCompatibilityError as exc:
-        log.save("function.incompatible", call_key, {"reason": str(exc), "policy": policy})
+        steps.save("function.incompatible", call_key, {"reason": str(exc), "policy": policy})
         raise
 
 
@@ -925,7 +926,7 @@ def _invoke(fn, name, args, kwargs, *, runtime=None, revision=None):
         else:
             _validate_orchestration(fn)
             snapshot = _snapshot(fn)
-    saved_nodes = context.log.nodes(key)
+    saved_nodes = context.steps.nodes(key)
     frame = {
         "key": key,
         "counts": {},
@@ -989,7 +990,7 @@ def _node(context, kind, name):
         context.boundary()
         _activate_version(context, frame)
         context.owner.validate()
-        context.log.add_node(frame["key"], identity)
+        context.steps.add_node(frame["key"], frame["cursor"], identity)
     frame["cursor"] += 1
     return identity
 
@@ -1132,7 +1133,7 @@ def _step(name, fn, args, kwargs):
     identity = _node(context, "step", name)
     action_id = _digest(identity)
     input_hash = _digest({"args": args, "kwargs": kwargs})
-    recorded = context.log.step(action_id)
+    recorded = context.steps.step(action_id)
     if recorded is not None and recorded.status in {
         DISPATCHED, EffectStatus.COMMITTED.value, EffectStatus.UNCERTAIN.value,
     }:
@@ -1145,7 +1146,7 @@ def _step(name, fn, args, kwargs):
         return json.loads(recorded.result)
     context.boundary()
     context.owner.validate()
-    context.log.start_step(
+    context.steps.start_step(
         action_id=action_id, identity=identity, input_hash=input_hash,
         code_hash=context.frames[-1]["code_hash"], attempt_id=context.attempt_id,
     )
@@ -1158,10 +1159,10 @@ def _step(name, fn, args, kwargs):
             f"{problem}. The step has run, so its outcome needs reconciling before the run resumes")
     payload = _json(result)
     context.owner.validate()
-    current = context.log.step(action_id)
+    current = context.steps.step(action_id)
     if current is None or current.status != DISPATCHED:
         raise FunctionCompatibilityError("Step was concurrently reconciled")
-    context.log.commit_step(action_id, payload)
+    context.steps.commit_step(action_id, payload)
     context.boundary()
     return result
 
@@ -1181,8 +1182,8 @@ def default_policy(store=None, execution_id=None):
                 "use_latest",
             }:
                 return command.payload["code_change_policy"]
-        log = store.function_log(execution_id)
-        for saved in log.admitted() if log is not None else ():
+        steps = store.function_steps(execution_id)
+        for saved in steps.admitted() if steps is not None else ():
             return saved.get("policy", "keep_original")
     from openprogram.state.user.config import read_config
 
@@ -1199,9 +1200,9 @@ def retained_function_names(store, execution_id):
     from openprogram.runtime import program_host
 
     get = program_host.host().get
-    log = store.function_log(execution_id)
+    steps = store.function_steps(execution_id)
     names = set()
-    for saved in log.admitted() if log is not None else ():
+    for saved in steps.admitted() if steps is not None else ():
         name = saved.get("name")
         tool = get(name) if isinstance(name, str) else None
         if tool is not None and getattr(tool, "_resumable", False):

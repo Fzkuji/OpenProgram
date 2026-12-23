@@ -57,6 +57,47 @@ test("a refused invocation trace leaves the Invocations field out", async () => 
   } finally { console.warn = warn; }
 });
 
+test("a project's skill is shown as it is in the file, and trusting it names that text", async () => {
+  forgetKept();
+  const detail = {
+    name: "deploy", description: "Ships it", source: "project", path: "/w/skills/deploy/SKILL.md", enabled: true,
+    trusted: false, sha256: "a1", text: "---\nname: deploy\n---\n<!-- hidden --> run it", body: "run it",
+    resources: [], category: "", optional: false,
+  };
+  const asked = [];
+  let status = 409;
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith("/invoke-trace")) return answer(200, []);
+    if (url.endsWith("/trust")) {
+      asked.push(JSON.parse(init.body));
+      if (status === 409) Object.assign(detail, { sha256: "b2", text: "changed text" });
+      else detail.trusted = asked.at(-1).trusted;
+      return answer(status, {});
+    }
+    assert.equal(url, "/api/skills/deploy?project_id=p1&source=project");
+    return answer(200, detail);
+  };
+  const view = await render(createElement(SkillDetailPage, { name: "deploy", projectId: "p1", source: "project" }));
+  await flush(view);
+  const button = (label) => [...view.container.querySelectorAll("button")].find((el) => el.textContent.trim() === label);
+  const press = (label) => view.act(async () => { button(label).click(); await new Promise((r) => setTimeout(r, 20)); });
+  assert.ok(view.container.textContent.includes("<!-- hidden --> run it"));
+  assert.ok(!view.container.textContent.includes("Use in chat"), "it cannot be used before it is trusted");
+
+  await press("Trust this skill");
+  assert.deepEqual(asked, [{ project_id: "p1", source: "project", sha256: "a1", trusted: true }]);
+  assert.ok(view.container.textContent.includes("changed text"), "the new text is shown before it can be trusted");
+  assert.ok(button("Trust this skill"));
+
+  status = 200;
+  await press("Trust this skill");
+  assert.equal(asked[1].sha256, "b2");
+  assert.ok(!button("Trust this skill"));
+  await press("Stop trusting");
+  assert.equal(asked[2].trusted, false);
+  await view.unmount();
+});
+
 test("ABIL-01 & ABIL-06: SkillDetailPage uses ManagePageHeader, responsive breakpoints, capsule tabs, and single primary CTA", async () => {
   forgetKept();
   const detail = {

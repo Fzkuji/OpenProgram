@@ -77,7 +77,9 @@ def test_job_runner_projection_and_recovery_without_dunder_dict_hacks():
             self._pass_jobs = None
             self._closed_terminals = {}
             self._governor = types.SimpleNamespace(pending_finalizations=lambda: [])
-            self._execution_store = types.SimpleNamespace(get_execution=lambda _id: None)
+            self._execution_store = types.SimpleNamespace(
+                get_execution=lambda _id: None,
+                tables=types.SimpleNamespace(changes={"executions": 0}, changed_since=lambda _name, _seen: None))
 
         def list_jobs(self):
             return []

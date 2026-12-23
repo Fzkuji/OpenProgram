@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 
+import logging
+
 import json
 
 import time
@@ -10,12 +12,12 @@ import time
 import uuid
 
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 
 
 from pathlib import Path
 
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 
 from ..model import CapabilitySet, ExecutionInputRecord, ExecutionRecord, ExecutionStatus, RevisionRecord, TERMINAL_EXECUTION_STATUSES, _json, _snapshot_json
@@ -28,12 +30,14 @@ from .shared import (
     _validate_agent_turn_payload,
     _validate_job_agent_payload,
 )
-from .run_tables import RowConflict, RunLogFiles, RunTables, TableHandle, log_for_path, tables_for
+from .run_tables import RowConflict, RunRecords, TableHandle, records_for, tables_for
 from .state_blobs import StateBlobsOperations
 from .projections import ProjectionsOperations
 from .commands import CommandsOperations
 from .events import EventsOperations
 from .records import RecordsOperations
+
+_log = logging.getLogger(__name__)
 
 _UNFINISHED = tuple(status.value for status in ExecutionStatus if status not in TERMINAL_EXECUTION_STATUSES)
 
@@ -41,20 +45,18 @@ _UNFINISHED = tuple(status.value for status in ExecutionStatus if status not in 
 class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperations, EventsOperations, RecordsOperations):
     """Transactional store with append-only events and materialized records."""
 
-    def __init__(self, path: str | Path, *, log: RunLogFiles | None = None):
+    def __init__(self, path: str | Path, *, records: RunRecords | None = None):
         self.path = Path(path)
-        self.tables = tables_for(log if log is not None else log_for_path(self.path))
+        self.tables = tables_for(records if records is not None else records_for(self.path))
 
 
     def fresh_view(self) -> "ExecutionStore":
-        """A new reading of the logs, for a process another process's changes do not reach."""
-        if getattr(self.tables.log, "supports_incremental_sync", False):
-            self.tables.sync_from_log()
-            return self
-        view = type(self).__new__(type(self))
-        view.path = self.path
-        view.tables = RunTables(self.tables.log)
-        return view
+        """This store with everything unfinished in it, also what another process began or changed since the last look.
+
+        A question about one conversation or execution needs no such look: it always sees what others wrote.
+        """
+        self.tables.take_up_open()
+        return self
 
 
     def _connect(self) -> TableHandle:
@@ -66,25 +68,24 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
         row = connection.first("effects", execution_id=execution_id, status=("dispatched", "uncertain"))
         if row is not None:
             return row["effect_id"]
-        log = self.function_log(execution_id)
-        steps = log.unresolved() if log is not None else ()
-        return f"function-step:{execution_id}:{steps[0].action_id}" if steps else None
+        steps = self.function_steps(execution_id)
+        unresolved = steps.unresolved() if steps is not None else ()
+        return f"function-step:{execution_id}:{unresolved[0].action_id}" if unresolved else None
 
 
-    def function_log_path(self, session_id: str, execution_id: str) -> Path:
-        from ..function_log import function_log_name
+    def steps_place(self, session_id: str, execution_id: str):
+        """Where the steps of a durable function are recorded, for a process that has no view of this store."""
+        from ..function_steps import place_of
 
-        return self.tables.log.function_log_directory(session_id) / function_log_name(execution_id)
+        return place_of(self.tables.records.conversations_path, session_id, execution_id)
 
 
-    def function_log(self, execution_id: str):
-        """The execution's durable function record, or None when it is unknown."""
-        from ..function_log import function_log_at
+    def function_steps(self, execution_id: str):
+        """What the execution's durable function has done, or None when the execution is unknown."""
+        from ..function_steps import FunctionSteps
 
         record = self.get_execution(execution_id)
-        return None if record is None else function_log_at(
-            self.function_log_path(record.session_id, execution_id)
-        )
+        return None if record is None else FunctionSteps(self.steps_place(record.session_id, execution_id))
 
 
     @contextmanager
@@ -96,31 +97,43 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
         (a scheduled run, a queued Job) waits for it to end instead of
         starting on files that are being restored."""
         self.tables.ensure_session(session_id)
-        from openprogram.state.paths import get_state_dir
-        from openprogram.state.store.session.files.migration import session_hold_active
         from openprogram.state.store.session.operations import wait_for_workspace
-        from openprogram.state.store.session.files.session_lock import session_interprocess_lock
 
         if not wait_for_workspace(session_id):
             raise ExecutionConflict(
                 "workspace_rewind",
                 "execution admission waits while a rewind restores this conversation's files",
             )
-        with session_interprocess_lock(session_id, timeout=5.0):
-            if session_hold_active(Path(get_state_dir()) / "projects", session_id):
-                raise ExecutionConflict(
-                    "session_migration",
-                    "execution admission is paused while session migration runs",
-                )
+        with self.tables.records.conversation_lock(session_id, timeout=5.0):
             with self._transaction() as connection:
                 yield connection
 
 
     @contextmanager
-    def _transaction(self) -> Iterator[TableHandle]:
+    def _ending_transaction(self, execution_id: str) -> Iterator[TableHandle]:
+        """A transaction that may end ``execution_id``: what the ending means for its reply is part of it.
+
+        That needs the lock of the conversation, which is taken before the one
+        of the run tables. A conversation that stays locked does not hold up
+        the ending: the reply then follows, as it is owed
+        (``event_effects.settle_ending``).
+        """
+        execution = self.get_execution(execution_id)
+        with ExitStack() as held:
+            if execution is not None:
+                try:
+                    held.enter_context(self.tables.records.conversation_lock(execution.session_id, timeout=5.0))
+                except TimeoutError:
+                    _log.warning("execution %s changes without the lock of its conversation", execution_id)
+            with self._transaction() as connection:
+                yield connection
+
+
+    @contextmanager
+    def _transaction(self, *, durable: bool = True) -> Iterator[TableHandle]:
         event_token = _event_written.set(False)
         try:
-            with self.tables.transaction() as connection:
+            with self.tables.transaction(durable=durable) as connection:
                 yield connection
             if _event_written.get():
                 from ..event_effects import wake_event_effects
@@ -271,8 +284,13 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
         recovery_from: tuple[str, int] | None = None,
         client_request_id: str | None = None,
         client_request_fingerprint: str | None = None,
+        write_message: Callable[[], None] | None = None,
     ) -> ExecutionRecord:
         """Admit one execution and its immutable input in one transaction.
+
+        ``write_message`` stores the message the execution answers. It is part
+        of that transaction, so neither is there without the other; what it
+        raises refuses the admission.
 
         ``client_request_id`` is the id the client gave the send; one send
         admits one execution per session. A stop that named the send before
@@ -402,6 +420,8 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
                 payload={"record": record.to_dict()},
                 created_at=record.created_at,
             )
+            if write_message is not None:
+                self.tables.before_commit(write_message)
         return record
 
 
@@ -508,7 +528,7 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
         comes back (``(execution_id, None)``) and the caller stops it like
         any other. Before that, a stop mark is written for the send, or the
         one already there is kept (``(None, mark)``); the send's admission
-        takes it. A mark is written to the session's log, so it outlives a
+        takes it. A mark is a value of the conversation, so it outlives a
         Worker restart, and lapses after :data:`STOP_MARK_SECONDS`.
         """
         if not session_id or not client_request_id or not command_id:
@@ -856,7 +876,7 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
         target: ExecutionStatus,
         reason_code: str | None = None,
     ) -> ExecutionRecord:
-        with self._transaction() as connection:
+        with self._ending_transaction(execution_id) as connection:
             return self._transition_execution(
                 connection,
                 execution_id,

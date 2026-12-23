@@ -209,6 +209,9 @@ def _frame_metadata_from_envelope(envelope: Any) -> tuple[str, tuple[str, ...]]:
             event_type = str(event.get("type") or "") if isinstance(event, dict) else ""
             if event_type in {"text", "thinking"}:
                 return "append", (frame_type, event_type, session_id, entity_id)
+            if event_type == "tool_progress":
+                # A slow socket needs a call's latest words only.
+                return "replace", (frame_type, event_type, session_id, str(event.get("tool_call_id") or ""))
         if response_type in _REPLACEABLE_TYPES:
             return "replace", (frame_type, response_type, session_id, entity_id)
         return "critical", (frame_type, response_type, session_id, entity_id)
@@ -580,7 +583,8 @@ class QueuedWebSocket:
         "recovery_mode",
         "_parking",
         "_transcript_gaps",
-        "_subscribed_sessions",
+        "_text_sessions",
+        "_withheld",
     )
 
     def __init__(
@@ -615,44 +619,37 @@ class QueuedWebSocket:
         object.__setattr__(self, "recovery_mode", None)
         object.__setattr__(self, "_parking", ReadParking(self._enqueue))
         object.__setattr__(self, "_transcript_gaps", set())
-        object.__setattr__(self, "_subscribed_sessions", None)
+        object.__setattr__(self, "_text_sessions", None)
+        #: Conversations that had text while the client did not name them.
+        object.__setattr__(self, "_withheld", set())
 
     @property
-    def subscribed_sessions(self) -> frozenset[str] | None:
-        """Return the active session filter set, or ``None`` for all sessions."""
-        return self._subscribed_sessions
+    def text_sessions(self) -> frozenset[str] | None:
+        """The conversations whose text is sent, or ``None`` for all of them."""
+        return self._text_sessions
 
-    def subscribe_sessions(self, session_ids: Iterable[str] | None) -> None:
-        """Restrict broadcasts on this connection to ``session_ids`` (``None`` for all)."""
-        if session_ids is None:
-            object.__setattr__(self, "_subscribed_sessions", None)
-            return
-        object.__setattr__(
-            self,
-            "_subscribed_sessions",
-            frozenset(str(sid) for sid in session_ids if isinstance(sid, str) and sid),
-        )
+    def take_text_of(self, session_ids: Iterable[str] | None) -> None:
+        """Send the text and thinking of these conversations only (``None`` for all).
 
-    def add_session_subscription(self, session_id: str) -> None:
-        if not session_id:
-            return
-        current = self._subscribed_sessions
-        if current is None:
-            # Wildcard already receives every session; do not silently narrow to one.
-            return
-        object.__setattr__(self, "_subscribed_sessions", current | {session_id})
+        Every other frame goes on as before. A conversation that was not named
+        while it had text is told so once it is: the client then reads it, and
+        that read and the frames after it hold the whole text.
+        """
+        named = None if session_ids is None else frozenset(session_ids)
+        object.__setattr__(self, "_text_sessions", named)
+        for session_id in sorted(self._withheld if named is None else self._withheld & named):
+            self._withheld.discard(session_id)
+            self._collapse_to_gap(session_id)
 
-    def remove_session_subscription(self, session_id: str) -> None:
-        current = self._subscribed_sessions
-        if current is not None and session_id:
-            object.__setattr__(self, "_subscribed_sessions", current - {session_id})
-
-    def accepts_session(self, session_id: str | None) -> bool:
-        """Return whether broadcasts for ``session_id`` should be queued to this connection."""
-        subscribed = self._subscribed_sessions
-        if subscribed is None or not session_id:
-            return True
-        return session_id in subscribed
+    def _withholds(self, prepared: PreparedFrame) -> bool:
+        """Whether this is text of a conversation the client does not show; notes which."""
+        if self._text_sessions is None or prepared.kind != "append" or prepared.key[1] not in {"text", "thinking"}:
+            return False
+        session_id = prepared.key[2]
+        if not session_id or session_id in self._text_sessions:
+            return False
+        self._withheld.add(session_id)
+        return True
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._raw_websocket, name)
@@ -793,7 +790,7 @@ class QueuedWebSocket:
                 if waiter is not None and not waiter.done():
                     waiter.set_result(None)
                 return True
-        if self._parking.offer(prepared):
+        if self._withholds(prepared) or self._parking.offer(prepared):
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
             return True

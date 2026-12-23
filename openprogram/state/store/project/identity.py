@@ -14,6 +14,12 @@ from openprogram.host._platform.filesystem import replace_file
 _PREFIX = "marker:"
 _marker_lock = threading.RLock()
 
+#: Markers as last read, each with the file it was read from: opening a
+#: conversation asks for its project's marker several times. Publishing one
+#: renames a new file into place, so it has another inode.
+_read_markers: dict[str, tuple[tuple[int, int, int, int], str]] = {}
+_READ_MARKERS_MAX = 1024
+
 
 def inode_token(path: Path) -> str:
     """Read legacy records during upgrade; never generate new persistent IDs."""
@@ -34,10 +40,18 @@ def read_marker(path: str | Path) -> str:
         info = marker.stat()
         if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
             return ""
+        seen = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+        held = _read_markers.get(str(marker))
+        if held is not None and held[0] == seen:
+            return held[1]
         value = json.loads(marker.read_text(encoding="utf-8"))
         if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("id"), str):
             return ""
-        return _PREFIX + str(uuid.UUID(value["id"]))
+        found = _PREFIX + str(uuid.UUID(value["id"]))
+        if len(_read_markers) >= _READ_MARKERS_MAX:
+            _read_markers.clear()
+        _read_markers[str(marker)] = (seen, found)
+        return found
     except (OSError, ValueError, KeyError, TypeError):
         return ""
 

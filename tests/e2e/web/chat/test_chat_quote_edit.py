@@ -17,7 +17,7 @@ import {SelectionQuote} from './components/chat/messages/editing/quote-to-chat';
 import {useSessionStore} from './lib/session-store';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 window.edits=[];window.failEdit=true;window.checkouts=[];window.failCheckout=true;window.loads=[];
-import {setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 setSocket({readyState:1,send:value=>window.loads.push(JSON.parse(value))});
 const canvas=document.createElement('canvas');canvas.width=2;canvas.height=2;const png=canvas.toDataURL('image/png').split(',')[1];window.png=png;window.rawUrls=[];
 window.fetch=async(url,options)=>{

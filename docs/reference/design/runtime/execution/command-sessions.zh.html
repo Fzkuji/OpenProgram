@@ -18,7 +18,7 @@
 
 <ol>
 <li><code translate="no">prepare_command</code> 解析 <code translate="no">workdir</code>（worktree、沙箱检查、远程 <code translate="no">cd</code> 防护）。</li>
-<li><code translate="no">session.run</code> 检查会话上限，<code translate="no">processes.start</code> 在独立的 supervisor 下启动命令，supervisor 在 stdout 上写出一行、说明记录已在运行时返回。</li>
+<li><code translate="no">session.run</code> 检查会话上限，<code translate="no">processes.start</code> 在独立的 supervisor 下启动命令（由<a href="#command-host">命令宿主</a> fork），supervisor 在 stdout 上写出一行、说明记录已在运行时返回。</li>
 <li>supervisor 每次响铃（见<a href="#wakeups">唤醒</a>），<code translate="no">collect</code> 就把未读输出读入 1 MiB 的首尾缓冲，直到命令结束或等待时间到。</li>
 <li>已结束：<code translate="no">Process exited with code N</code> 加输出，记录移除。仍在运行：记录设 <code translate="no">background=True</code>，回复 <code translate="no">Process running with session ID &lt;id&gt;</code>。</li>
 </ol>
@@ -93,6 +93,44 @@
 </tbody>
 </table>
 
+<h2 id="command-host">命令宿主</h2>
+
+<p>每条命令都有自己的 supervisor，它是一个 Python 进程。短命令的开销几乎全是解释器启动和导入模块，所以 <code translate="no">command_host.py</code> 只做一次：它随第一条命令启动，之后为每条命令 fork 一个 supervisor。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">规则</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">它属于启动命令的那个进程（Worker 或一次 CLI 运行），通过一对 socket 接收请求</th><td>没有需要查找或保护的地址，也不会是另一个版本的代码。Worker 无论怎样结束，socket 都会关闭，宿主随之结束</td></tr>
+<tr><th scope="row">没有命令依赖它</th><td>supervisor 领导自己的会话，持有自己的文件，通过数据库报告。宿主或 Worker 结束后它继续运行；下一条命令会启动另一个宿主</td></tr>
+<tr><th scope="row">它只有一个线程，不打开数据库</th><td>fork 会原样复制锁，而数据库连接不能与 fork 出的进程共用</td></tr>
+<tr><th scope="row">5 分钟没有命令时由 Worker 关闭它</th><td>宿主不能自己决定：恰好在那一刻发出的请求会丢失。只有一个定时器，随宿主一起消失</td></tr>
+<tr><th scope="row">10 秒内不接收请求的宿主会被替换</th><td>Worker 的所有命令都要等它。旧宿主还有一分钟启动已收到的命令，之后被终止；它的 supervisor 继续运行</td></tr>
+<tr><th scope="row">每个请求带一个描述符，socket 上不作回答</th><td>supervisor 在这个描述符上写 <code translate="no">ready</code>。描述符没有内容就关闭，说明 supervisor 已不存在；它可能已经启动了命令，所以记录变为 <code translate="no">unknown</code>，不会重复启动</td></tr>
+<tr><th scope="row">fork 出的 supervisor 与宿主的命令行相同</th><td><code translate="no">openprogram doctor</code> 按记录里的 PID 识别它，不看参数</td></tr>
+</tbody>
+</table>
+
+<p>下列情况下 supervisor 用自己的解释器启动：</p>
+
+<ul>
+<li>Windows，它没有 fork；</li>
+<li>systemd 服务中：每条命令保留自己的 scope <code translate="no">openprogram-managed-&lt;id&gt;.scope</code>，服务停止或另一条命令内存耗尽都不会影响它；</li>
+<li>Worker 使用 Postgres 或设了 <code translate="no">PYTHONSAFEPATH</code>（见<a href="#implementation-status">加载的内容</a>）；</li>
+<li>命令在另一台机器上运行时，那里按进程句柄计数；</li>
+<li>无法启动宿主时。</li>
+</ul>
+
+<table class="stack fixed">
+<thead><tr><th scope="col"><code translate="no">true</code>，20 次的中位数</th><th scope="col">supervisor 和 shell 的 CPU</th><th scope="col">Worker 的 CPU</th><th scope="col">总时间</th></tr></thead>
+<tbody>
+<tr><th scope="row">每条命令一个解释器，每次操作一个连接</th><td>68 毫秒</td><td>14 毫秒</td><td>97 毫秒</td></tr>
+<tr><th scope="row">各用一个连接</th><td>54 毫秒</td><td>6 毫秒</td><td>53 毫秒</td></tr>
+<tr><th scope="row">由宿主 fork</th><td>9 毫秒</td><td>3 毫秒</td><td>10 毫秒</td></tr>
+</tbody>
+</table>
+
+<p class="note">在同一台繁忙的电脑上测得，各行只能相互比较。上限写在 <code translate="no">tests/component/host/test_command_host.py</code> 里：fork 出的 supervisor 最多用 40 毫秒处理器时间，不加载模块，只打开一个数据库连接。</p>
+
 <h2 id="output">输出</h2>
 
 <p><code translate="no">output.py</code> 把命令打印的内容存进 <code translate="no">process_output</code>：每行最多 64 KiB，以它在输出中的位置为键。每批只在末尾插入，不改写已有的行；只有最后一行在短于 8 KiB 或所在文本行未结束时会重写。</p>
@@ -143,7 +181,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">不带终端</th><td>命令的 shell 自己领导进程组，stdin 接 <code translate="no">/dev/null</code>；不再启动第二个解释器。worker 启动时忽略了 SIGINT 和 SIGTERM（脚本里的 <code translate="no">&amp;</code>）时，命令照样收得到。每条命令都要付 supervisor 的启动开销，所以它用 <code translate="no">python -S</code> 在本包所在的文件夹里运行，只加载标准库和用到的模块（用 Postgres 时不加 <code translate="no">-S</code>：驱动是安装的包；设了 <code translate="no">PYTHONSAFEPATH</code> 时也不加，它不让这个文件夹进入搜索路径；Windows 上同样不加）</td></tr>
+<tr><th scope="row">不带终端</th><td>命令的 shell 自己领导进程组，stdin 接 <code translate="no">/dev/null</code>；不再启动第二个解释器。worker 启动时忽略了 SIGINT 和 SIGTERM（脚本里的 <code translate="no">&amp;</code>）时，命令照样收得到</td></tr>
+<tr><th scope="row">supervisor 加载的内容</th><td><a href="#command-host">用自己的解释器启动</a>时，它以 <code translate="no">python -S</code> 在本包所在的文件夹里运行；它和宿主都只加载标准库和 supervisor 用到的模块（用 Postgres 时不加 <code translate="no">-S</code>：驱动是安装的包；设了 <code translate="no">PYTHONSAFEPATH</code> 时也不加，它不让这个文件夹进入搜索路径；Windows 上同样不加）</td></tr>
 <tr><th scope="row">Windows</th><td>没有 <code translate="no">group_guard</code>：supervisor 在作业对象里启动命令，stdin 接空设备，带 <code translate="no">tty</code> 时则在伪控制台里启动；supervisor 自己运行在没有窗口的控制台里</td></tr>
 <tr><th scope="row">Windows，命令的结束</th><td>shell 和连接到其控制台的所有进程都退出时结束，与 POSIX 命令随进程组结束一致。已脱离的进程不会让命令继续算作运行：没有控制台的进程（<code translate="no">DETACHED_PROCESS</code>、GUI 程序），以及输出已关闭后拥有自己控制台的进程。回复会写明还有多少个这样的进程在运行（记录里的 <code translate="no">detached</code>）</td></tr>
 <tr><th scope="row">Windows，停止</th><td>命令运行期间，停止、中断或会话数上限会结束它启动的所有进程，包括已脱离的进程。命令结束时仍在运行的进程不受影响</td></tr>
@@ -152,6 +191,8 @@
 <tr><th scope="row"><code translate="no">group_guard</code>，信号</th><td>忽略 SIGINT 和 SIGTERM，因此中断到达命令</td></tr>
 <tr><th scope="row">Supervisor</th><td><code translate="no">write</code> 不加换行；<code translate="no">interrupt</code> 向进程组发 SIGINT（Windows：终止进程树）。写入 <code translate="no">running</code> 时一并记下门铃的端口和令牌（从不进 <code translate="no">public_record</code>）</td></tr>
 <tr><th scope="row"><code translate="no">ProcessStore</code></th><td>记录 <code translate="no">tty</code>、<code translate="no">sandboxed</code>、<code translate="no">background</code>、<code translate="no">reported</code>、<code translate="no">last_used</code>。<code translate="no">take()</code> 返回未读输出（省略处已标出）和省略的字节数。命令运行期间，只到达了一部分字节的 UTF-8 字符保持未读，直到其余字节到达。</td></tr>
+<tr><th scope="row">数据库连接</th><td>supervisor 从开始到结束只用一个 <code translate="no">processes.db</code> 连接，一次 <code translate="no">bash</code> 或 <code translate="no">write_stdin</code> 调用期间也只用一个（<code translate="no">ProcessStore.held</code>）；其他调用方每次操作打开一个。数据库的最后一个连接关闭时会把日志写回，否则每次操作都要付这个开销。文件被换掉或某次操作失败后，保持的连接会重新打开</td></tr>
+<tr><th scope="row">Windows，数据库连接</th><td>supervisor 每次操作打开一个连接：只有在文件的某个句柄关闭后，Worker 的文件监视才收到写入通知，而且打开着的文件不能移动或删除</td></tr>
 <tr><th scope="row">Windows，tty</th><td>supervisor 持有一个 30×120、没有窗口的伪控制台（<code translate="no">InteractivePty</code> 之上的 <code translate="no">TerminalProcess</code>）。输出保留控制台宿主写出的转义序列。输入里的换行符变成回车，即 Enter 键；<code translate="no">\x03</code> 中断连接到该控制台的程序。命令结束并写出最后的输出后，控制台关闭。命令本身在作业对象里，因此停止会结束它的全部进程</td></tr>
 <tr><th scope="row">tty 支持</th><td>本地后端；Windows 需要 10 1809 或更高版本，从该版本起有伪控制台</td></tr>
 </tbody>
@@ -168,6 +209,23 @@
 <tr><th scope="row">工具行</th><td><code translate="no">write_stdin</code>：“等待输出”“中断命令”“输入”。<code translate="no">terminal_use</code> 输入：“在终端输入”。</td></tr>
 </tbody>
 </table>
+
+<h3 id="reading-output">读取运行中程序的输出</h3>
+
+<p><code translate="no">GET /api/process/{id}?from=N</code> 返回从第 <code translate="no">N</code> 字节开始的输出。页面用上一次回答里的 <code translate="no">next</code> 来请求，所以一次刷新的开销只取决于新打印的内容，与保留了多少无关：新增 1 KB 输出时不到 4 KB。不带 <code translate="no">from</code> 时，全部保留的输出作为一段文本返回。</p>
+
+<table class="stack">
+<thead><tr><th scope="col">字段</th><th scope="col">含义</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">segments</code></th><td>已经确定的文本及其位置，从 <code translate="no">at</code> 到 <code translate="no">end</code>；两段之间的输出已被省略。页面把它追加到已有内容之后</td></tr>
+<tr><th scope="row"><code translate="no">open</code></th><td>还没有结束的一行，进度条可能重画它。每次回答都替换它</td></tr>
+<tr><th scope="row"><code translate="no">next</code></th><td><code translate="no">open</code> 开始的位置，不会落在一个字符中间；之后的输出不会改动它前面的内容</td></tr>
+<tr><th scope="row"><code translate="no">from</code></th><td><code translate="no">N</code>；输出里没有这个位置时为 0，页面随即替换全部内容</td></tr>
+<tr><th scope="row"><code translate="no">end</code></th><td>输出的末尾</td></tr>
+</tbody>
+</table>
+
+<p>页面（<code translate="no">program-output.ts</code>）把已确定的文本分成约 64 KiB 的块，丢弃最前 1 MiB 和最后 1 MiB 之间的部分，并只保留八个程序的输出。Activity 只重画最后一块和未结束的一行。xterm 视图只写入增量；被重画的一行从它开始的位置擦除。</p>
 
 <h2 id="implementation-status">实现状态</h2>
 

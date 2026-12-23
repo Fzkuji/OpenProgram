@@ -7,7 +7,7 @@ from tests.component.agent.execution import test_agent_continuation_real as _tes
 real_agent_chat = _test_agent_continuation_real.real_agent_chat
 
 
-def test_ordinary_step_writes_the_journal_and_publishes_nothing(real_agent_chat):
+def test_ordinary_step_is_recorded_and_publishes_nothing(real_agent_chat):
     from tests.component.providers.scripted_provider import (
         ScriptedToolCall,
         ScriptedText,
@@ -23,10 +23,8 @@ def test_ordinary_step_writes_the_journal_and_publishes_nothing(real_agent_chat)
         current = h.store.get_execution(execution.execution_id)
         assert current.checkpoint_head_id is None
         assert current.status.value == "running"
-        assert any(
-            record["type"] == "turn.decision"
-            for record in h.sessions.read_turn_records(h.session_id, execution.execution_id)
-        )
+        from openprogram.runtime.execution.turn_record import rounds_of
+        assert rounds_of(h.session_id, {execution.execution_id}, sessions=h.sessions)
     finally:
         h.tools.release["first"].set()
 

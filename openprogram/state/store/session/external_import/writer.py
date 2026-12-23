@@ -1,31 +1,35 @@
-"""Write parsed turns into a session as the DAG a native turn produces.
+"""Write the turns of another agent into a conversation as the nodes a native turn has.
 
-Per turn: a user node chained after the previous reply (``caller=ROOT``),
-one llm reply node holding the reply text plus the ordered ``blocks`` /
-``tool_calls`` the chat renders, and one code node per tool call hanging
-off the reply (``caller=<reply id>``). Ids are derived from the source,
-so writing the same turn twice is a no-op.
+Per turn: a message after the reply before it, one reply with a part for each
+passage and call in its order, and one node per call that hangs off the reply.
+What is written is what the source added (``shown.NewTurn``): of a reply that
+grows the new parts and the results that came, never the reply again. A turn
+that says something else now is corrected in place, part by part.
 
-Every node is stamped ``imported_from`` — the chat uses it to label the
-conversation, and the context renderer uses it to replay the other
-agent's tool calls as text, since those tools do not exist here.
+Every node is stamped ``imported_from``: the chat labels the conversation by
+it, and the context renderer replays the other agent's calls as text, since
+those tools do not exist here. ``source`` says that its content may be
+corrected (``record.write.Write.correct``).
 """
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import time
-from collections import OrderedDict
-from dataclasses import dataclass
 from typing import Any, Optional
 
-from openprogram.state.store.session import session_node_writer
-from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_LLM, ROLE_USER
+from openprogram.state.store.record import reading
+from openprogram.state.store.record.nodes import NewPart, Part
+from openprogram.state.store.record.schema import INPUT, OPEN, OUTPUT, SEEN_INPUT, SEEN_OUTPUT
+from openprogram.state.store.session.nodes import Call, ROLE_LLM, ROLE_USER
+from openprogram.state.store.session.record_form import said_of
+from openprogram.state.store.session.record_nodes import milliseconds, same, withdraw
+from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 
-from .model import ExternalSession, ToolBlock, Turn
+from .reading import Wanted
+from .shown import NewTurn
 
-_ROOT_ID = "ROOT"
+ROOT = "ROOT"
 _UNSAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
 
 
@@ -34,55 +38,272 @@ def node_prefix(agent: str, source_id: str) -> str:
     return f"imp{digest}"
 
 
-def user_id(prefix: str, index: int) -> str:
-    return f"{prefix}_{index:04d}"
+def user_id(prefix: str, number: int) -> str:
+    return f"{prefix}_{number:04d}"
 
 
-def reply_id(prefix: str, index: int) -> str:
-    return f"{user_id(prefix, index)}_reply"
+def reply_id(prefix: str, number: int) -> str:
+    return f"{user_id(prefix, number)}_reply"
 
 
-def _tool_node_id(reply: str, call_id: str, taken: set[str]) -> str:
-    base = f"{reply}_t_{_UNSAFE_ID.sub('_', call_id)[:80]}"
-    node_id, n = base, 1
-    while node_id in taken:
-        n += 1
-        node_id = f"{base}_{n}"
-    taken.add(node_id)
-    return node_id
+class TurnWriter:
+    """The turns of one source in one write of its conversation. ``conversation`` is in that write
+    (``SessionStore._head_file_lock``), ``w`` is the write."""
+
+    def __init__(self, store: Any, conversation: Any, w: Any, agent: str, source_id: str) -> None:
+        self._store, self._conversation, self._w = store, conversation, w
+        self._session_id = conversation.session_id
+        self._stamp = {"agent": agent, "source_id": source_id}
+        self.prefix = node_prefix(agent, source_id)
+        #: Whether text was taken out of the conversation: no file of it may hold that afterwards.
+        self.took_out = False
+
+    def free(self, number: int) -> int:
+        """The first number from ``number`` on that no turn has."""
+        while self._w.find(user_id(self.prefix, number)) is not None:
+            number += 1
+        return number
+
+    def root(self, created: Optional[float]) -> None:
+        """What every conversation begins with."""
+        if self._w.find(ROOT) is None:
+            self._append([Call(id=ROOT, created_at=created or time.time(), role=ROLE_USER, output="",
+                               metadata={"display": "root"})])
+
+    def _append(self, nodes: list[Call]) -> None:
+        SessionNodeWriter(self._store, self._session_id, advance_head=False).append_many(nodes)
+
+    def add(self, turn: NewTurn, number: int, predecessor: str, *, running: bool) -> str:
+        """Write a turn that is not here; the id of its reply."""
+        user, reply = user_id(self.prefix, number), reply_id(self.prefix, number)
+        started = turn.timestamp or time.time()
+        text, media = with_pictures(self._store, self._session_id, turn)
+        self._append([
+            Call(id=user, created_at=started, role=ROLE_USER, output=text, caller=ROOT, predecessor=predecessor,
+                 metadata={"source": "import", "imported_from": self._stamp, **_identity(turn),
+                           **({"media": media} if media else {})}),
+            Call(id=reply, created_at=started, role=ROLE_LLM, name=turn.model, predecessor=user, metadata={
+                "source": "import", "imported_from": self._stamp, "started_at": started, "status": "running"})])
+        n = self._w.find(reply)
+        self._add_blocks(n, reply, turn, running)
+        self._state(n, turn, running)
+        return reply
+
+    def go_on(self, number: int, turn: NewTurn, *, was_open: bool, running: bool) -> bool:
+        """Write what a reply that is here in part got since (``turn.skip``). Whether that was anything.
+        ``was_open``: it was written as still being answered."""
+        reply = reply_id(self.prefix, number)
+        w, n = self._w, self._w.find(reply)
+        if n is None:
+            return False
+        state, hidden = w.sql("SELECT status, hidden FROM node WHERE n=?", (n,)).fetchone()
+        if state == "purged" or hidden is not None:
+            return False        # the owner took it out, with whatever follows
+        if was_open and state not in OPEN:
+            raise Wanted()      # something else ended it (a restart of the program) and may have written into it
+        changed = bool(turn.blocks or turn.late) or (state in OPEN) != running
+        if not changed:
+            return False
+        for at, result, is_error in turn.late:
+            call = w.sql("SELECT ref FROM part WHERE node=? AND idx=? AND type='call'", (n, at)).fetchone()
+            if call is not None:
+                self._answer(call[0], result, is_error)
+        self._add_blocks(n, reply, turn, running)
+        self._state(n, turn, running)
+        self._conversation._changed("node.patch", (reply,), ("extra", "output"))
+        return True
+
+    def _state(self, n: int, turn: NewTurn, running: bool) -> None:
+        """What a reply is besides its parts."""
+        w = self._w
+        state, name = w.sql("SELECT status, name FROM node WHERE n=?", (n,)).fetchone()
+        now = "running" if running else "done" if turn.answered else "stopped"
+        attrs: dict[str, Any] = {}
+        if turn.model and turn.model != name:
+            attrs.update(model=turn.model, token_model=turn.model)
+        elif turn.model and not turn.skip:
+            attrs.update(model=turn.model, token_model=turn.model)
+        if not running:
+            ended = turn.ended_at or turn.timestamp
+            attrs.update(completed_at=ended or time.time(), import_digest=turn.digest,
+                         status="completed" if turn.answered else "cancelled")
+            # A call that got no result does not go on without its turn.
+            for call, in w.sql("SELECT n FROM node INDEXED BY node_open WHERE ended IS NULL AND caller=?", (n,)).fetchall():
+                w.set(call, status="done")
+            w.set(n, status=now, ended=milliseconds(ended), name=turn.model or None, attrs=attrs)
+        elif state != now or attrs:
+            w.set(n, status=now if state != now else None, name=turn.model or None,
+                  attrs={**attrs, "status": None, "completed_at": None})
+
+    def _add_blocks(self, n: int, reply: str, turn: NewTurn, running: bool) -> None:
+        if not turn.blocks:
+            return
+        if not turn.skip:       # until it said something, it was a reply that has only its text
+            self._no_longer_plain(n)
+        for block in turn.blocks:
+            if block["type"] == "tool":
+                self._w.part(n, "call", ref=self._add_call(n, reply, block, turn, running))
+            else:
+                self._w.part(n, block["type"], block["text"])
+
+    def _no_longer_plain(self, n: int) -> None:
+        form = (reading.json_cell(self._w.sql("SELECT attrs FROM node WHERE n=?", (n,)).fetchone()[0]) or {}).get("form") or {}
+        if "plain" in form or "unsaid" in form:
+            self._w.set(n, attrs={"form": {key: value for key, value in form.items() if key not in ("plain", "unsaid")} or None})
+
+    def _add_call(self, n: int, reply: str, block: dict[str, Any], turn: NewTurn, running: bool) -> int:
+        w = self._w
+        named = id = f"{reply}_t_{_UNSAFE_ID.sub('_', block['call_id'])[:80]}"
+        again = 1
+        while w.find(id) is not None:
+            again += 1
+            id = f"{named}_{again}"
+        waits = running and block["result"] is None
+        call = w.node(id, "code", caller=n, name=block["name"], status="running" if waits else "done",
+                      created=milliseconds(block["timestamp"] or turn.timestamp or time.time()),
+                      attrs={"tool_call_id": block["call_id"], "source": "import", "imported_from": self._stamp,
+                             **({"is_error": True} if block["is_error"] else {})})
+        w.body(call, INPUT, block["input"])
+        if block["result"] is not None:
+            w.body(call, OUTPUT, block["result"])
+        return call
+
+    def _answer(self, call: int, result: Optional[str], is_error: bool) -> None:
+        w = self._w
+        if w.sql("SELECT status FROM node WHERE n=?", (call,)).fetchone()[0] == "purged":
+            return
+        if result is not None and w.sql("SELECT 1 FROM body WHERE id=?", (call * 16 + OUTPUT,)).fetchone() is None:
+            w.body(call, OUTPUT, result)
+        w.set(call, status="done", attrs={"is_error": True if is_error else None})
+
+    # A turn that is here and says something else now
+
+    def correct(self, user: int, reply: Optional[int], turn: NewTurn, *, running: bool) -> bool:
+        """Make the message ``user`` and its ``reply`` say what ``turn``, given whole, says. Whether that
+        changed anything. What the owner purged or deleted stays as it is."""
+        w = self._w
+        id, state, hidden, attrs = w.sql("SELECT id, status, hidden, attrs FROM node WHERE n=?", (user,)).fetchone()
+        if state == "purged" or hidden is not None:
+            return False
+        node = None if reply is None else reading.node_by_n(w._db, reply)
+        if node is not None and node.attrs.get("import_digest") == turn.digest and node.open == running:
+            return False
+        changed = self._correct_message(user, id, reading.json_cell(attrs) or {}, turn)
+        if node is None or node.status == "purged" or node.hidden is not None:
+            return changed
+        assert reply is not None
+        parts = reading.parts(w._db, w.database.files, node, with_bodies=True)
+        if any(part.open for part in parts):        # a writer that ended left it so
+            for part in parts:
+                if part.open:
+                    w.close_part(reply, part.idx)
+        replaced: dict[int, Optional[NewPart]] = {}
+        left = {part.node.n for part in parts if part.type == "call" and part.node is not None}
+        said = [part for part in parts if part.type not in ("round", "view")]
+        if len(said) != len(parts):
+            replaced.update((part.idx, None) for part in parts)     # made of a turn that ran here
+            said = []
+        for part, block in zip(said, turn.blocks):
+            if block["type"] != "tool":
+                if part.type != block["type"] or (part.text or "") != block["text"]:
+                    self._note(part, block["text"] if part.type == block["type"] else "")
+                    replaced[part.idx] = NewPart(block["type"], block["text"])
+                continue
+            if part.type == "call" and part.node is not None and part.node.status == "purged":
+                left.discard(part.node.n)
+                continue
+            if part.type == "call" and part.node is not None and part.node.attrs.get("tool_call_id") == block["call_id"]:
+                left.discard(part.node.n)
+                if self._correct_call(part, block, running) or part.attrs:
+                    replaced[part.idx] = NewPart("call", None, part.node.n)
+                continue
+            self._note(part, "")
+            replaced[part.idx] = NewPart("call", None, self._add_call(reply, node.id, block, turn, running))
+        for part in said[len(turn.blocks):]:
+            self._note(part, "")
+            replaced[part.idx] = None
+        bodies = {OUTPUT: None} if w.sql("SELECT 1 FROM body WHERE id=?", (reply * 16 + OUTPUT,)).fetchone() else None
+        if replaced or bodies:
+            w.correct(reply, parts=replaced, bodies=bodies, revised=True)
+            changed = True
+        self._take_calls_out(left)
+        if len(turn.blocks) > len(said):
+            rest = NewTurn(**{**vars(turn), "blocks": turn.blocks[len(said):], "skip": 0})
+            self._add_blocks(reply, node.id, rest, running)
+            changed = True
+        elif turn.blocks:
+            self._no_longer_plain(reply)
+        changed = changed or node.open != running
+        self._state(reply, turn, running)
+        if changed:
+            self._conversation._changed("node.patch", (node.id,), ("extra", "output", "metadata"))
+        return changed
+
+    def _note(self, part: Part, now: str) -> None:
+        """Whether the text of a part goes, or only grows."""
+        if part.type == "call" or not now.startswith(part.text or ""):
+            self.took_out = True
+
+    def _correct_message(self, n: int, id: str, attrs: dict[str, Any], turn: NewTurn) -> bool:
+        text, media = with_pictures(self._store, self._session_id, turn)
+        was = "".join(part.text or "" for part in reading.parts(
+            self._w._db, self._w.database.files, reading.node_by_n(self._w._db, n)) if part.type == "text")
+        if attrs.get("media") and (here := self._conversation.get(id)) is not None:
+            attrs = {**attrs, "media": here.metadata.get("media")}      # with the paths a reader has
+        facts = {key: value for key, value in {**_identity(turn), "media": media or None}.items() if attrs.get(key) != value}
+        if was == text and not facts:
+            return False
+        if was != text:
+            self.took_out = self.took_out or not text.startswith(was)
+        self._conversation.change(id, {"output": text} if was != text else {}, facts)
+        return was != text
+
+    def _correct_call(self, part: Part, block: dict[str, Any], running: bool) -> bool:
+        node = part.node
+        assert node is not None
+        if node.status == "purged":
+            return False
+        said, w = said_of(part), self._w
+        bodies = {}
+        for name, own, seen in (("input", INPUT, SEEN_INPUT), ("result", OUTPUT, SEEN_OUTPUT)):
+            if not same(said[name], block[name]) or seen in node.bodies:
+                self.took_out = self.took_out or said[name] is not None
+                bodies[own] = block[name]
+                if seen in node.bodies:
+                    bodies[seen] = None
+        name = block["name"] if said["tool"] != block["name"] or node.name != block["name"] else None
+        if bodies or name:
+            w.correct(node.n, name=name, bodies=bodies, revised=True)
+        waits = running and block["result"] is None
+        if node.open != waits or bool(node.attrs.get("is_error")) != block["is_error"]:
+            w.set(node.n, status="running" if waits else "done", attrs={"is_error": block["is_error"] or None})
+        return bool(bodies or name)
+
+    def _take_calls_out(self, calls: set[int]) -> None:
+        """Calls the source no longer has: nothing they were given or gave stays."""
+        w = self._w
+        for call in calls:
+            if w.sql("SELECT status FROM node WHERE n=?", (call,)).fetchone()[0] == "purged":
+                continue
+            sides = [side for side, in w.sql("SELECT id - ?1 FROM body WHERE id BETWEEN ?1 AND ?1 + 15", (call * 16,))]
+            if sides:
+                w.correct(call, bodies=dict.fromkeys(sides), revised=True)
+            self.took_out = True
+            withdraw(w, [call])
 
 
-def _input_text(arguments: Any) -> str:
-    return json.dumps(arguments, ensure_ascii=False, default=str)
+def _identity(turn: NewTurn) -> dict[str, Any]:
+    """What a message is found again by."""
+    return {"import_fingerprint": turn.fingerprint, "import_id": turn.message_id}
 
 
-def _blocks(turn: Turn) -> tuple[list[dict], list[dict]]:
-    """The reply's ordered ``blocks`` and slim ``tool_calls`` lists."""
-    blocks: list[dict] = []
-    calls: list[dict] = []
-    for block in turn.blocks:
-        if isinstance(block, ToolBlock):
-            call = {
-                "tool": block.name,
-                "tool_call_id": block.call_id,
-                "input": _input_text(block.arguments),
-                "result": block.result,
-                "is_error": block.is_error,
-            }
-            blocks.append({"type": "tool", **call})
-            calls.append({"id": block.call_id, **call})
-        else:
-            blocks.append(dict(block))
-    return blocks, calls
-
-
-def with_pictures(store, session_id: str, turn: Turn, text: Optional[str] = None) -> tuple[str, list[dict]]:
-    """``text`` (``turn``'s own by default) with each picture's placeholder made an
-    attachment marker of its bytes, kept in the conversation's ``media/`` as a picture
+def with_pictures(store, session_id: str, turn: NewTurn) -> tuple[str, list[dict]]:
+    """The text of ``turn`` with each picture's placeholder made an
+    attachment marker of its bytes, kept in the conversation's ``files/`` as a picture
     sent here is, and the message's ``metadata.media`` (so a turn here sends the
     pictures again). A picture with no placeholder of its own follows the one before
     it; one whose bytes the transcript lacks, or that cannot be kept, stays as it was."""
-    text = turn.user_text if text is None else text
+    text = turn.text
     if not any(data for data, _mime, _place in turn.images):
         return text, []
     from pathlib import Path
@@ -120,306 +341,3 @@ def with_pictures(store, session_id: str, turn: Turn, text: Optional[str] = None
     # The model reads the text first, then the pictures (as a turn sent here does).
     first = 1 if text.strip() else 0
     return text, [{**record, "index": first + n} for n, record in enumerate(kept)]
-
-
-def _nodes(store, session_id: str) -> dict[str, Call]:
-    """The conversation's nodes as they are here now, by id, to look at and not to change."""
-    read_index = getattr(store, "read_index", None)
-    return (read_index(session_id, lambda index: index.nodes_by_id) if read_index else None) or {}
-
-
-def _stands(there: Optional[Call], node: Call) -> bool:
-    """``there`` already says what ``node`` does."""
-    if there is None or (there.output, there.name, there.input) != (node.output, node.name, node.input):
-        return False
-    kept = there.metadata if isinstance(there.metadata, dict) else {}
-    return all(key in kept and kept[key] == value for key, value in (node.metadata or {}).items())
-
-
-class _NewNodes:
-    """The nodes not here yet, written many at a time (``SessionNodeWriter.append_many``).
-
-    A node that is here is changed only after the new ones before it are written, so
-    the log has them in the order of the transcript."""
-
-    def __init__(self, store, session_id: str) -> None:
-        self._store = store
-        self._session_id = session_id
-        self._writer = session_node_writer.SessionNodeWriter(store, session_id, advance_head=False)
-        self._nodes: list[Call] = []
-
-    def append(self, node: Call) -> None:
-        self._nodes.append(node)
-        if len(self._nodes) >= session_node_writer.BATCH_NODES:
-            self.flush()
-
-    def flush(self) -> None:
-        nodes, self._nodes = self._nodes, []
-        for node in self._writer.append_many(nodes):  # written elsewhere since this pass looked
-            _refresh(self._store, self._session_id, node)
-
-
-def _refresh(store, session_id: str, node: Call) -> None:
-    store.update_node(session_id, node.id, output=node.output, name=node.name,
-                      input=node.input, metadata=node.metadata)
-
-
-def _put(store, writer: _NewNodes, session_id: str, node: Call, there: Optional[Call]) -> None:
-    """Append ``node``, or refresh it when an earlier import wrote it. ``there`` is the node as
-    it is here: of a long turn read as it grows, all calls but the last stand as they were."""
-    if _stands(there, node):
-        return
-    if there is not None and store.message_exists(session_id, node.id):
-        writer.flush()
-        _refresh(store, session_id, node)
-    else:
-        writer.append(node)
-
-
-def _reply_stream_change(
-    old_output: Any,
-    old_blocks: list,
-    new_output: Any,
-    new_blocks: list,
-) -> dict[str, Any]:
-    """Minimal ``node.stream`` change advancing ``old_output``/``old_blocks`` to the new values."""
-    change: dict[str, Any] = {}
-    common = 0
-    limit = min(len(old_blocks), len(new_blocks))
-    while common < limit and old_blocks[common] == new_blocks[common]:
-        common += 1
-
-    if common == len(old_blocks) - 1 >= 0 and len(new_blocks) >= len(old_blocks):
-        old_tail = old_blocks[common]
-        new_tail = new_blocks[common]
-        if (
-            isinstance(old_tail, dict)
-            and isinstance(new_tail, dict)
-            and old_tail.get("type") in ("text", "thinking")
-            and old_tail.get("type") == new_tail.get("type")
-            and {k: v for k, v in old_tail.items() if k != "text"}
-            == {k: v for k, v in new_tail.items() if k != "text"}
-        ):
-            old_text = old_tail.get("text")
-            new_text = new_tail.get("text")
-            if old_text is None:
-                old_text = ""
-            if new_text is None:
-                new_text = ""
-            if isinstance(old_text, str) and isinstance(new_text, str) and new_text.startswith(old_text):
-                if len(new_text) > len(old_text):
-                    change["text"] = [common, new_text[len(old_text):]]
-                common = len(old_blocks)
-
-    if common < max(len(old_blocks), len(new_blocks)):
-        change["from"] = common
-        change["blocks"] = new_blocks[common:]
-
-    if isinstance(old_output, str) and isinstance(new_output, str) and new_output.startswith(old_output):
-        if len(new_output) > len(old_output):
-            change["output_tail"] = new_output[len(old_output):]
-    elif new_output != old_output:
-        change["output"] = new_output
-
-    return change
-
-
-def _extra_blocks(extra: Any) -> Optional[list]:
-    if isinstance(extra, str):
-        try:
-            extra = json.loads(extra)
-        except (TypeError, ValueError):
-            return None
-    if isinstance(extra, dict) and isinstance(extra.get("blocks"), list):
-        return extra["blocks"]
-    return None
-
-
-@dataclass
-class _Reply:
-    """A reply still being answered, as it was last written: its ``blocks``, the JSON of
-    each and of each call, and the ``extra`` they make."""
-    blocks: list[dict]
-    block_parts: list[str]
-    call_parts: list[str]
-    extra: str
-
-
-#: The replies being answered in their apps now, by conversation and node. One that runs for
-#: hours holds megabytes of calls that stand as they were; only what is added is made JSON.
-_REPLIES = 4
-_replies: OrderedDict[tuple[str, str], _Reply] = OrderedDict()
-
-
-def _reply(last: Optional[_Reply], blocks: list[dict], calls: list[dict]) -> _Reply:
-    """The reply of ``blocks`` and ``calls``, taking from ``last`` what stands."""
-    stands = 0
-    if last is not None:
-        for old, new in zip(last.blocks, blocks):
-            if old != new:
-                break
-            stands += 1
-    tools = sum(block.get("type") == "tool" for block in blocks[:stands])
-    block_parts = (last.block_parts[:stands] if last else []) + [_input_text(b) for b in blocks[stands:]]
-    call_parts = (last.call_parts[:tools] if last else []) + [_input_text(c) for c in calls[tools:]]
-    extra = f'{{"tool_calls": [{", ".join(call_parts)}], "blocks": [{", ".join(block_parts)}]}}'
-    return _Reply(blocks, block_parts, call_parts, extra)
-
-
-def _put_reply(
-    store,
-    writer: _NewNodes,
-    session_id: str,
-    node: Call,
-    blocks: list[dict],
-    there: Optional[Call],
-    *,
-    running: bool,
-    last: Optional[_Reply] = None,
-) -> None:
-    """Append a reply node, or stream only what grew since the last sync (``last``).
-    ``there``: the reply as it is here."""
-    if there is None:
-        writer.append(node)
-        return
-
-    if blocks and hasattr(store, "get_node") and hasattr(store, "update_stream_progress"):
-        existing = store.get_node(session_id, node.id)
-        if existing is not None and existing.name == node.name:
-            old_meta = existing.metadata if isinstance(existing.metadata, dict) else {}
-            new_meta = node.metadata if isinstance(node.metadata, dict) else {}
-            closing = old_meta.get("status") == "running" and new_meta.get("status") != "running"
-            written = old_meta.get("extra")
-            old_blocks = last.blocks if last is not None and last.extra == written else _extra_blocks(written)
-            if not closing and old_blocks is not None:
-                meta_diff = {
-                    key: value for key, value in new_meta.items()
-                    if key != "extra" and (key not in old_meta or old_meta[key] != value)
-                }
-                can_stream = (running and not meta_diff) or (
-                    not running
-                    and old_meta.get("status") == new_meta.get("status")
-                    and len(blocks) >= 16
-                    and len(blocks) >= len(old_blocks)
-                    and blocks[:len(old_blocks)] == old_blocks
-                    and set(meta_diff).issubset({"completed_at"})
-                )
-                if can_stream:
-                    change = _reply_stream_change(existing.output, old_blocks, node.output, blocks)
-                    if meta_diff:
-                        change["metadata"] = meta_diff
-                    if not change:
-                        return
-                    writer.flush()
-                    store.update_stream_progress(
-                        session_id,
-                        node.id,
-                        change=change,
-                        quiet=False,
-                        output=node.output,
-                        name=node.name,
-                        metadata=node.metadata,
-                    )
-                    return
-
-    _put(store, writer, session_id, node, there)
-
-
-def write_turns(
-    store,
-    session_id: str,
-    session: ExternalSession,
-    *,
-    start: int = 0,
-    predecessor: str = _ROOT_ID,
-    indices: Optional[list[int]] = None,
-    offset: int = 0,
-    open_turn: Optional[int] = None,
-) -> Optional[str]:
-    """Write ``session.turns[start:]`` (or the turns at ``indices``, in
-    order, each after the one before); return the last reply's id.
-
-    A turn's nodes are numbered by its index plus ``offset``: after an
-    earlier reading counted turns this one does not, new turns are numbered
-    past what was written then.
-
-    Turns already in the session are refreshed in place (same ids), so
-    a turn that was still running when first imported gets completed.
-    The turn at ``open_turn`` is still being answered in its app: its reply
-    is written running, and so is each call that has no result yet.
-    """
-    from .tool_names import name_tools
-
-    name_tools(session)  # each call as OpenProgram's own tool, where it has one
-    writer = _NewNodes(store, session_id)
-    if not store.message_exists(session_id, _ROOT_ID):
-        writer.append(Call(id=_ROOT_ID, created_at=session.started_at or time.time(),
-                           role=ROLE_USER, output="", metadata={"display": "root"}))
-    nodes = _nodes(store, session_id)
-    stamp = {"agent": session.agent, "source_id": session.source_id}
-    prefix = node_prefix(session.agent, session.source_id)
-    last: Optional[str] = None
-    previous = predecessor
-    for index in (indices if indices is not None else range(start, len(session.turns))):
-        turn = session.turns[index]
-        started = turn.timestamp or time.time()
-        uid, rid = user_id(prefix, index + offset), reply_id(prefix, index + offset)
-        shown, media = with_pictures(store, session_id, turn)
-        _put(store, writer, session_id, Call(
-            id=uid, created_at=started, role=ROLE_USER, output=shown,
-            caller=_ROOT_ID, predecessor=previous,
-            metadata={"source": "import", "imported_from": stamp,
-                      "import_fingerprint": turn.fingerprint(), **({"media": media} if media else {})},
-        ), nodes.get(uid))
-        blocks, calls = _blocks(turn)
-        running = index == open_turn
-        reply_meta: dict[str, Any] = {
-            "status": "running" if running else "completed" if turn.blocks else "cancelled",
-            "source": "import",
-            "imported_from": stamp,
-            "started_at": started,
-            "completed_at": None if running else turn.ended_at or started,
-        }
-        if turn.model:
-            reply_meta["model"] = reply_meta["token_model"] = turn.model
-        written = _replies.pop((session_id, rid), None)
-        if blocks:
-            reply = _reply(written, blocks, calls)
-            reply_meta["extra"] = reply.extra
-            if running:
-                _replies[(session_id, rid)] = reply
-                while len(_replies) > _REPLIES:
-                    _replies.popitem(last=False)
-        _put_reply(
-            store,
-            writer,
-            session_id,
-            Call(
-                id=rid,
-                created_at=started,
-                role=ROLE_LLM,
-                name=turn.model,
-                output=turn.reply_text(),
-                predecessor=uid,
-                metadata=reply_meta,
-            ),
-            blocks,
-            nodes.get(rid),
-            running=running,
-            last=written,
-        )
-        taken: set[str] = set()
-        for tool in turn.tools():
-            node_id = _tool_node_id(rid, tool.call_id, taken)
-            _put(store, writer, session_id, Call(
-                id=node_id,
-                created_at=tool.timestamp or started, role=ROLE_CODE,
-                name=tool.name, input=tool.arguments, output=tool.result,
-                caller=rid,
-                metadata={"tool_call_id": tool.call_id, "is_error": tool.is_error,
-                          "imported_from": stamp,
-                          "status": "running" if running and tool.result is None else "completed"},
-            ), nodes.get(node_id))
-        previous = last = rid
-    writer.flush()
-    return last

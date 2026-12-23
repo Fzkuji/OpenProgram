@@ -8,7 +8,7 @@ import { installDom, render } from "../_support/dom.mjs";
 
 installLoader({
   stubs: {
-    "@tanstack/react-query": "export const useQueryClient=()=>({invalidateQueries(){}});",
+    "@tanstack/react-query": "export * from '@tanstack/query-core'; export const useQueryClient=()=>({invalidateQueries(){}});",
     "@/lib/i18n": STUBS.i18n,
     "@/lib/nav/shallow-nav": "export const pushPath=()=>{};",
     "../sections/schema-settings": "export const SchemaSettings=()=>null;",

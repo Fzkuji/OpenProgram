@@ -20,7 +20,7 @@ import { useCenterTabs, webTabId } from "@/lib/tabs/center-tabs-store";
 import { pipOpenMustFork, registerPipPair, useWebTabPip } from "@/lib/browser/web-tab/web-tab-pip-store";
 import { findCenterTabGroup } from "@/lib/tabs/center-tab-groups";
 import "@/lib/net/ws/ws-events";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { showActionsEnabled } from "@/lib/browser/control/browser-control";
 import { desktopBridge } from "./bridge-api";
 import { handleRecordCommand, type RecordCommand } from "../recording/pane-recorder";

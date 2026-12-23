@@ -51,7 +51,7 @@
 <p>出现下列情况时，<code translate="no">tests/contracts/core/test_process_launch_boundary.py</code> 失败：</p>
 <ul>
 <li>产品代码使用 CPython 只能靠 <code translate="no">fork</code> 实现的选项（<code translate="no">preexec_fn</code>、<code translate="no">user</code>、<code translate="no">group</code>、<code translate="no">extra_groups</code>、<code translate="no">umask</code>），或者使用 <code translate="no">close_fds=False</code>；</li>
-<li>绕过 CPython 的函数启动进程，例如用 <code translate="no">os.fork</code>、<code translate="no">pty.fork</code> 或 <code translate="no">os.posix_spawn</code>；</li>
+<li>绕过 CPython 的函数启动进程，例如用 <code translate="no">os.fork</code>、<code translate="no">pty.fork</code> 或 <code translate="no">os.posix_spawn</code>。只有一处允许：<a href="../execution/command-sessions.zh.html#command-host">命令宿主</a>的程序，它是只有一个线程的小进程，专门代替 Worker 被复制；</li>
 <li>某个进程入口，或 <code translate="no">multiprocessing</code> 子进程的目标函数，没有安装启动器；</li>
 <li>在 macOS 上，工具命令、受管命令、沙箱中的 hook、Git 读取或 MCP 服务器是用 <code translate="no">fork</code> 启动的；</li>
 <li>400 MB 的进程启动一次的处理器时间，超过 5 MB 进程的 1.5 倍再加 2 ms。</li>

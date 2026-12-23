@@ -35,8 +35,9 @@ from openprogram.state import api_batches, forge_connections, work
 from openprogram.state.api_files import get_api_file_store, reset_api_file_store
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter, stores_shared
 
-#: What the Worker may take from the commit of the work to its start.
-STARTS_WITHIN = 0.2
+#: From the commit of the work to its start: far less than the time to the next regular look,
+#: which is five seconds for a webhook and five minutes for the rest.
+STARTS_WITHIN = 2.0
 QUEUES = 7
 
 
@@ -189,7 +190,7 @@ def test_a_timer_wakes_its_workflow_when_it_is_due(plane):
     with running(plane.daemons):
         began = time.monotonic()
         asyncio.run(plane.engine.start("sleeper", {}))
-        assert 0.5 <= started(plane.ran, "timer") - began < 0.5 + STARTS_WITHIN + 0.3
+        assert 0.5 <= started(plane.ran, "timer") - began < 0.5 + STARTS_WITHIN
 
 
 def test_a_sandbox_created_while_the_worker_runs_hibernates_when_its_idle_time_is_over(plane):
@@ -229,7 +230,7 @@ def test_a_webhook_is_delivered_at_once_and_its_retry_when_it_is_due(monkeypatch
         while len(tried) < 2:
             assert time.monotonic() - added < 10
             time.sleep(0.01)
-        assert tried[0] - added < STARTS_WITHIN and 0.4 < tried[1] - tried[0] < 1.0
+        assert tried[0] - added < STARTS_WITHIN and 0.4 < tried[1] - tried[0] < 0.5 + STARTS_WITHIN
         time.sleep(0.3)
         assert worker.status()["cycles"] <= 5
     finally:

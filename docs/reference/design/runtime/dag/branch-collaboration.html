@@ -29,7 +29,7 @@
 <tr><th scope="row">Merge node</th><td><code translate="no">role=assistant</code>, synthesized from each branch's output under <code translate="no">source="merge_turn"</code> (exposing live <code translate="no">run_active=True</code> occupancy and Stop control)</td></tr>
 <tr><th scope="row">Temporary attach pointers</th><td><code translate="no">function=attach</code>, <code translate="no">predecessor=target_head</code> (anchoring cleanly even on an empty target session where <code translate="no">target_head</code> is <code translate="no">None</code> across two or more peers), <code translate="no">attach.session_id</code>, <code translate="no">attach.head_id</code>, <code translate="no">attach.is_base</code>, <code translate="no">attach.merge_temp</code></td></tr>
 <tr><th scope="row">Scoped cleanup and locking</th><td>A <code translate="no">try ... finally</code> block drops only the exact <code translate="no">attach_node_ids</code> created by that <code translate="no">process_merge_turn</code> call (with <code translate="no">drop_message</code> holding <code translate="no">_session_lock</code> and <code translate="no">_head_file_lock</code> across platforms) and retires only prior <code translate="no">manual: True</code> pointers on <code translate="no">target_head</code> matching <code translate="no">(session_id, head_id)</code>, preserving historical spawn attach cards</td></tr>
-<tr><th scope="row">Commit</th><td><code translate="no">commit_parents = [target prior commit, *peer commit ids]</code>; when an explicit <code translate="no">head_id</code> differs from its session's active <code translate="no">head_id</code>, <code translate="no">_peer_latest_commit_id</code> never falls back to an unrelated active branch's commit</td></tr>
+<tr><th scope="row">Record</th><td>In one write, the reply gets <code translate="no">merged_from</code>, the <code translate="no">{session_id, head_id}</code> of each peer, and the merged branches of the target conversation get <code translate="no">merged_into</code>. Either both are there or neither</td></tr>
 <tr><th scope="row"><code translate="no">merged_heads</code> scope</th><td><code translate="no">mark_merged</code> marks only same-session non-base side branches merged into <code translate="no">target_session_id</code>, never foreign peer sessions (<code translate="no">sid != target_session_id</code>) or <code translate="no">target_session_id</code>'s active <code translate="no">target_head</code>; <code translate="no">branches_changed</code> and <code translate="no">merge_branches_result</code> refresh branch lists for target and peer sessions alike</td></tr>
 </tbody>
 </table>
@@ -58,20 +58,20 @@
 <tbody>
 <tr><th scope="row">Switch to an existing branch</th><td>Nothing; the view and the head move to that branch's tip</td><td>Always allowed</td></tr>
 <tr><th scope="row">Start again from an old point: edit and resend, retry, send from a message selected in the graph</th><td>A new branch beside the original, with its own record (<code translate="no">branch_identity</code> of the new message). Both stay and both can run. A retry of a prompt that never got a reply reruns that prompt instead. A retry of a turn whose reply is only an error (nothing written, no tool run) takes that turn's place: the failed turn is removed once the new one is written: a branch per failed attempt holds nothing to go back to</td><td>Allowed from any point while other branches run; waits while the selected branch's own turn runs</td></tr>
-<tr><th scope="row">A turn that continues its branch: a message, a Goal continuation, a background-command notice, a sub-agent's return</th><td>Nothing, whichever branch is selected. Its messages go under its branch's tip and that branch's record follows them (<code translate="no">follow_line</code> while it is selected; <code translate="no">point_branch</code> for the prompt and <code translate="no">carry_branch</code> for the reply while it is not, leaving the head and the selection alone). A turn that ends after a later turn was written under its reply leaves the head on the later one (<code translate="no">behind_selected_tip</code>)</td><td>Always; two runtime turns on one branch follow one another on its line</td></tr>
+<tr><th scope="row">A turn that continues its branch: a message, a Goal continuation, a background-command notice, a sub-agent's return</th><td>Nothing, whichever branch is selected. Its messages go under its branch's tip and that branch's record follows them (<code translate="no">follow_line</code> while it is selected; <code translate="no">point_branch</code> for the prompt and <code translate="no">carry_branch</code> for the reply while it is not, leaving the head and the selection alone). A turn that ends after a later turn was written under its reply leaves the head on the later one (<code translate="no">head_forward_only</code>)</td><td>Always; two runtime turns on one branch follow one another on its line</td></tr>
 <tr><th scope="row">Rewind</th><td>Nothing. The tail of the current branch is retracted in place: same branch id, name, settings and usage; the tip moves back before the chosen prompt, which returns to the composer</td><td>Refused while that branch runs; one that changes files, while any branch runs</td></tr>
 </tbody>
 </table>
 
-<p>The DAG is append-only, so a rewind deletes nothing. It lists the retracted nodes in the session meta (<code translate="no">rewind_hidden_nodes</code>; the old tip in <code translate="no">rewind_hidden_heads</code>), written in the head's compare-and-set by <code translate="no">rewind_view.view_update</code>. Every reader skips them:</p>
+<p>The DAG is append-only, so a rewind deletes nothing. It marks the retracted nodes as hidden in the write that moves the head (<a href="../session/conversation-record.html#withdrawing">Conversation record</a>). Every reader skips them:</p>
 <ul>
 <li>transcript, message reads and search;</li>
 <li>branch list and version counts, so a message sent after a rewind continues the branch instead of adding a version;</li>
 <li>the request's context, which walks back from the tip;</li>
 <li>compaction: a summary of retracted turns is retracted too, and the summary before it applies again (<code translate="no">active_summary_for_chain</code> skips the graph's <code translate="no">retracted</code> set);</li>
-<li>the context-commit timeline.</li>
+<li>the requests timeline in the Context tab.</li>
 </ul>
-<p>Undo and Redo of a rewind take the nodes off and back on the list. A switch to a retracted tip is refused and points to Undo. Conversations whose earlier rewinds left an extra branch keep it; nothing is migrated. File restoration: <a href="../operations/file-management.html#shared-workspace-contract">File management</a>.</p>
+<p>Undo and Redo of a rewind show the nodes again and hide them again. A switch to a retracted tip is refused and points to Undo. Conversations whose earlier rewinds left an extra branch keep it; nothing is migrated. File restoration: <a href="../operations/file-management.html#shared-workspace-contract">File management</a>.</p>
 
 <p>Only a message that names an earlier point (<code translate="no">branch_from</code>) makes a branch. Conversations saved while each runtime turn on an unselected branch was recorded as its own branch keep those records; nothing is migrated.</p>
 <ul>
@@ -82,7 +82,7 @@
 </ul>
 
 <p class="note">Peers agree that a rewind removes recent turns from the current line rather than starting a new one. Claude Code's <code translate="no">/rewind</code> slices the conversation in place and gives the prompt back; forking copies the session. Codex writes <code translate="no">ThreadRolledBack</code> with a turn count; the turns stay in the rollout file, leave the history and cannot anchor a fork.</p>
-<p class="note">The retracted list plays the part of Codex's rollback marker and keeps an Undo, which neither peer has in-session. Starting again stays a separate operation, so a person never loses the original by rewinding, and never gets a stray version by retracting.</p>
+<p class="note">The hidden nodes play the part of Codex's rollback marker and keep an Undo, which neither peer has in-session. Starting again stays a separate operation, so a person never loses the original by rewinding, and never gets a stray version by retracting.</p>
 
 <h2 id="branch-owned-work">Work that belongs to a branch</h2>
 

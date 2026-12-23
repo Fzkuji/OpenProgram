@@ -155,12 +155,11 @@ def test_get_branch_pure_edges(db):
 
 def test_get_branch_broken_chain_raises(db):
     _seed_turn(db, "s1")
-    # Corrupt the index directly (the store's append path would have
-    # rejected this node) — a mid-session conv node with no edge.
-    pair = db._open("s1")
-    _git, idx = pair
-    idx.append(Call(id="ghost", role=ROLE_LLM, output="?"),
-               predecessor=None, caller=None)
+    # Written below the store, whose append would have rejected it: a
+    # mid-session conv node with no edge.
+    conversation = db._open("s1")[0]
+    with conversation.writing():
+        conversation.add(Call(id="ghost", role=ROLE_LLM, output="?"))
     with pytest.raises(BrokenPredecessorChainError) as ei:
         db.get_branch("s1", "ghost")
     assert "ghost" in str(ei.value)

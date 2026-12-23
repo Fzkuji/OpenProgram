@@ -75,6 +75,34 @@ def _current_scope(ws, values: dict) -> dict:
     return {"status": "error", "error": f"unknown review scope {scope!r}"}
 
 
+def _operation_receipt(session_id: str, direction: str, msg_id: str, key: str, operation_id: object) -> dict:
+    """What became of Undo or Redo of a turn's files, by the key of the request."""
+    unavailable = {"status": "error", "error_code": "RECEIPT_UNAVAILABLE"}
+    try:
+        from openprogram.state.store.session.session_store import default_store
+        from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+        from openprogram.state.store.snapshot.checkpoint.operations import UNDECIDED
+
+        journal = CheckpointStore(default_store()._session_dir(session_id))
+        found = journal.operations.read(journal.turn_operation(msg_id, direction, key))
+    except Exception:
+        return unavailable
+    receipt_id = (found or {}).get("transaction_id")
+    if found is None or not isinstance(receipt_id, str) or not receipt_id:
+        return unavailable
+    if isinstance(operation_id, str) and operation_id != receipt_id:
+        return {"status": "recovery_required", "error_code": "OPERATION_ID_MISMATCH", "operation_id": operation_id}
+    state = found.get("status")
+    return {
+        "status": ("in_progress" if state in UNDECIDED else "ready" if state == "committed"
+                   else "recovery_required" if state == "recovery_required" else "error"),
+        "operation_id": receipt_id,
+        "durable_receipt": True,
+        "error_code": found.get("error_code"),
+        "error": found.get("error"),
+    }
+
+
 async def handle_turn_operation_status(ws, cmd: dict) -> None:
     """Read a turn rewind receipt without replaying the mutation payload."""
     session_id = (cmd.get("session_id") or "").strip()
@@ -95,56 +123,10 @@ async def handle_turn_operation_status(ws, cmd: dict) -> None:
             or not isinstance(key, str) or not key):
         payload.update({"status": "error", "error_code": "INVALID_REQUEST"})
     else:
-        try:
-            from openprogram.state.store.session.session_store import default_store
-            from openprogram.state.store.snapshot.checkpoint import CheckpointStore
-            journal = CheckpointStore(default_store()._session_dir(session_id))
-            direction = "revert" if operation_action == "revert_turn" else "reapply"
-            intent = journal.read_history_intent(msg_id, direction, key)
-            if intent is None:
-                intent = journal.read_rewind_intent(f"turn-closure:{direction}:{key}")
-            if intent is None or intent.get("idempotency_key") not in {
-                key, f"turn-closure:{direction}:{key}"
-            }:
-                payload.update({
-                    "status": "error",
-                    "error_code": "RECEIPT_UNAVAILABLE",
-                })
-            else:
-                expected_target = str(intent.get("target_msg_id") or "")
-                if (intent.get("turn_id") not in {None, msg_id}
-                    or intent.get("direction") not in {None, direction}
-                    or (
-                    expected_target and expected_target != f"{direction}:{msg_id}"
-                    )):
-                    payload.update({"status": "recovery_required", "error_code": "RECOVERY_REQUIRED"})
-                else:
-                    receipt_id = intent.get("transaction_id")
-                    if not isinstance(receipt_id, str) or not receipt_id:
-                        payload.update({"status": "error", "error_code": "RECEIPT_UNAVAILABLE"})
-                    elif isinstance(supplied_operation_id, str) and supplied_operation_id != receipt_id:
-                        payload.update({
-                            "status": "recovery_required",
-                            "error_code": "OPERATION_ID_MISMATCH",
-                            "operation_id": supplied_operation_id,
-                        })
-                    else:
-                        intent_status = intent.get("status")
-                        receipt_status = (
-                            "in_progress" if intent_status in {"prepared", "applying"}
-                            else "ready" if intent_status == "committed"
-                            else "recovery_required" if intent_status == "recovery_required"
-                            else "error"
-                        )
-                        payload.update({
-                            "status": receipt_status,
-                            "operation_id": receipt_id,
-                            "durable_receipt": True,
-                            "error_code": intent.get("error_code"),
-                            "error": intent.get("error"),
-                        })
-        except Exception:
-            payload.update({"status": "error", "error_code": "RECEIPT_UNAVAILABLE"})
+        # Off the event loop: the receipt is in the record of the conversation.
+        payload.update(await asyncio.to_thread(
+            _operation_receipt, session_id, "revert" if operation_action == "revert_turn" else "reapply", msg_id, key,
+            supplied_operation_id))
     await ws.send_text(json.dumps({
         "type": "turn_operation_status_result", "data": payload,
     }, default=str))

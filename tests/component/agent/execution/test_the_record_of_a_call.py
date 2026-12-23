@@ -12,11 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.models.providers.types import AssistantMessage, TextContent, ToolCall, ToolResultMessage
 from openprogram.runtime.agent.scopes.call import CallScope
 from openprogram.runtime.context.scope import _call_id
 from openprogram.runtime.context.session_dag.render import render_dag_messages
-from openprogram.runtime.conversation.turn_runtime.call_records import record_call, record_interrupted
+from openprogram.runtime.conversation.turn_runtime.call_records import record_call
 from openprogram.runtime.tool_calls import identity
 from openprogram.state.store import SessionNodeWriter, _store
 from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER, Call
@@ -112,21 +111,10 @@ def test_a_call_a_crash_cut_off_is_on_record_with_the_answer_the_model_was_given
     if started:
         with pytest.raises(KeyboardInterrupt), reply.program():
             raise KeyboardInterrupt
-    continuation = SimpleNamespace(
-        interrupted_result=ToolResultMessage(
-            tool_call_id="c1", tool_name="program", content=[TextContent(text="It was interrupted.")],
-            is_error=True, timestamp=0),
-        assistant_message=AssistantMessage(
-            content=[ToolCall(id="c1", name="program", arguments=SENT)],
-            api="completion", provider="p", model="m", stop_reason="toolUse", timestamp=0))
-    record_interrupted(reply.store, REQUEST, "reply", continuation, {"program": "io"})
+    reply.answer("It was interrupted.", is_error=True, outcome="interrupted", status="interrupted")
 
     [record] = reply.records()
     assert record.name == ("report" if started else "program")
     assert (record.metadata["is_error"], record.metadata["outcome"]) == (True, "interrupted")
     assert reply.in_later_requests() == [("program", SENT), "It was interrupted."]
 
-
-def test_a_continuation_that_cut_off_nothing_records_nothing(reply):
-    record_interrupted(reply.store, REQUEST, "reply", SimpleNamespace(interrupted_result=None), {})
-    assert reply.records() == []

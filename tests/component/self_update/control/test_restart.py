@@ -258,7 +258,6 @@ def test_supervisor_refreshes_session_status_written_by_worker(tmp_path, monkeyp
     try:
         stale.create_session("legacy", "main")
         stale.update_session("legacy", status="running")
-        stale._flush_index()
         worker = SessionStore(stale.root_path)
         try:
             worker.update_session("legacy", status="idle")

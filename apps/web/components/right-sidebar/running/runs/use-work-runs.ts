@@ -8,6 +8,7 @@
  *  is read again, when the branches change order, and when a read fails. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getActivityRuns, type ActivityRun } from "@/lib/net/execution/activity-runs-client";
+import { onRunMoves } from "@/lib/execution/activity-reads";
 import { useChanged } from "@/lib/net/ws/changes";
 
 /** The newest runs of a branch the chart reads; its page of older ones is the Agent's own chart. */
@@ -21,22 +22,26 @@ export function useWorkRuns(sessionId: string, heads: readonly (string | null)[]
   // Which branches are read, in no order: a reorder reads nothing again.
   const wanted = [...new Set(heads.map(head => head ?? ""))].sort().join("\n");
   const [state, setState] = useState<WorkRunsState | null>(null);
-  const query = useRef({ sessionId, heads });
-  query.current = { sessionId, heads };
+  const query = useRef({ sessionId, heads, shown: state });
+  query.current = { sessionId, heads, shown: state };
   const reader = useRef<(() => void) | null>(null);
   useChanged("runs", () => reader.current?.(), sessionId ? [sessionId] : []);
 
   useEffect(() => {
     if (!active || !sessionId) return;
     const abort = new AbortController();
-    let alive = true, reading = false, dirty = false;
-    const read = async () => {
-      if (reading) { dirty = true; return; }
+    let alive = true, reading = false;
+    // The branches to read next; null is all of them.
+    let due: Set<string> | null = new Set();
+    const read = async (branches: readonly string[] | null) => {
+      due = branches && due ? new Set([...due, ...branches]) : null;
+      if (reading) return;
       reading = true;
       do {
-        dirty = false;
+        const now: Set<string> | null = due;
+        due = new Set();
         const asked = query.current;
-        const pages = await Promise.all(asked.heads.map(head => getActivityRuns(asked.sessionId, { head, offset: 0, limit: BRANCH_RUNS, chart: true }, abort.signal).catch(() => null)));
+        const pages = await Promise.all(asked.heads.map(head => now && !now.has(head ?? "") ? null : getActivityRuns(asked.sessionId, { head, offset: 0, limit: BRANCH_RUNS, chart: true }, abort.signal).catch(() => null)));
         if (!alive) return;
         setState(previous => {
           const held = previous && previous.sessionId === asked.sessionId ? previous.runs : new Map<string, ActivityRun[]>();
@@ -47,21 +52,25 @@ export function useWorkRuns(sessionId: string, heads: readonly (string | null)[]
           });
           return { sessionId: asked.sessionId, runs };
         });
-      } while (dirty && alive);
+      } while ((due === null || due.size) && alive);
       reading = false;
     };
-    const onUpdate = () => { void read(); };
-    void read();
+    const onUpdate = () => { void read(null); };
+    onUpdate();
     // Topics land a few seconds after a turn, or after opening an older
     // chat: sorting signals `runs` as it writes them and when it ends.
     reader.current = onUpdate;
-    window.addEventListener("op:execution-update", onUpdate);
-    window.addEventListener("op:job-status", onUpdate);
+    // A step of a run is in the branches that show the run.
+    const stopMoves = onRunMoves(sessionId, step => {
+      const { shown } = query.current;
+      const held = shown?.sessionId === sessionId ? shown.runs : null;
+      const holding = step && held ? [...held].filter(([, runs]) => runs.some(run => run.execution_id === step.execution.execution_id)).map(([head]) => head) : [];
+      void read(holding.length ? holding : null);
+    });
     return () => {
       alive = false; abort.abort();
       if (reader.current === onUpdate) reader.current = null;
-      window.removeEventListener("op:execution-update", onUpdate);
-      window.removeEventListener("op:job-status", onUpdate);
+      stopMoves();
     };
   }, [active, sessionId, wanted]);
 

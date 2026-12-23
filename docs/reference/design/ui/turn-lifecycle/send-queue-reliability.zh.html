@@ -138,7 +138,7 @@
 <tr><th scope="row">排队、运行中，或等待重启后继续</th><td><code translate="no">request_admitted</code> 带回原执行、消息、状态和版本。若已确定受理分支，<code translate="no">admitted_branch_id</code> 指明该分支。</td></tr>
 <tr><th scope="row">同一 ID 对应不同输入</th><td><code translate="no">request_conflict</code> 阻止第二次投递。先检查原消息，再提交修改后的草稿。</td></tr>
 <tr><th scope="row">已结束，消息或回复已保存</th><td>同上，Worker 重启后也一样；之后被删除也一样，例如重试会删除它所替代的失败轮次</td></tr>
-<tr><th scope="row">已结束，消息没有保存</th><td><code translate="no">send_not_saved</code> 把内容退回原分支。用户明确重新发送时分配新 ID。</td></tr>
+<tr><th scope="row">已结束，消息没有保存</th><td>准入在同一个事务中保存消息，所以只有更早的版本会留下这种轮次。<code translate="no">send_not_saved</code> 把内容退回原分支。用户明确重新发送时分配新 ID。</td></tr>
 <tr><th scope="row">会话已删除或正在删除</th><td><code translate="no">session_deleted</code>，第一次发送也是如此。不会重新创建会话，为这次发送保存的附件会被删除</td></tr>
 </tbody>
 </table>
@@ -149,14 +149,13 @@
 <li>不带 id 的发送总是新的发送。</li>
 <li>不启动执行的本地命令（如 <code translate="no">/rename</code>）重复时会再运行一次。</li>
 </ul>
-<h3 id="lost-message">随进程丢失的消息</h3>
-<p>Worker 先准入轮次，再写入用户消息，进程可能在两者之间停止。</p>
+<h3 id="stored-with-turn">消息与轮次一起保存</h3>
+<p>准入轮次的事务同时保存它的用户消息（<code translate="no">admit_execution(write_message=)</code>）。进程停止时，两者要么都在，要么都不在。</p>
 <ul>
-<li>重启后的轮次用准入输入写入这条消息，保持原来的 id 和分支，然后只运行一次。</li>
-<li>准入输入只有模型读到的文本，所以这样恢复的 <code translate="no">/skill</code> 消息显示展开后的文本。</li>
-<li>轮次没有自动恢复时，消息在继续这个已暂停的轮次时出现。</li>
+<li>都不在：这次发送没有被接受，用同一个 id 重复发送会得到准入。</li>
+<li>都在：重启后的轮次只运行一次，重复发送得到 <code translate="no">request_admitted</code>。</li>
 </ul>
-<p class="note">遵循这些规则的 Worker 在能力列表里给出 <code translate="no">repeat_send</code>。客户端只对这样的 Worker 重复使用 id。代码：<code translate="no">websocket_actions/chat/turn_repeat.py</code>、<code translate="no">turn_runtime/__init__.py</code>。</p>
+<p class="note">遵循这些规则的 Worker 在能力列表里给出 <code translate="no">repeat_send</code>。客户端只对这样的 Worker 重复使用 id。代码：<code translate="no">websocket_actions/chat/turn_repeat.py</code>。</p>
 <h3 id="client-request-id">Web 客户端里的请求 id</h3>
 <p>消息在第一次提交时得到 id。无论它在队列里、退回到输入框，还是停在标为“未发送”的行上，id 都跟着它。</p>
 <table class="stack fixed">

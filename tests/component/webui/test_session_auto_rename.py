@@ -37,7 +37,7 @@ def run(ws, **kwargs):
 
 def test_auto_rename_persists_broadcasts_and_replies(state, monkeypatch):
     db, ws, frames = state
-    monkeypatch.setattr(actions.lifecycle, '_llm_rename', lambda sid: 'Generated title')
+    monkeypatch.setattr(actions.lifecycle, '_llm_rename', lambda sid: ('Generated title', []))
     run(ws)
     assert db.get_session('rename-test')['title'] == 'Generated title'
     assert server._sessions['rename-test']['title'] == 'Generated title'
@@ -48,7 +48,7 @@ def test_auto_rename_persists_broadcasts_and_replies(state, monkeypatch):
 
 def test_failed_generation_preserves_title_with_feedback(state, monkeypatch):
     db, ws, frames = state
-    monkeypatch.setattr(actions.lifecycle, '_llm_rename', lambda sid: None)
+    monkeypatch.setattr(actions.lifecycle, '_llm_rename', lambda sid: (None, []))
     run(ws)
     assert db.get_session('rename-test')['title'] == 'Old title'
     assert not frames
@@ -63,7 +63,7 @@ def test_generation_cannot_replace_newer_name_or_recreate_deleted_session(state,
             db.delete_session(sid)
         else:
             db.update_session(sid, title='Manual title', _user_titled=True)
-        return 'Stale generation'
+        return 'Stale generation', []
     monkeypatch.setattr(actions.lifecycle, '_llm_rename', generate)
     run(ws)
     current = db.get_session('rename-test')
@@ -96,7 +96,7 @@ def test_model_generation_does_not_block_event_loop(state, monkeypatch):
     released = threading.Event()
     def generate(sid):
         assert released.wait(30), 'model generation blocked the event loop'
-        return 'Generated title'
+        return 'Generated title', []
     monkeypatch.setattr(actions.lifecycle, '_llm_rename', generate)
     async def scenario():
         task = await actions.handle_rename_session(ws, {'session_id': 'rename-test'})
@@ -125,7 +125,7 @@ def test_same_connection_manual_rename_during_generation(state, monkeypatch):
     def generate(sid):
         started.set()
         assert released.wait(30)
-        return 'Stale generated title'
+        return 'Stale generated title', []
     monkeypatch.setattr(actions.lifecycle, '_llm_rename', generate)
     async def scenario():
         task = await actions.handle_rename_session(ws, {'session_id': 'rename-test', 'request_id': 'auto'})

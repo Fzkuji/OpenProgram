@@ -66,7 +66,7 @@ def test_a_stopped_turn_is_presented_and_released_whatever_its_settlement_does(m
             get_command=lambda _id: None, get_execution=lambda _id: execution,
             get_execution_input=lambda _id: None, get_agent_turn_input=lambda _id: None,
             ending_owed=lambda _id: 5, path=Path("runs"),
-            tables=SimpleNamespace(log=SimpleNamespace(session_gone=lambda _id: False))),
+            tables=SimpleNamespace(records=SimpleNamespace(session_gone=lambda _id: False))),
         effects=SimpleNamespace(list_unresolved=lambda _id: []),
         registry=SimpleNamespace(unbind=lambda *a, **kw: None),
         _forget_cancel_delivery=forgotten.append,
@@ -319,9 +319,9 @@ def test_a_resumed_turn_counts_the_usage_of_the_whole_turn():
     paused_on = response([TextContent(text="B needs your word."),
                           ToolCall(id="call-3", name="ask", arguments={})],
                          Usage(input=180, output=8), "toolUse")
-    journal = SimpleNamespace(decisions=[
+    state = SimpleNamespace(decisions=[
         SimpleNamespace(message=message.model_dump()) for message in (first, second, paused_on)])
-    continuation = SimpleNamespace(display=(), assistant_message=paused_on, tool_results=(), journal=journal)
+    continuation = SimpleNamespace(display=(), assistant_message=paused_on, tool_results=(), state=state)
 
     tally = _TurnTally()
     _seed_tally_from_continuation(tally, continuation, [])

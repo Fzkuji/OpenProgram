@@ -188,6 +188,23 @@ def _assistant_row(row: dict, row_id: str, timestamp: Any, running: bool) -> dic
     })
 
 
+#: What a drawn reply has besides its own stored fields: its blocks and what is made of them, and what the rows
+#: around it add.
+AROUND_FIELDS = frozenset({
+    "content", "thinking", "tools", "blocks", "siblingIndex", "siblingTotal", "prevSiblingId", "nextSiblingId",
+    "goalVerification", "attach", "rowKind", "coveredBy",
+})
+
+
+def reply_fields(row: dict) -> dict:
+    """The fields a reply's own stored row decides, for one whose blocks are not read."""
+    from openprogram.state.store.session.reading.parts import fact_of
+
+    drawn = _assistant_row({**row, "stream_seq": fact_of(row, "stream_seq") or None}, row["id"],
+                           row.get("timestamp") or row.get("created_at"), False)
+    return {name: value for name, value in drawn.items() if name not in AROUND_FIELDS}
+
+
 def _notices(value: Any) -> list[dict] | None:
     """Stored credential switches, each ``{to, from, cause?}``; None when there are none."""
     if isinstance(value, str):
@@ -365,7 +382,7 @@ def _row_kind(row: dict, by_id: dict, session_id: str | None, spawn_labels: dict
 
 
 def _unreadable_notice(row: dict) -> dict:
-    """The line drawn where damaged log lines left messages out (``SessionMemoryIndex.rebuild``)."""
+    """The line drawn where damaged log lines left messages out."""
     return {
         "id": f"{row['id']}_unreadable", "role": "system", "status": "done", "rowKind": "system_event",
         "kind": "unreadable", "content": "Part of this conversation could not be read",

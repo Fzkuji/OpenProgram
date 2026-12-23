@@ -307,33 +307,15 @@ def _check_mutation_security(db, requested_perm: str = "") -> tuple[str | None, 
 def _bind_session_workdir(db, sid: str, resolved_workdir: str) -> None:
     """Resolve the project for ``resolved_workdir`` and bind ``sid`` to it so
     ``project_workdir_for(sid)`` updates immediately."""
-    from openprogram.runtime.conversation.run_control import is_turn_running
     from openprogram.state.store.project import project_store
+    from openprogram.state.store.project.relocate_node import record_move
 
     proj = project_store.resolve_project(resolved_workdir)
-    assigned = False
-    if hasattr(db, "assign_project"):
-        try:
-            db.assign_project(sid, proj.id)
-            assigned = True
-        except ValueError:
-            assigned = False
-    if not assigned:
-        moved = False
-        if hasattr(db, "move_session") and not is_turn_running(sid):
-            try:
-                db.move_session(sid, proj.id)
-                moved = True
-            except Exception:
-                moved = False
-        if not moved:
-            if hasattr(db, "_record_location") and hasattr(db, "_session_dir"):
-                with contextlib.suppress(Exception):
-                    sdir = db._session_dir(sid)
-                    if sdir.is_dir():
-                        db._record_location(sid, sdir)
-            project_store.bind_session(sid, proj.id)
+    left = project_store.project_for_session(sid) or project_store.get_default_project()
     db.update_session(sid, project_id=proj.id, work_dir=resolved_workdir)
+    if left is not None and left.id != proj.id and db.has_nodes(sid):
+        # The memory finds there which projects have its earlier turns already.
+        record_move(db, sid, old_project_id=left.id, new_project_id=proj.id, old_name=left.name, new_name=proj.name)
 
 
 def _effective_inspect_workdir(sid: str, row: dict) -> str:

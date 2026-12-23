@@ -22,8 +22,8 @@ class Table:
     only_when: Any = None
     #: Columns with a lookup, so that filtering on them does not walk the table.
     lookups: tuple[str, ...] = ()
-    #: The key is a number the table assigns in order.
-    generated: bool = False
+    #: The column of the key that holds a number the table assigns in order.
+    generated: str | None = None
 
 
 TABLES: dict[str, Table] = {
@@ -168,11 +168,11 @@ TABLES: dict[str, Table] = {
             'evidence_refs_json': None,
             'created_at': None,
         },
-        key=('sequence',),
+        key=('execution_id', 'sequence'),
         required=('audit_id', 'execution_id', 'actor_json', 'surface', 'action', 'policy_version', 'project_binding_json', 'result', 'redacted_payload_json', 'evidence_refs_json', 'created_at'),
         unique=(('audit_id',),),
         lookups=('execution_id', 'audit_id'),
-        generated=True,
+        generated='sequence',
     ),
     'execution_events': Table(
         columns={
@@ -190,7 +190,7 @@ TABLES: dict[str, Table] = {
         required=('execution_id', 'execution_sequence', 'kind', 'payload_json', 'created_at', 'schema_version'),
         unique=(('execution_id', 'execution_sequence'),),
         lookups=('execution_id', 'kind'),
-        generated=True,
+        generated='sequence',
     ),
     'execution_inputs': Table(
         columns={

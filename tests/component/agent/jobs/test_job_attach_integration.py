@@ -2,16 +2,13 @@
 
 When an async job completes, the runner updates the placeholder
 attach card created by ``_run_spawn_async`` so its
-``extra.attach.status`` flips from ``running`` to a terminal value
-and ``source_commit_id`` is populated when a ContextCommit exists.
+``extra.attach.status`` flips from ``running`` to a terminal value.
 
 Tests the round-trip without spinning up a real LLM by faking the canonical
-Agent turn runner to write a deterministic assistant reply +
-ContextCommit.
+Agent turn runner to write a deterministic assistant reply.
 """
 from __future__ import annotations
 
-import atexit
 import json
 import time
 
@@ -32,9 +29,7 @@ def runner_lifecycle(monkeypatch):
 @pytest.fixture
 def isolated_store(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_database as sdb_mod
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store", lambda: s,
     )
@@ -51,11 +46,7 @@ def isolated_store(tmp_path, monkeypatch):
     try:
         yield s
     finally:
-        timer = s._index_timer
-        s._flush_index()
-        if timer is not None:
-            timer.join(timeout=1)
-        atexit.unregister(s._flush_index)
+        s.close()
 
 
 def test_runner_updates_attach_card_on_completion(isolated_store, monkeypatch):
@@ -74,7 +65,7 @@ def test_runner_updates_attach_card_on_completion(isolated_store, monkeypatch):
         "attach": {
             "session_id": "p1", "head_id": None,
             "label": "alpha", "prompt": "do thing",
-            "source_commit_id": None, "status": "running",
+            "status": "running",
         }
     }
     isolated_store.append_message("p1", {
@@ -131,10 +122,6 @@ def test_runner_updates_attach_card_on_completion(isolated_store, monkeypatch):
     assert attach.get("status") == "completed"
     assert attach.get("job_id") == tid
     assert attach.get("head_id") == "head_alpha"
-    # source_commit_id is best-effort (ContextCommit may not exist in
-    # this minimal fake setup); when present it must be a string.
-    src = attach.get("source_commit_id")
-    assert src is None or isinstance(src, str)
 
 
 def test_attach_card_carries_the_subagent_name(isolated_store, monkeypatch):

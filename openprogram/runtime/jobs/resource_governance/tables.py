@@ -1,9 +1,10 @@
 """Resource governance: the run tables its rows live in.
 
-A Job's admission, finalization and reservations are lines of its session's
-log; budget scopes are in the global log, which is read whenever the tables
-are. The session of every Job is therefore always known, and a scan across
-sessions can bring in each of them first.
+A Job's admission, finalization and reservations are in the record of its
+session; budget scopes belong to no session and are always in memory, so the
+session of every Job is known. The sessions with a Job that is not over are
+among those the run tables read when they are opened, so a scan across all
+Jobs that wait or run finds each of them.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from openprogram.runtime.execution.store.ownership import owns_store_schema
 from openprogram.runtime.execution.store.run_tables import (
     RunTables,
     TableHandle,
-    log_for_path,
+    records_for,
     tables_for,
 )
 from openprogram.runtime.jobs.resource_governance.usage import _budget_owners
@@ -35,20 +36,10 @@ _LIMIT_COLUMNS = (
 def _tables_beside(usage_path: Path) -> RunTables:
     from openprogram.state.paths import get_run_state_path
 
-    return tables_for(log_for_path(Path(usage_path).with_name(get_run_state_path().name)))
+    return tables_for(records_for(Path(usage_path).with_name(get_run_state_path().name)))
 
 
 use_run_tables(_tables_beside)
-
-
-def load_job_sessions(tables: RunTables) -> None:
-    """Bring every session that has held a Job into memory."""
-    sessions = {row["session_id"] for row in tables.handle.rows("budget_scopes", scope_kind="job")}
-    for session_id in sessions:
-        tables.ensure_session(session_id)
-        # The lock is not fair: without a pause this loop takes it again
-        # before a waiting request does, for every session in turn.
-        time.sleep(0.0005)
 
 
 def _with_recoverable_barrier(row: dict) -> dict:
@@ -104,10 +95,6 @@ class TablesAccess:
     """How the governor reaches its rows."""
 
     ledger: Any
-    #: Set for a Job runner's governor. Its first pass, seconds later, asks
-    #: about every ended Job and every later pass asks again, so a session let
-    #: go here was only read from its log a second time.
-    keep_ended_sessions = False
     _opened_tables: RunTables | None = None
     _opening = threading.Lock()
 
@@ -122,24 +109,8 @@ class TablesAccess:
                     except Exception:
                         # The file keeps its tables, so the next start tries again.
                         _log.exception("job admission rows were not moved out of the usage file")
-                    load_job_sessions(tables)
-                    if not self.keep_ended_sessions:
-                        self._forget_ended_sessions(tables)
                     self._opened_tables = tables
         return tables
-
-    @staticmethod
-    def _forget_ended_sessions(tables: RunTables) -> None:
-        """Reading the sessions in settled what each still has unfinished; the
-        ones with nothing unfinished leave memory at once instead of after an
-        hour (they were 98 MB over 640 conversations)."""
-        held = {row["session_id"] for row in tables.handle.rows(
-            "job_admissions", where=lambda row: row["state"] != "released")}
-        tables.forget_finished_sessions(0.0, now=time.time() + 1.0)
-        # An ended execution can still hold an admission, when a crash came
-        # between the two, and who releases it looks for it here.
-        for session_id in held:
-            tables.ensure_session(session_id)
 
     def _take_stored_rows(self, tables: RunTables) -> None:
         """Copy rows an older usage file still holds, then remove its tables."""

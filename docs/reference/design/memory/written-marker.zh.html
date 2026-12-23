@@ -44,7 +44,7 @@
 <tr><th scope="row">键名含 provider</th><td>记忆接口可插拔，共用布尔值在出现第二个 provider 时就错。这个名字是历史遗留，保持不变：改了会让已标记节点失效。不能和消息字段重名，因为 <code translate="no">_node_to_msg</code> 把 metadata 展开到顶层。</td></tr>
 <tr><th scope="row">值是 workspace</th><td>会话目录自描述，靠复制迁移。回走只在遇到本 workspace（<code translate="no">store.workspace_id()</code>）或 <code translate="no">project_layer.written_elsewhere()</code> 里的 id 时停，所以恢复备份保留标记，从别处复制来的会话从头写。一轮只写进一层，切换项目写入开关不会复制对话。</td></tr>
 <tr><th scope="row">来源版本</th><td><code translate="no">memory_written_source_version</code> 是来源标识、归属、策略和内容的摘要。同一工作区内，已标记消息经过编辑后重新进入待写集合，即使它后面还有更新的标记。待写计数也使用同一检查。已有的无版本标记保留原有含义。</td></tr>
-<tr><th scope="row">写入方式</th><td><code translate="no">SessionStore.merge_node_metadata_batch</code> 一次准备整批来源标记，持久化到同一条带校验和的 <code translate="no">node.patch</code> 记录，成功后才更新会话索引。持久化成功前，任一标记失败都会回滚已安装的主题，重新打开会话后，整批消息仍可重试。<code translate="no">fsync</code> 成功后若关闭文件出错，系统会记录错误，并同时保留已提交的主题和标记。</td></tr>
+<tr><th scope="row">写入方式</th><td><code translate="no">SessionStore.merge_node_metadata_batch</code> 把整批标记写入对话记录的同一个事务。写入失败时回滚已安装的主题，整批消息保持待写入状态，重启后也一样。主题和它们的标记一起提交。</td></tr>
 </tbody>
 </table>
 
@@ -92,11 +92,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">关注点</th><th scope="col">事实</th></tr></thead>
 <tbody>
-<tr><th scope="row">记忆版本</th><td><code translate="no">workspace_revision</code> 只哈希记忆 workspace，与 <code translate="no">chats</code> 不相交，标记不会被当成并发记忆写入</td></tr>
-<tr><th scope="row">索引缓存</th><td>其他进程重建一次索引：289 节点、4.2 MB 用 14–50 毫秒（实测）。<code translate="no">mark_synced</code> 避免重复</td></tr>
-<tr><th scope="row">日志增长</th><td>每个被标记节点一条记录。只标记这一批，不扫全会话，否则随会话长度平方增长</td></tr>
+<tr><th scope="row">记忆版本</th><td><code translate="no">workspace_revision</code> 只哈希记忆 workspace，与 <code translate="no">conversations/</code> 不相交，标记不会被当成并发记忆写入</td></tr>
+<tr><th scope="row">一个标记的开销</th><td>每个被标记节点修改一行，整批在一个事务里。只标记这一批，不扫全会话，否则随会话长度平方增长</td></tr>
 <tr><th scope="row">不能动 <code translate="no">updated_at</code></th><td>空闲监视器比较这个精确值；动了会强制写入并调用模型。所以不走 <code translate="no">append_message</code> 和 <code translate="no">SessionNodeWriter.append</code></td></tr>
-<tr><th scope="row">不能把别人的写入算成已同步</th><td><code translate="no">_open</code> 先重建过期索引；<code translate="no">_mark_own_write</code> 只吸收本进程自己的追加</td></tr>
 </tbody>
 </table>
 

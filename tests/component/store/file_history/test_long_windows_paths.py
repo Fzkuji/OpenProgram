@@ -173,7 +173,7 @@ def test_deleting_a_conversation_removes_long_files_in_its_working_folder(tmp_pa
     store = SessionStore(root_path=tmp_path / "sessions")
     store.create_session("s1", agent_id="main", title="t")
     folder = store._session_dir("s1")
-    blob = _long_blob(folder / "workdir" / "node_modules")
+    blob = _long_blob(store.session_workdir("s1") / "node_modules")
     assert len(str(blob)) > 260
     store.delete_session("s1")
     assert not blob.exists() and not filesystem.deep_directory(folder).exists()
@@ -224,13 +224,38 @@ def test_a_turns_edit_of_a_file_with_a_long_path_is_restored(tmp_path):
     assert (native / "a.txt").read_bytes() == b"before"
 
 
-def test_a_session_moved_out_of_its_project_takes_its_long_recovery_files(tmp_path):
-    from openprogram.state.store.session.files import migration
+def test_a_point_in_time_checkpoint_holds_conversations_whose_files_pass_260_characters_in_it(tmp_path):
+    from openprogram.operations import backup
+    from openprogram.state.store.record import close_all, open_record
+    from tests.support.conversation_record import texts, user
 
-    source, dest = tmp_path / "project" / "recovery", _deep(tmp_path / "staged", 120) / "recovery"
-    _long_blob(_deep(source, 60))
-    inventory = migration._inventory_tree(source)
-    assert [row["size"] for row in inventory] == [len(KEPT)]
-    migration._copy_tree(source, dest)
-    migration._fsync_tree(dest)
-    migration._verify_inventory(dest, inventory)
+    state = _deep(tmp_path / "home", 80)
+    session_id = "i" * (245 - len(str(state / "conversations" / "files" / ("0" * 64))))     # fits in the state folder itself
+    record = open_record(session_id, create=True, root=state / "conversations")
+    user(record, "a", "first")
+    with record.write() as w:
+        stored = w.file(w.find("a"), KEPT)
+    checkpoint = backup.create_pitr_checkpoint(state_dir=state)
+    user(record, "b", "second")
+    close_all()
+    record.files.path(stored).unlink()
+    assert backup.restore_pitr_checkpoint(checkpoint["checkpoint_id"], state_dir=state)
+    again = open_record(session_id, root=state / "conversations")
+    assert texts(again) == ["first"] and again.files.read(stored) == KEPT
+    close_all()
+
+
+def test_a_converted_conversation_takes_its_long_files_along(tmp_path):
+    from openprogram.operations.convert_records import convert_some
+    from tests.support.old_conversations import folder, unpack
+
+    state = unpack(_deep(tmp_path / "home", 80), "helpers")
+    old = folder(state, "helpers")
+    _long_blob(old / "workdir" / "node_modules")
+    _long_blob(old.parent / ".file-recovery" / "helpers" / "blobs")
+    [converted] = convert_some(state).results
+    assert (converted.state, converted.reason) == ("converted", "")
+    now = filesystem.deep_directory(state / "conversations" / "helpers")
+    for kept in (now / "work" / "node_modules", now / "file-undo" / "blobs"):
+        [copied] = [path for path in kept.rglob("candidate.*")]
+        assert copied.read_bytes() == KEPT and len(str(copied)) > 260

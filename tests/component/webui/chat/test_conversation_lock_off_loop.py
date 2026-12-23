@@ -1,10 +1,10 @@
 """A held conversation delays the request that needs it, never the Worker.
 
-Every read and write of a conversation takes its lock (its process lock,
-then its flock), which a turn, a cold first load of a large conversation
-or another process can hold for a while. The Worker's event loop serves
-every connection, so a request handled there runs that work in a worker
-thread: while one conversation is held, the loop keeps answering others.
+A write of a conversation waits for whoever writes it, and a read opens its
+record, a file a slow disk or a copy that is being put in its place can keep
+from answering for a while. The Worker's event loop serves every connection,
+so a request handled there runs that work in a worker thread: while one
+conversation is held, the loop keeps answering others.
 
 Taking a run slot waits for the same lock with the store's own budget and
 reports a lock it could not have for what it is (``conversation_locked``),
@@ -17,6 +17,7 @@ import json
 import logging
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -31,7 +32,7 @@ MAX_STALL = 0.25
 @pytest.fixture
 def held(tmp_path, monkeypatch):
     from openprogram.interfaces.server import server
-    from openprogram.state.store.session.session_store import SessionStore
+    from openprogram.state.store.session.session_store import SessionStore, storage
 
     store = SessionStore(tmp_path / "sessions")
     monkeypatch.setattr(
@@ -47,12 +48,25 @@ def held(tmp_path, monkeypatch):
                         lambda *_a, **_k: ({"role": "owner", "scopes": ["*"]}, None, None))
     monkeypatch.setattr("openprogram.interfaces.server.rbac.authorize_session_tenant",
                         lambda *_a, **_k: (True, None))
+    gate = threading.RLock()
+    opened = storage.open_record
+
+    def open_record(session_id, **options):
+        with gate if session_id == SID else nullcontext():
+            return opened(session_id, **options)
+
+    @contextmanager
+    def holding():
+        with store._session_lock(SID), gate:
+            yield
+
+    monkeypatch.setattr(storage, "open_record", open_record)
     store.create_session(SID, "main", title="held")
     store.append_message(SID, {"id": "u1", "role": "user", "content": "q"})
     store.append_message(SID, {"id": "a1", "role": "assistant", "content": "r",
                                "predecessor": "u1"})
     store.set_head(SID, "a1")
-    yield SimpleNamespace(server=server, store=store)
+    yield SimpleNamespace(server=server, store=store, holding=holding)
     with server._running_tasks_lock:
         for key in [key for key in server._run_slots if key[0] == SID]:
             server._run_slots.pop(key, None)
@@ -103,7 +117,7 @@ class _Socket:
 def test_a_lock_taken_on_the_loop_stalls_every_connection(held):
     """The measure: a store read made on the loop waits out the whole hold."""
     async def scenario():
-        holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS)
         task = asyncio.ensure_future(asyncio.sleep(HOLD_SECONDS * 2))
         start = time.monotonic()
         held.store.get_session(SID)  # on the loop, as handlers used to read
@@ -149,7 +163,7 @@ def test_a_held_conversation_delays_only_its_own_request(held, monkeypatch, acti
 
     async def scenario():
         ws = _Socket()
-        holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS)
         task = asyncio.create_task(handler(ws, cmd))
         stall = await _stall_while(task, HOLD_SECONDS * 0.7)
         # Still waiting for the conversation, while the loop kept running.
@@ -173,8 +187,8 @@ def test_a_lock_taken_on_the_worker_loop_is_logged_once(held, monkeypatch, caplo
     async def scenario():
         monkeypatch.setattr(server, "_loop", asyncio.get_running_loop(), raising=False)
         for _ in range(2):
-            held.store.get_session(SID)  # one call site, read twice
-        await asyncio.to_thread(held.store.get_session, SID)
+            held.store.set_head(SID, "a1")  # one call site, written twice
+        await asyncio.to_thread(held.store.set_head, SID, "a1")
 
     with caplog.at_level(logging.WARNING, logger=session_lock.__name__):
         asyncio.run(scenario())
@@ -262,7 +276,7 @@ def test_a_function_run_waits_for_its_conversation_off_the_loop(held, monkeypatc
                   if getattr(route, "path", "") == "/api/function/{name}"]
 
     async def scenario():
-        holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS)
         task = asyncio.create_task(endpoint("paper_agent", None, {"session_id": SID, "kwargs": {}}))
         stall = await _stall_while(task, HOLD_SECONDS * 0.7)
         waiting = not task.done()
@@ -297,7 +311,7 @@ def test_a_conversation_read_route_waits_off_the_loop(held, monkeypatch, path):
         kwargs = {"head_id": None, "model": None, "provider": None}
 
     async def scenario():
-        holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS)
         task = asyncio.create_task(endpoint(SID, request=None, **kwargs))
         stall = await _stall_while(task, HOLD_SECONDS * 0.7)
         waiting = not task.done()
@@ -317,7 +331,7 @@ def test_marking_a_held_conversation_read_waits_off_the_loop(held):
     )
 
     async def scenario():
-        holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS)
         task = asyncio.create_task(handle_mark_session_read(_Socket(), {"session_id": SID}))
         stall = await _stall_while(task, HOLD_SECONDS * 0.7)
         waiting = not task.done()
@@ -355,7 +369,7 @@ def test_an_execution_replay_reads_its_job_off_the_loop(held, monkeypatch):
 
     async def scenario():
         ws = _Socket()
-        holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS)
         task = asyncio.create_task(runtime_actions.handle_execution_replay(
             ws, {"execution_id": "exec-1", "after_sequence": 0}))
         stall = await _stall_while(task, HOLD_SECONDS * 0.7)
@@ -403,7 +417,7 @@ def _held_scenario(held, coroutine_factory):
     """Run ``coroutine_factory()`` while another thread holds ``SID``:
     ``(longest loop stall, still waiting during the hold, result)``."""
     async def scenario():
-        holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS)
         task = asyncio.create_task(coroutine_factory())
         stall = await _stall_while(task, HOLD_SECONDS * 0.7)
         waiting = not task.done()
@@ -570,7 +584,7 @@ def test_noting_a_queued_message_never_waits_for_the_conversation(held):
     endpoint = _route(goal, "/api/sessions/{session_id}/goal/queue")
 
     async def scenario():
-        holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS)
         start = time.monotonic()
         response = await endpoint(SID, {"waiting": True})
         took = time.monotonic() - start
@@ -595,7 +609,7 @@ def test_forty_waiters_on_one_conversation_leave_the_others_served(held, monkeyp
 
     async def scenario():
         release = threading.Event()
-        holder, _ = _hold(lambda: held.store._session_lock(SID), 0, release)
+        holder, _ = _hold(held.holding, 0, release)
         waiters = [asyncio.create_task(handle_get_run_state(_Socket(), {"session_id": SID}))
                    for _ in range(40)]
         await asyncio.sleep(0.1)

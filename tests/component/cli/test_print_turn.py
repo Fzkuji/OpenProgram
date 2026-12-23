@@ -366,31 +366,33 @@ def test_reasoning_kept_only_for_the_model_writes_no_record(monkeypatch):
     assert "signature" not in json.dumps(records)
 
 
-def test_a_result_the_worker_journaled_is_written_whole(monkeypatch):
+def test_a_result_the_worker_recorded_is_written_whole(monkeypatch):
     """A turn the Worker ran: this process has none of its tool events; the
-    session log's journal has the result as the model read it, and it wins
+    conversation's record has the result as the model read it, and it wins
     over a row an older Worker stored as a preview."""
-    from openprogram.runtime.execution.agent_journal import TOOL_RESULT
+    from openprogram.runtime.execution.turn_record import TurnRecord
+    from tests.support.turn_records import TURN, add_reply, conversation
 
     _scope(monkeypatch, [_request_row(110.0)], executions=("exec-worker",))
     whole = "z" * 9000
     preview = whole[:4000] + "... (+5000 more)"
+    recorded = conversation("s")
+    # Another run of the conversation, even at the same time.
+    other = {"user_message_id": "u2", "assistant_message_id": "a2", "base_history_head_id": "u2"}
+    add_reply(recorded, "s", other, after="a1")
+    for execution_id, call_id, turn in (("exec-worker", "b", TURN), ("exec-old", "old", other)):
+        record = TurnRecord("s", execution_id, sessions=recorded)
+        record.record_decision({"content": [{"type": "toolCall", "id": call_id, "name": "read", "arguments": {}}]},
+                               action_id=call_id, turn=turn)
+        record.record_tool_result(call_id, {"role": "toolResult", "tool_call_id": call_id,
+                                            "content": [{"type": "text", "text": whole}]},
+                                  is_error=False, outcome="completed", repeat_failures={})
 
-    class _LoggedStore(_Store):
-        def read_turn_records(self, session_id, execution_id, record_type=None):
-            assert execution_id is None and record_type == TOOL_RESULT
-            text = {"type": "text", "text": whole}
-            return [
-                {"ts": int(115e9), "type": TOOL_RESULT, "data": {
-                    "execution_id": "exec-worker", "tool_call_id": "b", "is_error": False,
-                    "result": {"role": "toolResult", "content": [text]}}},
-                # Another run of the conversation, even at the same time.
-                {"ts": int(115e9), "type": TOOL_RESULT, "data": {
-                    "execution_id": "exec-old", "tool_call_id": "old", "is_error": False,
-                    "result": {"content": [text]}}},
-            ]
+    class _RecordedStore(_Store):
+        def read_turn(self, session_id, read):
+            return recorded.read_turn(session_id, read)
 
-    store = _LoggedStore([
+    store = _RecordedStore([
         {"role": "user", "id": "u", "timestamp": 100.0, "content": "go"},
         _tool_row("b", 120.0, preview),
         {"role": "assistant", "id": "a", "timestamp": 101.0, "completed_at": 140.0, "content": "done",

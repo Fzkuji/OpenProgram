@@ -81,7 +81,8 @@ def test_a_machine_in_use_names_its_conversation(tmp_path, monkeypatch, heard):
 def test_a_run_change_reaches_its_conversation(tmp_path, monkeypatch, heard):
     from openprogram.runtime.execution import CapabilitySet, ExecutionEventEffects, ExecutionStatus, ExecutionStore
 
-    monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", lambda frame: None)
+    frames = []
+    monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
     store = ExecutionStore(tmp_path / "runtime" / "executions.sqlite3")
     revision = store.create_revision(revision_id="revision-1", manifest={"entrypoint": "workflow.run"})
     execution = store.admit_execution(
@@ -97,8 +98,64 @@ def test_a_run_change_reaches_its_conversation(tmp_path, monkeypatch, heard):
                                target=ExecutionStatus.RUNNING)
     effects.drain()
     assert heard() == {f"{TOPIC}:conversation", "system_access.waits:conversation"}
+    # The frame says whose lists the run is in and which of its calls are open.
+    assert frames[-1]["data"]["conversations"] == ["conversation"]
+    assert frames[-1]["data"]["open_calls"] == []
+    # What a window compares to tell a step from a change of state reads the same in its list.
+    from openprogram.runtime.execution.projections.public import execution_snapshot
+
+    told, listed = frames[-1]["data"]["execution"], execution_snapshot(store.get_execution("run-1"), store=store).to_dict()
+    for field in ("status", "status_version", "reason_code", "current_attempt_id", "capabilities"):
+        assert told[field] == listed[field], field
     # Only the Worker follows runs, so no mark is left for it.
     assert not (tmp_path / conversation_changes.MARKER).exists()
+
+
+def test_the_steps_of_a_run_that_keeps_running_tell_nobody(tmp_path, monkeypatch, heard):
+    from openprogram.runtime.execution import CapabilitySet, ExecutionEventEffects, ExecutionStatus, ExecutionStore
+
+    frames = []
+    monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
+    store = ExecutionStore(tmp_path / "runtime" / "executions.sqlite3")
+    store.create_revision(revision_id="revision-1", manifest={"entrypoint": "workflow.run"})
+    store.admit_execution(
+        execution_id="run-1", run_id="run-1", session_id="conversation",
+        revision_id="revision-1", input_ref="blob:input", input_hash="hash",
+        entrypoint="workflow.run", trusted_actor={"subject": "user-1", "session_id": "conversation"},
+        config_snapshot_ref="blob:config", user_message_id="msg-1", capabilities=CapabilitySet(pause=True),
+    )
+    effects = ExecutionEventEffects(store)
+
+    def move(target=None, reason=None):
+        """The run changes, or takes a step: its version moves and its status stays."""
+        run = store.get_execution("run-1")
+        if target is not None:
+            store.transition_execution("run-1", expected_version=run.status_version, target=target, reason_code=reason)
+        else:
+            with store._transaction() as connection:
+                connection.update("executions", {"status_version": run.status_version + 1}, execution_id="run-1")
+                run = store._require_execution(connection, "run-1")
+                store._append_event(connection, execution_id="run-1", execution_version=run.status_version,
+                                    kind="execution.updated", payload={"record": run.to_dict()}, created_at=run.updated_at)
+        effects.drain()
+        return heard()
+
+    told = {f"{TOPIC}:conversation", "system_access.waits:conversation"}
+    effects.apply(store.list_events("run-1")[0])
+    assert heard() == told
+    # Its lease moves its version too.
+    assert move() == set()
+    assert move(ExecutionStatus.RUNNING) == told
+    sent = len(frames)
+    assert [move() for _ in range(5)] == [set()] * 5
+    # The windows still get each step.
+    assert len(frames) == sent + 5
+    assert move(ExecutionStatus.PAUSING) == told
+    assert move(ExecutionStatus.PAUSED, "wait_open") == told
+    # A wait on screen is answered with the run's version.
+    assert move() == told
+    assert move(ExecutionStatus.RUNNING) == told
+    assert move() == set()
 
 
 def test_a_called_jobs_change_names_the_sessions_above_it():
@@ -127,6 +184,31 @@ def test_a_called_jobs_change_names_the_sessions_above_it():
 
     found = sessions_above_execution(Store(), runs["job"])
     assert found == ["job-session", "helper", "conversation"]
+
+
+def test_a_background_job_names_the_sessions_above_a_caller_that_has_ended():
+    from types import SimpleNamespace as Run
+
+    from openprogram.runtime.execution.conversation_scope import sessions_above_execution
+
+    runs = {
+        "agent": Run(execution_id="agent", session_id="helper", parent_execution_id=None),
+        "job": Run(execution_id="job", session_id="job-session", parent_execution_id=None),
+    }
+    callers = {"agent": {"session_id": "conversation", "execution_id": "gone"},
+               "job": {"session_id": "helper", "execution_id": "agent"}}
+
+    class Store:
+        def get_execution(self, execution_id):
+            return runs.get(execution_id)
+
+        def get_job_agent_input(self, execution_id):
+            return {"job_context": {"caller": callers[execution_id]}}
+
+        def list_nonterminal(self, *, session_id=None):
+            return []
+
+    assert set(sessions_above_execution(Store(), runs["job"])) == {"job-session", "helper", "conversation"}
 
 
 def test_another_process_leaves_the_mark_the_worker_watches(tmp_path, monkeypatch):

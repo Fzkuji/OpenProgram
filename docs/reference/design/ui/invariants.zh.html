@@ -45,7 +45,7 @@
 <tr><th scope="row">7. 聊天兄弟切换器只在真实分叉上出现</th><td><code translate="no">&lt; N/M &gt;</code> 按分叉点分组（<code translate="no">predecessor</code>，否则 <code translate="no">caller</code>；ROOT 视为无），只含对话轮次</td></tr>
 <tr><th scope="row">8. 交互即时反馈</th><td><a href="interaction-feedback.zh.html">交互反馈</a>。函数运行有约 1s 子进程冷启动，绝不能像点了没反应</td></tr>
 <tr><th scope="row">9. 显示顺序可以调，数据顺序不可以</th><td>attach 指针留在链尾供 head 移动，而 Spawned 卡片显示在它喂给的回复之前。在服务端投影（<code translate="no">transcript/children.py</code>）调序，不改落盘顺序和 head 语义</td></tr>
-<tr><th scope="row">10. SSR 边界：模块作用域不碰 window</th><td><code translate="no">apps/web/lib/runtime-bridge/*</code> 可能在模块作用域读 <code translate="no">window</code>（<code translate="no">session/chat-handlers.ts</code>），被预渲染页面静态 import 即失败。新模块遵守这条，或把 window 访问推迟到函数体内</td></tr>
+<tr><th scope="row">10. SSR 边界：模块作用域不碰 window</th><td><code translate="no">apps/web/lib/runtime-bridge/*</code> 可能在模块作用域读 <code translate="no">window</code>（<code translate="no">dag/interaction/selection/node-delete.ts</code>），被预渲染页面静态 import 即失败。新模块遵守这条，或把 window 访问推迟到函数体内</td></tr>
 <tr><th scope="row">11. 会话记录的行只画服务端发来的内容</th><td>主对话、分屏窗格和展开的子代理都经 <code translate="no">TranscriptRows</code> 绘制。每一行按自己的 <code translate="no">rowKind</code> 分发，没有默认分支，并从所在行列表取得所属对话，从不取聚焦的对话</td></tr>
 </tbody>
 </table>

@@ -94,6 +94,8 @@ class World:
             "pinned": index in (3, 7),
             "unread": index % 9 == 4,
             "status": "idle",
+            # The recorded conversation was being answered in its own app.
+            "app_activity": None,
             "project": f"project-{self.project_of(index):03d}",
         })
         return item
@@ -185,6 +187,10 @@ class World:
             "request_id": request_id, "id": session, "title": f"Synthetic conversation {index:04d}",
             "active_branch_id": branch, "turns": [self.turn(session, i) for i in range(start, total)],
             "window": self.window(session, start, total), "head_id": f"t{session[-6:]}_{total - 1:04d}_reply",
+            # What the Worker sends along, so that the page need not ask (websocket_actions/session/load.py).
+            "agent_settings": dict(copy.deepcopy(self.fixture["http"]["/api/agent_settings"]["json"]),
+                                   active_branch_id=branch, branch_id=branch),
+            "branches": self.branches_list(session)["data"],
         })
         if isinstance(data.get("settings"), dict) and isinstance(data["settings"].get("resolved"), dict):
             data["settings"]["resolved"]["branch_id"] = branch

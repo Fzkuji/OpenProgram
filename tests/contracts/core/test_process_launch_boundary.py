@@ -39,6 +39,10 @@ PAST_THE_LAUNCHER = {
     "os.fork", "os.forkpty", "pty.fork", "pty.spawn", "os.system", "os.posix_spawn", "os.posix_spawnp",
     "os.spawnl", "os.spawnle", "os.spawnlp", "os.spawnlpe", "os.spawnv", "os.spawnve", "os.spawnvp", "os.spawnvpe",
 }
+#: A program of its own that exists to be copied: it is small, runs one thread
+#: and forks a supervisor per command, so that the Worker copies nothing. Its
+#: ``main`` is the only function that may, once, and only the program runs it.
+COMMAND_HOST = "openprogram/host/processes/command_host.py"
 #: Only a source with one of these is read as code; the package has thousands.
 _MAY_START = re.compile(r"subprocess|popen|preexec_fn|fork\b|forkpty|forkserver|\bpty\b"
                         r"|os\.(?:system|spawn|posix_spawn)|from os import", re.IGNORECASE)
@@ -88,10 +92,23 @@ def ways_past(source: str) -> list[tuple[int, str]]:
 
 def test_no_start_in_the_product_can_only_be_made_by_a_fork() -> None:
     found = [f"{path}:{line}: {what}" for path, text in _sources()
-             if path != "openprogram/host/_platform/process_launcher.py" for line, what in ways_past(text)]
+             if path not in {"openprogram/host/_platform/process_launcher.py", COMMAND_HOST}
+             for line, what in ways_past(text)]
     assert not found, (
         "these starts copy the Worker's memory map, or reach the child without the launcher's rules; use subprocess, "
         "asyncio or multiprocessing with cwd, env, start_new_session, process_group and pass_fds:\n" + "\n".join(found))
+
+
+def test_the_command_host_forks_in_its_own_program_only() -> None:
+    source = (ROOT / COMMAND_HOST).read_text(encoding="utf-8")
+    body = ast.parse(source).body
+    (program,) = [node for node in body if isinstance(node, ast.FunctionDef) and node.name == "main"]
+    ((line, what),) = ways_past(source)
+    assert what == "os.fork" and program.lineno <= line <= program.end_lineno
+    # Run by ``python -m`` and by nothing that imports the module.
+    assert source.count("main()") == 2 and ast.unparse(body[-1]) == "if __name__ == '__main__':\n    main()"
+    assert not [path for path, text in _sources() if "command_host.main" in text or re.search(
+        r"command_host import [^\n]*\bmain\b", text)]
 
 
 @pytest.mark.parametrize("source, what", [
@@ -179,6 +196,7 @@ def forks(monkeypatch):
         return spawn(*args, **options)
 
     monkeypatch.setattr(process_launcher, "_fork_exec", fork)
+    monkeypatch.setattr(os, "fork", fork)
     monkeypatch.setattr(process_launcher, "spawn", counted)
     return started
 
@@ -207,7 +225,8 @@ def test_a_managed_command_and_its_terminal_are_started_by_the_launcher(forks, t
     for tty, expected in ((False, "no\n"), (True, "yes\n")):
         record = processes.start("[ -t 1 ] && echo yes || echo no", store=store, tty=tty)
         assert session.collect(store, record["id"], 20_000, time.monotonic()).output == expected
-    assert len(forks) == 2
+    # The host of both commands; it forks their supervisors.
+    assert len(forks) == 1
 
 
 @macos

@@ -23,7 +23,6 @@ await build({
       : a.path.includes('center-tabs-store') ? 'export const useCenterTabs={getState:()=>({openBuiltinTab:(page)=>{(globalThis.openedTabs??=[]).push(page)}})};'
       : a.path.includes('i18n') ? 'const text=(en)=>en; const t=(key)=>key; export const useTranslation=()=>({text,t});'
       : a.path.includes('functions-store') ? 'const state={meta:{favorites:[],folders:{},icons:{}},setMeta(m){this.meta=m}};export const useFunctions=(sel)=>sel(state);useFunctions.getState=()=>state;'
-      : a.path.includes('runtime-bridge') ? 'export const runtimeState={};'
       // The Files tree's folder sizes; the Abilities tree shows none.
       : a.path === '../file-management' ? 'export const formatFileBytes=String; export const useFolderSize=()=>({value:{bytes:null,state:"idle"}}); export const peekFolderSize=()=>undefined; export const folderSizeLabel=()=>"";'
       : a.path === './file-tree-query' ? 'export const joinPath=(dir,name)=>dir?`${dir}/${name}`:name;'

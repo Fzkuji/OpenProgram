@@ -29,7 +29,7 @@ import { JumpLatestButton } from "./jump-latest-button";
 import { selectRow, selectViewRows, useMessageIds, useSessionStore } from "@/lib/session-store";
 
 import { useTranslation } from "@/lib/i18n";
-import { runtimeState } from "@/lib/runtime-bridge/state";
+import { rowToShow } from "@/lib/chat/history/row-to-show";
 
 import { DecisionOutputs } from "../runtime/decision-output";
 import { SystemAccessWaits } from "../runtime/system-access-waits";
@@ -90,7 +90,7 @@ export const MessageList = memo(function MessageList({
   // component — and re-map every id — on every single streaming delta,
   // because each delta writes a fresh map object.
   const lastId = ids.length ? ids[ids.length - 1] : null;
-  const pendingAnchor = runtimeState._pendingExpandAttach?.anchor;
+  const pendingAnchor = rowToShow.subAgent?.anchor;
   const lastRole = useSessionStore((s) =>
     !selectRow(viewKey, lastId)(s)?.steeringReplyId ? (selectRow(viewKey, lastId)(s)?.role ?? null) : null,
   );
@@ -118,13 +118,13 @@ export const MessageList = memo(function MessageList({
   // The flag is consumed only when the reveal actually runs, so a
   // mid-hydration re-render just reschedules it.
   useEffect(() => {
-    if (!paintRows || !runtimeState._pendingExpandAttach || ids.length === 0) return;
+    if (!paintRows || !rowToShow.subAgent || ids.length === 0) return;
     const esc = (v: string) =>
       window.CSS && CSS.escape ? CSS.escape(v) : v;
     const t = window.setTimeout(() => {
-      const pend = runtimeState._pendingExpandAttach;
+      const pend = rowToShow.subAgent;
       if (!pend) return;
-      runtimeState._pendingExpandAttach = null;
+      rowToShow.subAgent = null;
       const anchorEl = document.querySelector(
         '[data-msg-id="' + esc(pend.anchor) + '"], [data-msg-ids~="'
         + esc(pend.anchor) + '"]',

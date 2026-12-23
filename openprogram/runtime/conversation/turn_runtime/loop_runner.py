@@ -40,12 +40,12 @@ from openprogram.runtime.conversation.model_tools import (
     log_resolved_tools as _log_resolved_tools,
     resolve_tools as _resolve_tools,
 )
-from openprogram.runtime.conversation.turn_runtime.call_records import record_interrupted
 from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
+from openprogram.runtime.conversation.turn_runtime.stream_tap import StreamTap
 from openprogram.runtime.conversation.turn_runtime.text_batch import TextBatch
 from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
 from openprogram.runtime.execution.admission_input.runtime_contract import validate_runtime_contract
-from openprogram.runtime import program_host
+from openprogram.runtime import extension_link, program_host
 from openprogram.runtime.conversation.turn_runtime.turn_tally import (
     _TurnTally,
     _keep_stopped_response,
@@ -460,6 +460,7 @@ def resolve_agent_runtime(
         web_search_option = None
         tools = [tool for tool in tools or [] if "web" not in tool.name.lower()]
     req._provider_web_search = bool(web_search_option)
+    tools = extension_link.ready_skill_tool(tools, agent_profile)
     if not any(tool.name == "tool_search" for tool in tools or []):
         # Without the loader a deferred tool could never be called: each
         # goes out with its schema (Claude Code with tool search off).
@@ -599,7 +600,7 @@ def _continuation_agent_context(
     cancel_event: Optional[threading.Event] = None,
     turn_compaction_out: Optional[dict] = None,
 ):
-    """Rebuild a resumed turn's AgentContext from its journal, without the context engine."""
+    """Rebuild a resumed turn's AgentContext from its record, without the context engine."""
     from openprogram.runtime.agent.loop.types import AgentContext
 
     # Resume is not a new user turn.  Re-running the context engine would
@@ -626,7 +627,7 @@ def _continuation_agent_context(
     if anchor not in graph.nodes:
         raise ValueError("Agent checkpoint user anchor is not in the session graph")
     # The history ends at the turn's user message. What the turn did after it
-    # (earlier decisions, their results, steering) comes from the journal.
+    # (earlier decisions, their results, steering) comes from the turn's record.
     # A clean run started from its own message, and resumes from it.
     read_ids = (
         [anchor] if req.history_override == []
@@ -1071,7 +1072,9 @@ def _steering_source(req, *, model, db, assistant_msg_id, execution_context):
             message_id = hashlib.sha256(f"{req.session_id}:{command_id}".encode()).hexdigest()[:24]
         else:
             message_id = uuid.uuid4().hex[:12]
-        timestamp = time.time()
+        # Whole milliseconds, as the record keeps it: the reply's mark of this
+        # message and the message itself then say the same time.
+        timestamp = round(time.time(), 3)
         predecessor = (
             getattr(req, "_steering_tail_id", None)
             or req.user_msg_id
@@ -1228,7 +1231,41 @@ def saved_prompt(saved: Mapping, req) -> str:
     return recorded
 
 
-def _safe_point_hook_for(req, *, tools, assistant_msg_id, execution_context):
+class _CaughtUp:
+    """Lets the loop wait until the turn's reader has taken every event it pushed.
+
+    The loop runs ahead of the reader, which shows and stores what was
+    streamed. The end of a response takes the place of its streamed text, so
+    all of that has to be there first. ``reader`` writes the reply.
+    """
+
+    type = "caught_up"
+
+    def __init__(self, reader: StreamTap | None) -> None:
+        self.reader = reader
+        self.stream = None
+        self._reached = asyncio.Event()
+
+    async def wait(self) -> None:
+        if self.stream is None:
+            return
+        self._reached.clear()
+        self.stream.push(self)
+        await self._reached.wait()
+
+    def reached(self) -> None:
+        self._reached.set()
+
+    def nobody_reads(self) -> None:
+        """The reader has left, by an error or a stop: whoever waits goes on without it."""
+        self.stream = None
+        self._reached.set()
+
+
+_ENDS_A_RESPONSE = frozenset({"provider.after", "provider.finished"})
+
+
+def _safe_point_hook_for(req, *, tools, assistant_msg_id, execution_context, caught_up: _CaughtUp):
     """Build the loop's safe-point hook, or None when the execution has no safe-point callback."""
     safe_point_callback = (execution_context or {}).get("safe_point_hook")
     # The branch's recorded prompt, read once for the turn.
@@ -1239,7 +1276,7 @@ def _safe_point_hook_for(req, *, tools, assistant_msg_id, execution_context):
             return False
         durable_payload = dict(payload)
         # Only the point before a model request carries a snapshot, which the
-        # journal keeps; its location is read from the session's records.
+        # turn's record keeps; its location is read from the session's records.
         snapshot = durable_payload.get("resolved_snapshot")
         if isinstance(snapshot, dict):
             durable_payload["resolved_snapshot"] = prompt_by_reference(
@@ -1250,9 +1287,20 @@ def _safe_point_hook_for(req, *, tools, assistant_msg_id, execution_context):
             "base_history_head_id": req.user_msg_id or "",
             "branch_id": "main",
         }
+        reader = caught_up.reader
+        if kind in _ENDS_A_RESPONSE or kind == "tool.after":
+            await caught_up.wait()
+            if reader is not None and kind != "tool.after":
+                durable_payload["shown"] = reader.settle
+            elif reader is not None and (ended := reader.take_end(durable_payload["tool_call_id"])) is not None:
+                durable_payload["ended"] = {key: value for key, value in ended.items() if key != "outcome"}
         result = safe_point_callback(kind, durable_payload)
         if inspect.isawaitable(result):
             result = await result
+        if reader is not None and kind == "tool.after":
+            reader.call_recorded(durable_payload["tool_call_id"])
+        for own in ("shown", "ended"):
+            durable_payload.pop(own, None)
         payload.update(durable_payload)
         # AgentLoop treats a true result as an ownership hand-off.  Preserve
         # it verbatim so no later tool, persistence, or finalize stage runs.
@@ -1457,7 +1505,7 @@ def _start_agent_stream(req, context, config, continuation, loop_cancel, stream_
 
 async def _drain_agent_events(
     *, req, context, config, continuation, stream_fn, cancel_event,
-    turn_over: threading.Event, on_event, ordered_blocks_out, delivered_steers,
+    turn_over: threading.Event, on_event, ordered_blocks_out, delivered_steers, caught_up: _CaughtUp,
 ) -> tuple[str, dict, list[dict]]:
     """Run the agent loop and forward each AgentEvent to on_event, tallying the result."""
     loop_cancel = asyncio.Event()
@@ -1469,7 +1517,7 @@ async def _drain_agent_events(
                 req=req, context=context, config=config, continuation=continuation,
                 stream_fn=stream_fn, cancel_event=cancel_event, loop_cancel=loop_cancel,
                 on_event=batch, ordered_blocks_out=ordered_blocks_out,
-                delivered_steers=delivered_steers,
+                delivered_steers=delivered_steers, caught_up=caught_up,
             )
         finally:
             batch.flush()
@@ -1480,9 +1528,9 @@ async def _drain_agent_events(
 
 async def _drain_events(
     *, req, context, config, continuation, stream_fn, cancel_event, loop_cancel,
-    on_event: "TextBatch", ordered_blocks_out, delivered_steers,
+    on_event: "TextBatch", ordered_blocks_out, delivered_steers, caught_up: _CaughtUp,
 ) -> tuple[str, dict, list[dict]]:
-    ev_stream = _start_agent_stream(req, context, config, continuation, loop_cancel, stream_fn)
+    ev_stream = caught_up.stream = _start_agent_stream(req, context, config, continuation, loop_cancel, stream_fn)
 
     tally = _TurnTally()
     if continuation is not None:
@@ -1491,9 +1539,14 @@ async def _drain_events(
     # aclosing so an early exit (the LLMError raise below) runs the
     # generator's finally/aclose here, instead of leaving it for the
     # GC to schedule on a loop we are about to close.
-    async with contextlib.aclosing(
-            _aiter_event_stream(ev_stream)) as _events:
+    async with contextlib.AsyncExitStack() as left:
+        _events = await left.enter_async_context(contextlib.aclosing(_aiter_event_stream(ev_stream)))
+        left.callback(caught_up.nobody_reads)
         async for ev in _events:
+            if ev is caught_up:
+                on_event.flush()
+                caught_up.reached()
+                continue
             if getattr(ev, "type", None) == "message_start":
                 announced = getattr(ev, "message", None)
                 delivered = delivered_steers.pop(getattr(announced, "recorded_as", None), None)
@@ -1506,8 +1559,10 @@ async def _drain_events(
             envelope = _agent_event_to_envelope(ev, req)
             if envelope is not None:
                 on_event(envelope)
-            elif getattr(getattr(ev, "assistant_message_event", None), "type", None) in ("text_end", "thinking_end"):
+            if getattr(getattr(ev, "assistant_message_event", None), "type", None) in ("text_end", "thinking_end"):
                 on_event.flush()  # Nothing more joins the text of a block that ended.
+                if caught_up.reader is not None:
+                    caught_up.reader.end_block()
             _record_agent_event(
                 ev, tally, req=req, on_event=on_event,
                 ordered_blocks_out=ordered_blocks_out,
@@ -1659,19 +1714,21 @@ def run_loop_blocking(
 
     if continuation is not None:
         _restore_continuation_runtime(continuation, runtime_contract)
-        record_interrupted(db, req, assistant_msg_id, continuation, programs)
 
     get_steering_messages, delivered_steers = _steering_source(
         req, model=model, db=db, assistant_msg_id=assistant_msg_id,
         execution_context=execution_context,
     )
+    caught_up = _CaughtUp(on_event if isinstance(on_event, StreamTap) else None)
+    if continuation is not None and caught_up.reader is not None and (execution_context or {}).get("safe_point_hook"):
+        caught_up.reader.go_on()
     config = _agent_loop_config(
         req, agent_profile=agent_profile, model=model,
         transform_context=_permission_context_transform(req, continuation),
         get_steering_messages=get_steering_messages,
         safe_point_hook=_safe_point_hook_for(
             req, tools=tools, assistant_msg_id=assistant_msg_id,
-            execution_context=execution_context,
+            execution_context=execution_context, caught_up=caught_up,
         ),
     )
     if config is not None:
@@ -1694,7 +1751,7 @@ def run_loop_blocking(
                 req=req, context=context, config=config, continuation=continuation,
                 stream_fn=stream_fn, cancel_event=cancel_event, turn_over=_turn_over,
                 on_event=on_event, ordered_blocks_out=ordered_blocks_out,
-                delivered_steers=delivered_steers,
+                delivered_steers=delivered_steers, caught_up=caught_up,
             ))
     finally:
         _turn_over.set()

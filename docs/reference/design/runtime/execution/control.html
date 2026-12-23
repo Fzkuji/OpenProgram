@@ -205,7 +205,7 @@
 <tr><th scope="row">Continue</th><td>Resume the same execution from saved progress</td><td>Only when saved state and capability permit</td></tr>
 <tr><th scope="row">Step</th><td>Run one declared step, then pause</td><td>A tool action or declared boundary, not a source line</td></tr>
 <tr><th scope="row">Steer</th><td>Add instructions for work not yet run</td><td>Completed work is unchanged</td></tr>
-<tr><th scope="row">Cancel</th><td>End the execution and what it waits on: a synchronous sub-agent and the turns under it</td><td>Cannot undo completed external actions; a managed process has its own control. A background sub-agent and a branch made from a saved point keep running. A turn another live process owns (a scheduled run) gets the request through its execution's function log and stops itself.</td></tr>
+<tr><th scope="row">Cancel</th><td>End the execution and what it waits on: a synchronous sub-agent and the turns under it</td><td>Cannot undo completed external actions; a managed process has its own control. A background sub-agent and a branch made from a saved point keep running. A turn another live process owns (a scheduled run) gets the request through the record of its conversation and stops itself.</td></tr>
 <tr><th scope="row">Fork / Retry</th><td>Create an independent child from an allowed saved point</td><td>Original history stays. Agent chat children start paused and need Continue; others follow their scheduler.</td></tr>
 </tbody>
 </table>
@@ -331,7 +331,7 @@
 <tr><th scope="row"><code translate="no">execution.auto_resume_window_seconds</code></th><td>Default <code translate="no">-1</code>, no time limit (a null deadline). <code translate="no">0</code> disables automatic restart. A positive value is a duration.</td></tr>
 <tr><th scope="row">Measured from</th><td>The orderly shutdown intent, or the abandoned attempt's last durable activity; not the next startup. Restarting again does not extend it; existing finite intents stay finite across upgrade.</td></tr>
 <tr><th scope="row">Orderly stop</th><td>Disables dispatch and restart reconciliation in the exiting runner, then asks the turns this process owns for a cooperative pause; a scheduled turn runs in its own process and is left alone. A racing checkpoint version is retried at most three times within the same attempt and deadline.</td></tr>
-<tr><th scope="row">Attempt already ended</th><td>Startup recovery takes the ending the turn's log recorded and rejects its pending commands. With no recorded ending it publishes no checkpoint: the run becomes <code translate="no">interrupted</code> and its pending pause is rejected.</td></tr>
+<tr><th scope="row">Attempt already ended</th><td>Startup recovery takes the ending the turn's record holds and rejects its pending commands. With no recorded ending it publishes no checkpoint: the run becomes <code translate="no">interrupted</code> and its pending pause is rejected.</td></tr>
 <tr><th scope="row">Resumes automatically</th><td>Only a pause owned by restart recovery</td></tr>
 <tr><th scope="row">Stays explicit</th><td>User pause, cancellation, unanswered approval, unresolved effects, stale checkpoints, incompatible runtime contracts, legacy paused records with no restart intent</td></tr>
 <tr><th scope="row">Expiry</th><td>Keeps the checkpoint for manual continuation and never deletes conversation data</td></tr>
@@ -406,19 +406,18 @@
 
 <h2 id="store-schema-ownership">Who owns run state</h2>
 
-<p>Run state is folded from each session's log into in-memory tables; no database file exists. See <a href="../session/storage.html">Session storage</a>. The process holding <code translate="no">worker.lock</code> owns the runs it starts. A function subprocess reads the tables and hands changes to its parent.</p>
-<p>A scheduled task's turn, and a turn in a stand-alone ACP or MCP process, belongs to that process, which writes that turn's rows to its own log. A sub-agent a scheduled task starts is admitted and run by the Worker, the only process that can claim a queued Job.</p>
+<p>The rows of a run are values of its conversation, written in one transaction with the messages they belong to. See <a href="../session/storage.html#run-state">Run state</a>. The process that runs a turn owns it, writes its rows and is named in its lease.</p>
+<p>A scheduled task's turn, and a turn in a stand-alone ACP or MCP process, belongs to that process. A sub-agent a scheduled task starts is admitted and run by the Worker, the only process that can claim a queued Job.</p>
 
 <h2 id="attempt-leases">Attempts and fencing</h2>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Owner</th><td>An activated execution has one current attempt, owned by the <code translate="no">worker.lock</code> holder, with no heartbeat</td></tr>
-<tr><th scope="row">Turn run in another process</th><td>Its owner lease records that process's id and start time</td></tr>
-<tr><th scope="row">Process exits, lock released</th><td>A new Worker that takes the lock may close attempts the logs show as open, unless the recorded process is still running; it then reads how that turn ended once the process exits</td></tr>
+<tr><th scope="row">Owner</th><td>An activated execution has one current attempt, owned by the process its lease names, by id and start time, with no heartbeat</td></tr>
+<tr><th scope="row">Lease of the Worker</th><td>Says that it is the Worker's. Whoever holds <code translate="no">worker.lock</code> next knows that the former Worker runs no turn, even while its process has not quite ended</td></tr>
+<tr><th scope="row">Process exits, lock released</th><td>A new Worker that takes the lock may close attempts the records show as open, unless the recorded process is still running; it then reads how that turn ended once the process exits</td></tr>
 <tr><th scope="row">Orderly stop, self-update checkpoint</th><td>Never touch a turn another process owns</td></tr>
-<tr><th scope="row">Log recorded a turn's ending, a later line left it unfinished</th><td>Startup restores the recorded ending</td></tr>
 <tr><th scope="row">A pause or a stop wins against the starter</th><td>Each step of starting a turn is a compare-and-swap (lease, activate) or a hand-off the driver may refuse. Whichever loses, one check reads the execution again and gives way to the control intent it finds. Anything else is the starter's failure.</td></tr>
 <tr><th scope="row">What the starter finds when it loses</th><td>Paused with no checkpoint and no attempt: nothing is written, a later Continue starts the turn. Cancelling or cancelled with no attempt: the stop ends the queued turn itself. Cancelling under the starter's own attempt, which no driver heard: that attempt reports its own loss, the execution ends cancelled and the cancel is applied, with the attempt ended <code translate="no">cancelled_during_activation</code>.</td></tr>
 <tr><th scope="row">The driver does not start</th><td>The turn ends failed (<code translate="no">activation_failed</code>) with the cause as its error text, and no restart picks it up. While the Worker is stopping it is an owner loss, left to the next Worker. A continued turn that fails to start stays paused at its checkpoint.</td></tr>
@@ -435,13 +434,13 @@
 
 <h2 id="owed-endings">How an ending reaches the conversation</h2>
 
-<p>The commit that ends an execution also stores its status version in the execution's <code translate="no">ending_owed</code> column. <code translate="no">settle_ending</code> applies the ending to the conversation and then clears the column. A process that dies in between leaves the column set, the session stays marked as unfinished, and the next Worker applies the ending when it starts.</p>
+<p>The commit that ends an execution also writes the status of its open reply, so neither is there without the other, and stores its status version in the execution's <code translate="no">ending_owed</code> column. <code translate="no">settle_ending</code> applies the rest of the ending to the conversation and then clears the column. A process that dies in between leaves the column set, the catalog names the conversation as unfinished, and the next Worker applies the rest when it starts.</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">Part, in order</th><th scope="col">What it does</th></tr></thead>
 <tbody>
 <tr><th scope="row">Live close</th><td>A turn that ends in this process has stored its reply already; its <a href="dispatcher-split.html#completion">close</a> writes the status, marks the slot finishing and sends the last frame. The next two parts check what is there and do the rest, or all of it without a close or if it fails.</td></tr>
-<tr><th scope="row">Reply row</th><td>An open row gets the status of the execution: completed, <code translate="no">error</code>, cancelled or interrupted; <code translate="no">paused</code> when it needs reconciliation. A failed or cancelled chat turn whose message is stored and that has no reply gets one, with the attempt's error text. A completed or interrupted turn never gets one. The selected branch moves only from the message to its reply.</td></tr>
+<tr><th scope="row">Reply row</th><td>The commit gave an open row the status of the execution; one it could not write gets it here: completed, <code translate="no">error</code>, cancelled or interrupted; <code translate="no">paused</code> when it needs reconciliation. A failed or cancelled chat turn whose message is stored and that has no reply gets one, with the attempt's error text. A completed or interrupted turn never gets one. The selected branch moves only from the message to its reply.</td></tr>
 <tr><th scope="row">Conversation status</th><td>Failed and unread, idle after a stop, otherwise done unless another turn runs. One error frame is sent, only by the call that wrote the failed row, and none after a live close or at startup.</td></tr>
 <tr><th scope="row">Engines</th><td>Goal accounting, and closing a scheduled run that no turn can report. A stopping Worker leaves the ending owed, so the next one decides whether the Goal continues. An interrupted turn that a restart may continue as a new turn waits for that decision: the Goal stays active and goes on with the new turn.</td></tr>
 <tr><th scope="row">Clearing</th><td>Compare-and-set on the version. It writes no event and changes no version.</td></tr>
@@ -457,7 +456,7 @@
 <tr><th scope="row">Repeated</th><td>Each part checks what is already there, so applying an ending again changes nothing</td></tr>
 <tr><th scope="row">Older than 7 days at startup</th><td>Logged and cleared without being applied</td></tr>
 <tr><th scope="row">Deleted conversation</th><td>Nothing is written to it; the engines still release what they held</td></tr>
-<tr><th scope="row">Rows from an earlier release</th><td>Have no such column, which means nothing is owed. That release ignores the column when it reads a newer log, and a log line leaves the column out while nothing is owed.</td></tr>
+<tr><th scope="row">Rows from an earlier release</th><td>Have no such column, which means nothing is owed. A stored row leaves out every column that has its default value, this one too.</td></tr>
 </tbody>
 </table>
 
@@ -487,7 +486,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">execution/agent_journal.py</code></th><td>Versioned Agent state payload, written as lines of the session log</td></tr>
+<tr><th scope="row"><code translate="no">execution/turn_record.py</code></th><td>What a turn has done, <a href="../session/conversation-record.html#turn">written in its reply</a></td></tr>
+<tr><th scope="row"><code translate="no">execution/function_steps.py</code></th><td>The steps of a durable function, in the record of its conversation</td></tr>
 <tr><th scope="row"><code translate="no">execution/admission_input/job_input.py</code></th><td>A Job's strict admission input envelope</td></tr>
 <tr><th scope="row"><code translate="no">execution/run_control/</code></th><td>Bound session and execution, cancellation tokens, live owners and grace period, exact cancel and child admission</td></tr>
 <tr><th scope="row"><code translate="no">conversation/run_control</code></th><td>The turn side: turn tokens, cancel events, active exec runtimes</td></tr>
@@ -560,7 +560,7 @@
 <tr><th scope="row">Clients</th><td>Clients send a stop once. The page says "Stopped." when the execution's own frame reports it cancelled, not on the command's answer. A Stop on a turn the page knows by id but not by version goes out at once.</td></tr>
 <tr><th scope="row">What the Worker announces</th><td>On connect the Worker sends <code translate="no">worker_capabilities</code>: <code translate="no">cancel_ignores_version</code> (a stop is never refused as stale) and <code translate="no">cancel_by_request</code> (a stop may name a send). The terminal UI and <code translate="no">--print</code> resend a stale-refused stop, and name a send, only by what the Worker on their socket announced; an older Worker or remote server keeps the old behaviour.</td></tr>
 <tr><th scope="row">A stop before the id</th><td>A stop pressed before the client knows the turn's execution names the send: its <code translate="no">session_id</code> and <code translate="no">client_request_id</code>, which admission records with the execution, one execution per send in a session. One store transaction decides. If the send was admitted, its execution is stopped like any other. The page, the terminal UI and <code translate="no">--print</code> send it this way. A new terminal conversation gets its id when its first message is sent, as a page draft does.</td></tr>
-<tr><th scope="row">A stop mark</th><td>A stop of a send not yet admitted is written to the conversation's run log as a mark, answered <code translate="no">marked</code>. The send's admission takes it, and the turn ends cancelled when it activates, before an owner is leased, with its reply written as stopped before it started. A mark outlives a Worker restart and lapses after ten minutes.</td></tr>
+<tr><th scope="row">A stop mark</th><td>A stop of a send not yet admitted is written to the conversation's record as a mark, answered <code translate="no">marked</code>. The send's admission takes it, and the turn ends cancelled when it activates, before an owner is leased, with its reply written as stopped before it started. A mark outlives a Worker restart and lapses after ten minutes.</td></tr>
 <tr><th scope="row">Model errors and tool outcomes</th><td>Known model errors and aborts get response records. Unknown tool outcomes stay unresolved; the History label does not clear them.</td></tr>
 <tr><th scope="row">Forks</th><td>Forks validate the saved point, immutable revision and permission. Program, model or tool contract changes keep their independent review.</td></tr>
 <tr><th scope="row">Jobs</th><td>For Jobs, <code translate="no">job_id</code> equals <code translate="no">execution_id</code>. Resource allocation stays separate from execution state.</td></tr>

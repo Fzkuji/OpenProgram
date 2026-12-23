@@ -163,17 +163,6 @@ def current_anchor() -> Optional[str]:
     return raw if raw and raw != "ROOT" else None
 
 
-def _ledger(session_id: str):
-    try:
-        from openprogram.state.store.current import current_store
-        db = current_store()
-        if not db._session_dir(session_id).exists():  # noqa: SLF001 - as todos.json
-            return None
-        return db.state_file(session_id, LEDGER_FILE)
-    except Exception:
-        return None
-
-
 def _ledger_file(session_id: str) -> Optional[Path]:
     try:
         from openprogram.state.store.current import current_store
@@ -202,12 +191,12 @@ def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float, set[str
     try:
         from openprogram.state.store.current import current_store
         store = current_store()
-        chain = store.get_branch(session_id, anchor) or []
+        chain = store.get_branch_ids(session_id, anchor)
     except Exception:
         return None
     if not chain:
         return None
-    branch_ids = {message.get("id") for message in chain if message.get("id")}
+    branch_ids = set(chain)
     since = 0.0
     covered_ids: set[str] = set()
 
@@ -226,14 +215,14 @@ def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float, set[str
 
     # A summary the line itself passes through is in effect whatever of the
     # turns it covers is left on the line.
-    for message in chain:
-        if str(message.get("id") or "").startswith("summary_"):
-            _collect_summary(message, on_line=True)
+    for message_id in chain:
+        if message_id.startswith("summary_"):
+            _collect_summary(store.get_node(session_id, message_id), on_line=True)
 
-    # Compaction summaries are spliced as side branches, so also scan session nodes
-    # for active summaries whose covers_ids intersect this branch.
+    # Compaction summaries are spliced as side branches, so look too at those
+    # whose covers_ids intersect this branch.
     try:
-        nodes = store.get_nodes(session_id) or []
+        nodes = store.graph(session_id).summaries()
     except Exception:
         nodes = []
     for node in nodes:
@@ -259,11 +248,6 @@ def record_baseline(session_id: str, env: str, path: str, digest: str, size: int
     with _lock:
         with _ledger_file_lock(ledger_path):
             ledger_path.parent.mkdir(parents=True, exist_ok=True)
-            if not ledger_path.exists():
-                legacy = _ledger(session_id)
-                legacy_lines = _ledger_lines(legacy) if legacy is not None else []
-                if legacy_lines:
-                    _write_ledger_lines(ledger_path, legacy_lines[-LEDGER_LIMIT:])
             with open(ledger_path, "a", encoding="utf-8") as handle:
                 handle.write(encoded)
             try:
@@ -299,13 +283,6 @@ def _write_ledger_lines(path: Path, lines: list[str]) -> None:
             os.unlink(tmp)
 
 
-def _ledger_lines(ledger) -> list[str]:
-    try:
-        return [line for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except FileNotFoundError:
-        return []
-
-
 def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optional[dict]]:
     """``(tracked, record)``: whether the branch's history decides (a turn
     is in flight on a recorded line) and, if so, the newest record of
@@ -322,11 +299,7 @@ def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optiona
     import json
     found = None
     with _lock:
-        if ledger_path.exists():
-            lines = _read_raw_lines(ledger_path)
-        else:
-            legacy = _ledger(session_id)
-            lines = _ledger_lines(legacy) if legacy is not None else []
+        lines = _read_raw_lines(ledger_path)
     for raw in lines:
         try:
             entry = json.loads(raw)

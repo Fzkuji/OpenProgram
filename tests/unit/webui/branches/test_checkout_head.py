@@ -47,7 +47,6 @@ def server(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(srv, "_sessions", {SID: {"id": SID, "messages": []}})
     monkeypatch.setattr(srv, "_sessions_lock", threading.Lock())
     monkeypatch.setattr(srv, "_is_selected_run_active", lambda sid: state["running"])
-    monkeypatch.setattr(srv, "_invalidate_messages", lambda sid: None)
     monkeypatch.setattr(srv, "_save_session", lambda sid: None)
     monkeypatch.setattr(srv, "refresh_context_stats", lambda sid: None)
     return state

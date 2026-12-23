@@ -15,6 +15,8 @@
  * Legacy rows (from before the same-session refactor) carry a foreign
  * ``session_id`` and fall back to navigating to that session.
  */
+import { branchRows, useBranchLists } from "@/lib/chat/branch-lists";
+import { conversationDetails } from "@/lib/chat/conversation-details";
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Columns2, FileDiff } from "lucide-react";
@@ -22,14 +24,13 @@ import { ChevronRight, Columns2, FileDiff } from "lucide-react";
 import type { ChatMsg } from "@/lib/session-store";
 
 import { selectRow, selectViewRows, useSessionStore } from "@/lib/session-store";
-import { isAgentRunning } from "@/lib/chat/transcript/row-status";
+import { isAgentRunning } from "@/lib/chat/transcript/model/row-status";
 import { agentCardLive, agentCardState, costOf, taskWords, type AgentCardState } from "@/lib/chat/transcript/agent-card";
 import { onFindReveal } from "@/lib/chat/transcript/conversation-find";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { useTranslation } from "@/lib/i18n";
 import { hasPrimaryModifier } from "@/lib/shortcut-keys";
 import type { JobResourceView } from "@/lib/net/ws/ws-events";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { fetchBranches, openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { fmtUsd } from "@/components/settings/providers/status/model";
@@ -57,19 +58,6 @@ function wsSend(payload: unknown): void {
   sendRuntimeCommand(payload);
 }
 
-interface BranchRow {
-  head_msg_id: string;
-  name?: string;
-  active?: boolean;
-}
-
-/** Branch rows for a session. `runtimeState._branchesByConv` is typed
- *  loosely (`unknown[]`) because `fetchBranches` fills it; this narrows
- *  to the shape the card reads. */
-function branchRows(sessionId: string): BranchRow[] {
-  return (runtimeState._branchesByConv[sessionId] as BranchRow[]) || [];
-}
-
 function _branchNameFor(
   sessionId: string | null | undefined,
   headId: string,
@@ -86,13 +74,7 @@ function _activeHeadId(sessionId: string | null | undefined): string {
   // the UI uses to label the topbar chip / Branches panel HEAD pill.
   const active = branchRows(sessionId).find((b) => b.active);
   if (active?.head_msg_id) return active.head_msg_id;
-  // TODO(store-migration): head_id is a heavy field not carried in
-  // ConvSummary, so this still reads runtimeState.conversations. Migrate
-  // once head_id is surfaced through the store (or the branch list alone).
-  const conv = runtimeState.conversations[sessionId] as
-    | { head_id?: string }
-    | undefined;
-  return conv?.head_id || "";
+  return conversationDetails(sessionId).head_id || "";
 }
 
 function _matchesFollowupJob(
@@ -235,7 +217,6 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
   const targetHead = attach.head_id || "";
   const label = (attach.label || "").trim();
   const headTag = targetHead ? targetHead.slice(0, 8) : "";
-  const hasEmbedStats = typeof attach.embed_count === "number" && attach.embed_count > 0;
   const sameSession =
     !!targetSessionId && targetSessionId === currentSessionId;
   // A question the agent stopped at is asked in this conversation; the
@@ -253,43 +234,13 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
   useEffect(() => onFindReveal(msg.id, () => setExpanded(true)), [msg.id]);
   // If the chat is already on the branch the card points at, drop
   // the Switch button — there's nowhere to switch to. Drive this off
-  // the same active-head signal the topbar chip uses so the two stay
-  // in sync. Re-evaluate on the ``branches-updated`` window event
-  // (dispatched by the BranchesPanel shim when the WS layer pushes a
-  // fresh branch list) so checkout outside this card still updates
-  // the indicator. Cross-session legacy attaches always show "Open".
-  const [activeHead, setActiveHead] = useState(() =>
-    _activeHeadId(currentSessionId),
-  );
-  // Independent tick so even when activeHead doesn't change, the
-  // card still re-renders on branches-updated — that's how
-  // _branchNameFor() picks up the freshly-loaded branch list and
-  // swaps the hex tip id for the real branch name.
-  const [, setBumpsTick] = useState(0);
-  useEffect(() => {
-    function refresh() {
-      setActiveHead(_activeHeadId(currentSessionId));
-      setBumpsTick((t) => t + 1);
-    }
-    function onPeerBranches(e: Event) {
-      const sid = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
-      if (sid && sid === targetSessionId) setBumpsTick((t) => t + 1);
-    }
-    refresh();
-    window.addEventListener("branches-updated", refresh);
-    window.addEventListener("peer-branches-updated", onPeerBranches);
-    return () => {
-      window.removeEventListener("branches-updated", refresh);
-      window.removeEventListener("peer-branches-updated", onPeerBranches);
-    };
-  }, [currentSessionId, targetSessionId]);
+  // the conversation's branch list, so a checkout outside this card still
+  // updates it. Cross-session legacy attaches always show "Open".
+  const activeHead = useBranchLists(() => _activeHeadId(currentSessionId));
 
   useEffect(() => {
     if (sameSession || !targetSessionId || !targetHead) return;
-    if (runtimeState._branchesByConv[targetSessionId]) return;
-    void fetchBranches(targetSessionId).then(() => {
-      setBumpsTick((t) => t + 1);
-    });
+    void fetchBranches(targetSessionId);
   }, [sameSession, targetSessionId, targetHead]);
   const alreadyHere =
     sameSession && !!targetHead && activeHead === targetHead;
@@ -342,7 +293,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
       : text("Spawned", "已创建子任务");
   // Prefer the manual `attach.label`, then the looked-up branch name in
   // `targetSessionId`, then a short hex tip.
-  const lookedUpName = _branchNameFor(targetSessionId || currentSessionId, targetHead);
+  const lookedUpName = useBranchLists(() => _branchNameFor(targetSessionId || currentSessionId, targetHead));
   const sourceName = (label || lookedUpName || (targetHead ? targetHead.slice(0, 8) : "")) || text("(branch)", "（分支）");
   const subtitle = sameSession
     ? text("source branch", "源分支")
@@ -416,9 +367,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
           {isManual ? (
             <div className="attach-card-footer">
               <span className="attach-card-status">
-                {hasEmbedStats
-                  ? text("Will be expanded into your next message", "会展开到你的下一条消息中")
-                  : text("Will be included in your next message", "会包含在你的下一条消息中")}
+                {text("Will be included in your next message", "会包含在你的下一条消息中")}
               </span>
             </div>
           ) : null}

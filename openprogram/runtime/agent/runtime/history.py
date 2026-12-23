@@ -66,11 +66,10 @@ class HistoryOperations:
                 return {"metadata": model_side(held, name=tool_name, input=arguments)}
 
             graph = store.load()
-            for node in graph.nodes.values():
+            for node in graph.called_by(parent_node_id):
                 metadata = node.metadata or {}
                 if (
-                    node.caller == parent_node_id
-                    and (
+                    (
                         metadata.get("tool_call_occurrence_id") == identity
                         if occurrence_id
                         else metadata.get("tool_call_id") == tool_call_id
@@ -163,9 +162,9 @@ class HistoryOperations:
             return
 
     def _skills_key(self) -> object:
-        """Normalize the constructor's ``skills`` argument into a cache key.
+        """Normalize the constructor's ``skills`` argument.
 
-        None / False → ``()``. True → ``True`` (the four external sources).
+        None / False → ``()``. True → ``True`` (what the conversation offers).
         list → the tuple of directories, read instead of those sources.
         """
         cfg = self._skills_config
@@ -181,25 +180,22 @@ class HistoryOperations:
 
         Same loader and same renderer as the chat path's ``capabilities``
         component (the skills extension, through ``extension_link``) — one
-        registry, one listing format. Cached per config so repeat exec() calls don't
-        rescan unless it changes. Empty string when skills are disabled or
+        registry, one listing format. Listed on every call: one Runtime serves
+        conversations of several projects, and the loader reads the files again
+        only when one changed. Empty string when skills are disabled or
         no SKILL.md files were found, so callers can concatenate freely.
         """
         key = self._skills_key()
-        if self._skills_cache_key == key:
-            return self._skills_prompt_block
         from openprogram.runtime import extension_link
 
         source = extension_link.skills() if key else None
         if source is None:
             skills = []
         elif key is True:
-            skills = source.list_skills()
+            skills = extension_link.offered_skills()
         else:
             skills = source.load_skills(key)
-        self._skills_prompt_block = source.format_skills_for_prompt(skills) if source else ""
-        self._skills_cache_key = key
-        return self._skills_prompt_block
+        return source.format_skills_for_prompt(skills) if source else ""
 
 
     def _render_history_messages(self, content, context=None, model=None) -> Optional[list]:
@@ -271,14 +267,8 @@ class HistoryOperations:
             if head_id is None and context.head_id is not None:
                 head_id = context.head_id
             if head_id is None:
-                head_id = (
-                    max(
-                        graph.nodes.values(),
-                        key=lambda n: n.seq,
-                    ).id
-                    if graph.nodes
-                    else None
-                )
+                last = graph.last()
+                head_id = None if last is None else last.id
             read_ids = render_context(
                 graph,
                 head_id=head_id,

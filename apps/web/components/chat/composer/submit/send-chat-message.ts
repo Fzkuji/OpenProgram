@@ -1,11 +1,12 @@
 "use client";
 
+import { sendStops } from "@/lib/chat/run/stop-records";
 import type { PastedTextElement } from "@/lib/chat/send/paste-elements";
 import { traceThemeEvent } from "@/lib/prefs/appearance/theme-pref";
 import { surfaceOriginForChat } from "@/lib/desktop/desktop-bridge";
-import { getSocket, runtimeState } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { setWelcomeVisible } from "@/lib/runtime-bridge/helpers";
-import { setRunning } from "@/lib/runtime-bridge/ui";
+import { setRunning } from "@/lib/chat/run/run-slot";
 import { useSessionStore } from "@/lib/session-store";
 import {
   registerChatSender,
@@ -53,10 +54,10 @@ import { applicationNote } from "@/lib/chat/send/application-notes";
  * What still rides `window.*`:
  *   - `setWelcomeVisible(false)` — hides the React <WelcomeScreen />
  *     immediately (before the ack round-trip).
- *   - `setRunning(true)` — legacy run flag (runtime-bridge/ui.ts).
+ *   - `setRunning(true)` — the conversation's running slot (lib/chat/run/run-slot.ts).
  *
  * The ack-pairing reservations live in `lib/chat/send/pending-user-text` (also
- * read by `lib/net/ws/chat-stream.ts` and `lib/runtime-bridge/session/chat-handlers.ts`),
+ * read by `lib/net/ws/chat-stream.ts` and `lib/net/ws/frames/chat.ts`),
  * and the first-message channel attach reads `draftChannelChoiceHost`
  * (lib/runtime-bridge/actions/draft-channel-choice) — neither rides `window`.
  */
@@ -76,9 +77,6 @@ export interface ChatAttachment {
   filename?: string;
   /** Internal provenance used by the web backend's path-marker rewrite. */
   source_path?: string;
-  /** Original bytes/type when the displayed model image was resized. */
-  original_data?: string;
-  original_media_type?: string;
 }
 
 interface SendMessageBridgeArgs {
@@ -226,8 +224,7 @@ export function sendChatMessage({
   const ownsFocusedShell = () => {
     const focused = useSessionStore.getState();
     return !background && sessionId === (
-      focused.activeChatKey ?? focused.currentSessionId
-      ?? runtimeState.currentSessionId ?? null
+      focused.activeChatKey ?? focused.currentSessionId ?? null
     );
   };
   // A recording is a separate payload even when it has no inline files.
@@ -300,7 +297,6 @@ export function sendChatMessage({
     client_request_id: requestId,
     expected_branch_id: selected,
     ...sentControls(sessionId, draftSettings, { thinking, webSearchEnabled }),
-    exec_thinking_effort: runtimeState._execThinkingEffort ?? undefined,
     permission_mode: permissionMode,
   };
   const invocation = draftSettings?.agentInvocation;
@@ -354,10 +350,6 @@ export function sendChatMessage({
       media_type: a.media_type,
       ...(a.filename ? { filename: a.filename } : {}),
       ...(a.source_path ? { source_path: a.source_path } : {}),
-      ...(a.original_data !== undefined ? { original_data: a.original_data } : {}),
-      ...(a.original_media_type !== undefined
-        ? { original_media_type: a.original_media_type }
-        : {}),
     }));
   }
   // First message of a brand-new conversation: attach the channel
@@ -367,8 +359,8 @@ export function sendChatMessage({
     ? draftChannelChoiceFor(draftChannelChoiceHost, sessionId)
     : (draftChannelChoiceHost._pendingChannelChoice ?? null);
   const pendingFirstTurn = sessionId
-    ? sessionId !== runtimeState.currentSessionId
-    : !runtimeState.currentSessionId;
+    ? sessionId !== useSessionStore.getState().currentSessionId
+    : !useSessionStore.getState().currentSessionId;
   if (pendingFirstTurn && channelChoice?.channel) {
     payload.channel = channelChoice.channel;
     payload.account_id = channelChoice.account_id || "";
@@ -429,7 +421,7 @@ export function sendChatMessage({
     watchAdmission(sessionId, requestId, transport, () => {
       if (getPendingUserRequestId(sessionId) !== requestId
         || getSocket() !== ws || ws.readyState !== WebSocket.OPEN
-        || runtimeState._optimisticStops[sessionId] || selectedSendBranch(sessionId) !== selected) return;
+        || sendStops[sessionId] || selectedSendBranch(sessionId) !== selected) return;
       const owner = useSessionStore.getState().runningTasks[sessionId];
       if (owner?.client_request_id !== requestId || owner.execution_id || owner.msg_id) return;
       try {
@@ -463,12 +455,11 @@ export function sendChatMessage({
   // button). A background turn must not flip it — the focused chat isn't the
   // one running. Per-session run state still lands via the store's
   // `setRunningTaskFor` on chat_ack, which is what the peer pane reads.
-  // The legacy setter also writes the runtime's focused session. During a
-  // focus hand-off it can lag the React key; the keyed task above is enough
-  // until those identities agree, and must never create a task in another chat.
-  if (ownsFocusedShell() && (
-    !runtimeState.currentSessionId || runtimeState.currentSessionId === sessionId
-  )) setRunning(true);
+  // `setRunning` writes the task of the current conversation, which can lag
+  // the shown chat for a moment; the keyed task above is enough until both
+  // agree, and must never create a task in another chat.
+  const current = useSessionStore.getState().currentSessionId;
+  if (ownsFocusedShell() && (!current || current === sessionId)) setRunning(true);
   return true;
 }
 

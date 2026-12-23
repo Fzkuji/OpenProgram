@@ -156,7 +156,7 @@
 <tr><th scope="row">结果</th><td>任务记录（<code translate="no">task_runs</code>，最近 20 次）里有这次运行时以它为准；否则看执行的状态和回答，判断方式与 <code translate="no">run_finish</code> 在运行结束时相同。结束了的运行只判断一次并保留。</td></tr>
 <tr><th scope="row">原因</th><td>由运行的 <code translate="no">reason_code</code> 和运行时长生成，中英文各一份：<code translate="no">agent_runner_error</code>、<code translate="no">time_limit</code>、<code translate="no">owner_lost_before_checkpoint</code>、<code translate="no">unfinished_before_session_logs</code>、<code translate="no">scheduled_run_start_failed</code>，其余是简单的“失败”“被停止”或“运行 … 后被截断”</td></tr>
 <tr><th scope="row">花费</th><td>记在运行的执行和它的助手 Job 上的模型调用。调用还没记执行时保存的那些，算给当时这个对话里正在进行的运行。</td></tr>
-<tr><th scope="row">页面读取</th><td><code translate="no">GET /api/session/{id}/activity/tasks/{task}?filter=all|unfinished|notified&amp;offset=&amp;limit=</code>：计数、最近 24 次、花费和一页运行。在有 177 次运行的对话上，对话已在内存时约 26 ms；对话还没载入时第一次约 0.6 秒。进入页面、收到 <code translate="no">op:execution-update</code> 和 <code translate="no">op:job-status</code> 时，以及收到 <code translate="no">runs</code> 和 <code translate="no">work</code> 变化帧时读取；刷新按 ID 替换最新的几行。</td></tr>
+<tr><th scope="row">页面读取</th><td><code translate="no">GET /api/session/{id}/activity/tasks/{task}?filter=all|unfinished|notified&amp;offset=&amp;limit=</code>：计数、最近 24 次、花费和一页运行。在有 177 次运行的对话上，对话的运行已在内存时约 26 ms。进入页面、收到 <code translate="no">op:execution-update</code> 和 <code translate="no">op:job-status</code> 时，以及收到 <code translate="no">runs</code> 和 <code translate="no">work</code> 变化帧时读取；刷新按 ID 替换最新的几行。</td></tr>
 </tbody>
 </table>
 <p>为什么一行：每小时运行的任务有几百次运行，每次一行、或者每条线一行，会把读者真正在用的代理埋掉。<a href="../../runtime/always-on-agents.zh.html">常驻设计</a>对比的同类产品都是一个任务列一次、历史放在它自己的页面：</p>
@@ -180,6 +180,7 @@
 <tbody>
 <tr><th scope="row">首次打开</th><td>各组按上次读到的内容画。agent 在工作图的运行读到之前什么都不画：读到后是工作图，对话没有运行时是主代理那一行。</td></tr>
 <tr><th scope="row">再回来</th><td>四项读取（未结束的执行、程序和调用、助手名单、会话事务）按会话保留到页面关闭（<code translate="no">lib/execution/activity-reads.ts</code>），回到这个 tab 或切回这个会话时第一帧就画出来。执行和助手名单在新鲜时不重读：期间连接一直在、读取开始后没有 <code translate="no">op:execution-update</code>、<code translate="no">op:job-status</code> 或 <code translate="no">processes</code> 变化，与读了多久无关。会话事务每次都重读。</td></tr>
+<tr><th scope="row">运行有变化</th><td>帧里写明哪些会话显示这次运行，其他会话什么也不读。运行的状态、尝试和可用操作都没变时，版本直接取自帧，只有显示它的分支重读运行。帧里出现面板没有的调用时才读程序；运行属于子代理时才读名单。</td></tr>
 <tr><th scope="row">问的分支变了</th><td>留着的读取问的是别的分支，或者问过的分支之后又有了回复，就不算新鲜。新的读取回来之前它仍然画着：答案用分支的 ID 指明分支，不用它的最后一条消息。</td></tr>
 <tr><th scope="row">显示期间</th><td>执行在上述事件、重连、获得焦点和窗口重新显示时读取，最多每秒一次，不按定时器读。读取失败后隔 2、4、8 …… 秒重试，最长 30 秒。</td></tr>
 <tr><th scope="row">失败</th><td>什么也不说。已读到的内容保留；从没读到的运行记录位置留空，同时继续重试（<a href="../page-loading-performance.zh.html#no-waiting-text">等待不配文字</a>）。</td></tr>

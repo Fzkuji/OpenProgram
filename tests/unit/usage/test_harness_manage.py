@@ -17,7 +17,7 @@ from openprogram.models.usage.harnesses import agy, manage
 from openprogram.models.usage.harnesses.store import Store
 from openprogram.state.store import SessionStore
 from openprogram.state.store.session.external_import import app_removals
-from openprogram.state.store.session.external_import.ledger import Ledger
+from tests.support.sources import put_entry
 
 SID = "3f1c2a40-1111-4d1e-9a52-3c0f6e1d8b21"
 THREAD = "019a0000-aaaa-7bbb-8ccc-000000000001"
@@ -287,17 +287,15 @@ def test_the_synced_conversation_is_archived_while_in_the_trash(homes, tmp_path)
     try:
         store.create_session("local_1", "main", title="fix the login", source="claude-code",
                              imported_from={"agent": "claude-code", "source_id": SID})
-        ledger = Ledger(tmp_path / "ledger")
-        ledger.put("claude-code", SID, {"session_id": "local_1", "turns": 1})
-        ledger.save()
+        put_entry(store, "local_1", "claude-code", SID, {"turns": 1})
 
-        [entry] = manage.delete("claude_code", [SID], store=store, ledger_root=tmp_path / "ledger")["moved"]
+        [entry] = manage.delete("claude_code", [SID], store=store)["moved"]
         row = store.get_session("local_1")
         assert row["archived"] and row["imported_from"][app_removals.FLAG]
 
         # The app shows it (a stray file at its place): the sync leaves it archived while in the trash.
         assert app_removals.in_trash() == {f"claude-code:{SID}"}
-        app_removals.follow(store, tmp_path / "ledger", {"claude-code": lambda source_id, entry: False})
+        app_removals.follow(store, {"claude-code": lambda source_id, entry: False})
         assert store.get_session("local_1")["archived"]
 
         manage.restore(entry["key"], store=store)

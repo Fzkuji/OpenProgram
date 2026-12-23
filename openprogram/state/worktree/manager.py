@@ -135,24 +135,20 @@ def _slugify(name: str, default: str) -> str:
     return (cleaned[:32] or default).lower()
 
 
-def _sessions_git_root() -> Path:
-    """Directory that OpenProgram uses for its own conversation storage,
-    ``<state>/projects``. Worktrees MUST NOT be created inside this tree.
+def _own_storage() -> tuple[Path, ...]:
+    """The directories OpenProgram keeps conversations and projects in, today's
+    and the one of converted conversations. Worktrees MUST NOT be created inside.
     """
-    return state_paths.get_state_dir() / "projects"
+    state = state_paths.get_state_dir()
+    return tuple(state / name for name in ("conversations", "projects", "conversations-before"))
 
 
 def _is_inside_sessions_dir(path: Path) -> bool:
-    sessions_root = _sessions_git_root().resolve()
     try:
         path = path.resolve()
     except Exception:
         path = path.absolute()
-    try:
-        path.relative_to(sessions_root)
-        return True
-    except ValueError:
-        return False
+    return any(path.is_relative_to(root.resolve()) for root in _own_storage())
 
 
 def _worktrees_root() -> Path:
@@ -206,7 +202,7 @@ class WorktreeManager:
         Raises :class:`WorktreeError` on:
 
           * source_repo is not a git repo (``not_a_git_repo``)
-          * source_repo is inside OpenProgram's session-git tree
+          * source_repo is inside OpenProgram's own storage
             (``worktree_in_sessions_dir``)
           * a worktree with the same branch_name already exists
             (``worktree_exists``)
@@ -228,8 +224,8 @@ class WorktreeManager:
         if _is_inside_sessions_dir(Path(source_repo)):
             raise WorktreeError(
                 "worktree_in_sessions_dir: source_repo must not be under "
-                f"{_sessions_git_root()}; that subtree belongs to "
-                "OpenProgram's session storage."
+                f"{state_paths.get_state_dir()}/conversations or /projects; they belong to "
+                "OpenProgram's own storage."
             )
 
         pr_number: Optional[int] = None
@@ -295,7 +291,7 @@ class WorktreeManager:
             if _is_inside_sessions_dir(path):
                 raise WorktreeError(
                     "worktree_in_sessions_dir: worktree path would land in "
-                    f"{_sessions_git_root()}"
+                    "OpenProgram's own storage"
                 )
             path.parent.mkdir(parents=True, exist_ok=True)
             if path.exists():

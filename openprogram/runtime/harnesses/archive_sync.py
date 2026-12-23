@@ -50,13 +50,14 @@ from openprogram.state.store.session.external_import.model import (
     CODEX,
     CURSOR,
     DEEPSEEK_HARNESS,
+    GEMINI_CLI,
     HERMES,
+    PROVIDER_TO_AGENT,
 )
 
 _log = logging.getLogger(__name__)
 
 SYNC_FIELD = "external_archive_sync"
-GEMINI_CLI = "gemini-cli"
 
 SYNCED = "synced"
 DEFERRED = "deferred"
@@ -68,17 +69,6 @@ MAX_RETRY_TRIES = 20
 _RETRY_BASE_SECONDS = 30.0
 _RETRY_MAX_SECONDS = 300.0
 _ALLOW_IN_TESTS = False
-
-PROVIDER_TO_AGENT: dict[str, str] = {
-    "codex-harness": CODEX,
-    "antigravity-harness": ANTIGRAVITY,
-    "claude-code-harness": CLAUDE_CODE,
-    "deepseek-harness": DEEPSEEK_HARNESS,
-    "cursor-harness": CURSOR,
-    "hermes-harness": HERMES,
-    "gemini-cli-harness": GEMINI_CLI,
-}
-
 
 @dataclass(frozen=True)
 class Target:

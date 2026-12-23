@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 
+from openprogram.state.store.session.conversation_work import run_for_conversation
+
 from .turn_request import _ChatRequest
 from .turn_request import _send_chat_error
 from .turn_repeat import run_admission
@@ -152,7 +154,7 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
     session_id = req.session_id
     if not text.startswith("/"):
         return True
-    _local_res = _resolve_local_command(text, session_id)
+    _local_res = await run_for_conversation(session_id, _resolve_local_command, text, session_id)
     if _local_res is None:
         # A missing registry entry must never send a Goal control to the model.
         if text.split(maxsplit=1)[0].lower() == "/goal":

@@ -27,8 +27,9 @@ import { guiResultNote, isGuiToolCall } from "./gui-tool-view";
 import { summarizeToolGroup, type ToolGroupSummary } from "./tool-group-summary";
 import { useChosenOpen, useOpenText } from "./step-expansion";
 import { McpAppView } from "./mcp-app-view";
+import { useToolProgress } from "@/lib/chat/tool-progress";
 import { spawnFacts } from "@/lib/chat/transcript/owned-children";
-import { isAgentRunning, isStopped } from "@/lib/chat/transcript/row-status";
+import { isAgentRunning, isStopped } from "@/lib/chat/transcript/model/row-status";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Button } from "@/components/ui/button";
 
@@ -585,6 +586,7 @@ export const FunctionStep = memo(function FunctionStep({
   if (!block.truncated && block.result !== heldResult) setHeldResult(block.result);
   const { text } = useTranslation();
   useMachineNames();
+  const progress = useToolProgress(sessionId, block.tool_call_id, !!running && block.result == null);
   const isError = !!block.is_error;
   const outcome = toolOutcome(block, turnStatus, running);
   const cancelled = outcome === "cancelled";
@@ -671,7 +673,7 @@ export const FunctionStep = memo(function FunctionStep({
           : summarizeResult(decodeEscapes(String(result)), text), 90)
         : cancelled ? text("Interrupted", "已中断")
         : unknown ? text("Result unknown", "结果未知")
-        : undefined}
+        : progress ? short(progress, 90) : undefined}
       error={isError || cancelled || unknown}
       running={running || loadingFull}
       meta={fullNote}

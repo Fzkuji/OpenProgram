@@ -4,26 +4,21 @@ Every project, the home project included, owns one folder under the
 state directory::
 
     <state>/projects/
-      projects.json              the project registry
       <project-id>/
+        project.json             name, folder and the rest of the project
         settings.json            project defaults
-        chats/<session-id>/      its conversations
         memory/                  its memory workspace
 
-The home project (id ``default``) holds the conversations that belong to
+The home project (id ``default``) has the conversations that belong to
 no project, and its memory is the personal memory every project reads
-beside its own.
-
-The conversation store keeps its bookkeeping (summary index, location map,
-locks, tombstones) in hidden entries of the same ``projects/`` folder, so
-a listing of it shows only the registry and the project folders.
+beside its own. All conversations lie together in ``<state>/conversations/``
+and each names its project.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 DEFAULT_PROJECT_ID = "default"
-CHATS = "chats"
 MEMORY = "memory"
 SETTINGS = "settings.json"
 LOGO_FILENAMES = {
@@ -50,10 +45,6 @@ def project_dir(project_id: str | None, state: Path | str | None = None) -> Path
     return projects_root(state) / (project_id or DEFAULT_PROJECT_ID)
 
 
-def chats_dir(project_id: str | None, state: Path | str | None = None) -> Path:
-    return project_dir(project_id, state) / CHATS
-
-
 def memory_dir(project_id: str | None, state: Path | str | None = None) -> Path:
     return project_dir(project_id, state) / MEMORY
 
@@ -75,7 +66,7 @@ def logo_path(project_id: str | None, filename: str, state: Path | str | None = 
 
 
 __all__ = [
-    "DEFAULT_PROJECT_ID", "CHATS", "MEMORY", "SETTINGS",
+    "DEFAULT_PROJECT_ID", "MEMORY", "SETTINGS",
     "LOGO_FILENAMES", "LOGO_MIME_BY_NAME", "personal_memory_dir",
-    "projects_root", "project_dir", "chats_dir", "memory_dir", "settings_path", "logo_path",
+    "projects_root", "project_dir", "memory_dir", "settings_path", "logo_path",
 ]

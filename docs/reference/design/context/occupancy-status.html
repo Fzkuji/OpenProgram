@@ -13,7 +13,7 @@
 <tr><th scope="row"><code translate="no">refresh_context_stats</code></th><td>Breakdown and total</td><td>Bumps <code translate="no">_context_rev</code>, sets basis <code translate="no">estimated</code>. Runs after compaction, manual or automatic</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/sessions/{id}/context</code></th><td>Current snapshot</td><td>Reused only while the graph is unchanged</td></tr>
 <tr><th scope="row"><code translate="no">session_context_stats</code></th><td>Last request</td><td>Reused only while HEAD and <code translate="no">_context_rev</code> are both unchanged</td></tr>
-<tr><th scope="row"><code translate="no">_get_messages</code>, <code translate="no">get_branch</code></th><td>Unfolded branch</td><td>Chat history. Occupancy never uses it</td></tr>
+<tr><th scope="row"><code translate="no">get_branch</code></th><td>Unfolded branch</td><td>Chat history. Occupancy never uses it</td></tr>
 </tbody>
 </table>
 <p class="note">Symptom of a cache keyed on HEAD alone: <code translate="no">/compact</code> reports 40.7k while the panel still shows Messages 125k. The summary was stored; the snapshot is old.</p>
@@ -23,8 +23,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Written by</th><td>The turn's end (<code translate="no">_broadcast_context_stats</code>) and every graph change (<code translate="no">refresh_context_stats</code>), compactions that keep HEAD included. Each replaces <code translate="no">context-count.json</code> beside the log with the breakdown and the HEAD it was counted at. The panel's own reads store nothing</td></tr>
-<tr><th scope="row">Fields</th><td><code translate="no">context_head_id</code>, <code translate="no">context_tokens</code>, <code translate="no">context_window</code>, <code translate="no">breakdown</code>: the fields the conversation's row in the index carries, where they move when it exists</td></tr>
+<tr><th scope="row">Written by</th><td>The turn's end (<code translate="no">_broadcast_context_stats</code>) and every graph change (<code translate="no">refresh_context_stats</code>), compactions that keep HEAD included. Each replaces <code translate="no">context-count.json</code> in the conversation's folder with the breakdown and the HEAD it was counted at. The panel's own reads store nothing</td></tr>
+<tr><th scope="row">Fields</th><td><code translate="no">context_head_id</code>, <code translate="no">context_tokens</code>, <code translate="no">context_window</code>, <code translate="no">breakdown</code></td></tr>
 <tr><th scope="row">Opening at that HEAD</th><td><code translate="no">load_session</code> reads the record and counts nothing, and so does the panel when it asks before the conversation is open</td></tr>
 <tr><th scope="row">HEAD moved on along the chain</th><td>Only the messages after the stored HEAD are counted, at most 64, found by walking back from HEAD (<code translate="no">SessionStore.get_branch_since</code>); the result is marked <code translate="no">counted_since</code></td></tr>
 <tr><th scope="row">No usable record</th><td>Another branch, a longer gap, a compaction since (it leaves HEAD where it is and drops the record) or a conversation never counted: the count runs once after the load and is stored. The utility host's backfill (<code translate="no">context_record.backfill</code>) is to do this ahead of the first open</td></tr>
@@ -70,8 +70,9 @@
 <tbody>
 <tr><th scope="row">Normal</th><td>Neutral track, arc coloured by ratio. No suggestion border or state. Click opens the panel</td></tr>
 <tr><th scope="row">Source</th><td>Ring, tooltip and panel headline read one snapshot (<code translate="no">lib/chat/context-occupancy.ts</code>): the session's last <code translate="no">context_stats</code>; before the first one, the panel's cached snapshot (a new chat's estimate, marked est.); with no session, the draft estimate. They never show different numbers</td></tr>
-<tr><th scope="row">Draft becomes session</th><td>The first message's ack makes the draft a session under the draft's own key. The draft estimate is copied into that session's snapshot and its GET <code translate="no">/context</code> starts, so the count and window hold until the session estimate, then <code translate="no">context_stats</code>, replace them; they never drop to 0</td></tr>
-<tr><th scope="row">Branch without a snapshot</th><td>The ring can show the session's latest snapshot while the selected branch loads. The transcript can supply its own breakdown. When that read finishes or fails, the badge checks the current head again and requests missing details from <code translate="no">/context</code> (<code translate="no">hasContextBreakdown</code>). A failed refresh keeps the previous count.</td></tr>
+<tr><th scope="row">Draft becomes session</th><td>The first message's ack makes the draft a session under the draft's own key. The draft estimate is copied into that session's snapshot, so the count and window hold until <code translate="no">context_stats</code> replaces them; they never drop to 0</td></tr>
+<tr><th scope="row">Branch without a snapshot</th><td>The ring can show the session's latest snapshot while the selected branch loads. When the read of the transcript finishes or fails without numbers for the conversation, the badge checks the current head again and reads the numbers alone (<code translate="no">?figures=1</code>). A failed read keeps the previous count.</td></tr>
+<tr><th scope="row">Parts</th><td>A <code translate="no">context_stats</code> frame, a loaded conversation and a read with <code translate="no">figures=1</code> carry the numbers of the ring, at most 1 KB. What the count is made of (the prompt's parts, each tool, the largest messages: about 24 KB) is read from <code translate="no">/context</code> when the panel opens; the read starts as the pointer or the keyboard focus reaches the ring. While the panel is open, a change of the count reads it again. A panel opened later shows the last parts under the new total until its read answers</td></tr>
 <tr><th scope="row">Window unknown</th><td>Empty arc; tooltip and panel headline show tokens only. Category rows keep their share of the total</td></tr>
 <tr><th scope="row">Terminal client</th><td>The bottom bar keeps a window per conversation from <code translate="no">context_stats</code>. A frame whose <code translate="no">context_window</code> is null removes it: the bar shows the token counts without a limit or percentage, as the ring does</td></tr>
 <tr><th scope="row">Compacting</th><td>While the branch's running task is a <code translate="no">compact</code> operation or a turn in its compaction phase (<code translate="no">isCompacting</code>, from <code translate="no">compaction_started</code> to finished or failed): ring busy, panel button disabled</td></tr>
@@ -80,7 +81,7 @@
 </table>
 
 <h2 id="messages">System messages</h2>
-<p>Automatic and manual compaction share one branch in <code translate="no">chat-handlers.ts</code>. Messages are bilingual.</p>
+<p>Automatic and manual compaction share one branch in <code translate="no">frames/context.ts</code>. Messages are bilingual.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Event</th><th scope="col">Text</th></tr></thead>
 <tbody>
@@ -119,7 +120,7 @@
 <tr><th scope="row"><code translate="no">websocket_actions/chat/context_usage.py</code></th><td>Refresh after each measured request, automatic compaction included</td></tr>
 <tr><th scope="row"><code translate="no">routes/files/tree.py</code></th><td><code translate="no">GET /api/sessions/{id}/context</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/components/chat/badges/</code></th><td><code translate="no">context-badge.tsx</code>, <code translate="no">context-breakdown-panel.tsx</code></td></tr>
-<tr><th scope="row"><code translate="no">apps/web/lib/runtime-bridge/session/chat-handlers.ts</code></th><td>Compaction events</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/lib/net/ws/frames/context.ts</code></th><td>Compaction events</td></tr>
 <tr><th scope="row"><code translate="no">apps/cli/src/screens/repl/wsHandlers/handleChatResponse.ts</code></th><td>Terminal bar's window per conversation</td></tr>
 </tbody>
 </table>

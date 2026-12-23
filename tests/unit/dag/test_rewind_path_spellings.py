@@ -348,23 +348,23 @@ def test_a_posix_path_is_recorded_as_given():
 @windows
 def test_a_shell_scan_names_files_by_the_drive_letter_the_tools_use(work, monkeypatch):
     """Resolving links turns a mapped or substituted drive into what it stands for."""
-    from openprogram.state.store.snapshot.checkpoint import helpers
+    from openprogram.state.store.snapshot.checkpoint import helpers, workspace_scan
 
-    monkeypatch.setattr(helpers, "resolved_path", lambda _path: r"\\server.invalid\share")
+    monkeypatch.setattr(workspace_scan, "resolved_path", lambda _path: r"\\server.invalid\share")
     files, truncated = helpers._scan_bash_workdir(str(work).lower())
     assert list(files) == [str(work / "a.py")] and not truncated
 
 
 @windows
 def test_the_home_folder_on_a_substituted_drive_keeps_program_folders_closed(work, monkeypatch):
-    from openprogram.state.store.snapshot.checkpoint import helpers
+    from openprogram.state.store.snapshot.checkpoint import helpers, workspace_scan
 
     stands_for = r"\\server.invalid\users"
     (work / "me" / ".codex").mkdir(parents=True)
     (work / "me" / ".codex" / "auth.json").write_text("{}")
     (work / "me" / "note.md").write_text("n")
-    monkeypatch.setattr(helpers, "resolved_path", lambda _path: stands_for)
-    monkeypatch.setattr(helpers.os.path, "realpath", lambda path, **_: (
+    monkeypatch.setattr(workspace_scan, "resolved_path", lambda _path: stands_for)
+    monkeypatch.setattr(workspace_scan.os.path, "realpath", lambda path, **_: (
         stands_for + r"\me" if path == os.path.expanduser("~") else path))
     files, _truncated = helpers._scan_bash_workdir(str(work))
     assert sorted(files) == [str(work / "a.py"), str(work / "me" / "note.md")]

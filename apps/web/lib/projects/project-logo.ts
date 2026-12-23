@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { onStartupReady } from "@/lib/net/startup-ready";
 
 export interface ImageModelOption {
@@ -60,14 +60,13 @@ const CAPABILITIES_TTL_MS = 30_000;
 let cachedCapabilities: ProjectLogoCapabilities | null = null;
 let lastFetchedAt = 0;
 let inFlightCapabilities: Promise<ProjectLogoCapabilities> | null = null;
-const capabilitySubscribers = new Set<(next: ProjectLogoCapabilities) => void>();
+const capabilitySubscribers = new Set<() => void>();
 
 function publishCapabilities(next: ProjectLogoCapabilities): void {
-  cachedCapabilities = next;
   lastFetchedAt = Date.now();
-  for (const subscriber of capabilitySubscribers) {
-    subscriber(next);
-  }
+  if (cachedCapabilities && sameCapabilities(cachedCapabilities, next)) return;
+  cachedCapabilities = next;
+  for (const subscriber of capabilitySubscribers) subscriber();
 }
 
 export async function ensureProjectLogoCapabilities(
@@ -96,6 +95,17 @@ export async function ensureProjectLogoCapabilities(
 const onSharedProjectChanged = (): void => {
   void ensureProjectLogoCapabilities(true);
 };
+
+function subscribeCapabilities(changed: () => void): () => void {
+  if (capabilitySubscribers.size === 0) window.addEventListener("project-changed", onSharedProjectChanged);
+  capabilitySubscribers.add(changed);
+  return () => {
+    capabilitySubscribers.delete(changed);
+    if (capabilitySubscribers.size === 0) window.removeEventListener("project-changed", onSharedProjectChanged);
+  };
+}
+
+const currentCapabilities = (): ProjectLogoCapabilities => cachedCapabilities ?? EMPTY_CAPABILITIES;
 
 /** Test-only reset for singleton capabilities cache. */
 export function resetProjectLogoCapabilitiesCacheForTest(): void {
@@ -156,44 +166,17 @@ export function useProjectLogoCapabilities(options?: {
   refresh: () => Promise<void>;
 } {
   const deferred = Boolean(options?.deferred);
-  const [capabilities, setCapabilities] = useState<ProjectLogoCapabilities>(
-    () => cachedCapabilities ?? EMPTY_CAPABILITIES,
-  );
-
-  const applyCapabilities = useCallback((next: ProjectLogoCapabilities) => {
-    setCapabilities((prev) => (sameCapabilities(prev, next) ? prev : next));
-  }, []);
+  const capabilities = useSyncExternalStore(subscribeCapabilities, currentCapabilities, () => EMPTY_CAPABILITIES);
 
   const refresh = useCallback(async () => {
     await ensureProjectLogoCapabilities(true);
   }, []);
 
+  // Answers from the cache while it is fresh.
   useEffect(() => {
-    const firstSubscriber = capabilitySubscribers.size === 0;
-    capabilitySubscribers.add(applyCapabilities);
-    if (firstSubscriber && typeof window !== "undefined") {
-      window.addEventListener("project-changed", onSharedProjectChanged);
-    }
-
-    let cancelWait: (() => void) | null = null;
-    if (cachedCapabilities && Date.now() - lastFetchedAt < CAPABILITIES_TTL_MS) {
-      applyCapabilities(cachedCapabilities);
-    } else if (deferred) {
-      cancelWait = onStartupReady(() => {
-        void ensureProjectLogoCapabilities();
-      });
-    } else {
-      void ensureProjectLogoCapabilities();
-    }
-
-    return () => {
-      cancelWait?.();
-      capabilitySubscribers.delete(applyCapabilities);
-      if (capabilitySubscribers.size === 0 && typeof window !== "undefined") {
-        window.removeEventListener("project-changed", onSharedProjectChanged);
-      }
-    };
-  }, [applyCapabilities, deferred]);
+    if (deferred) return onStartupReady(() => { void ensureProjectLogoCapabilities(); });
+    void ensureProjectLogoCapabilities();
+  }, [deferred]);
 
   return { capabilities, refresh };
 }

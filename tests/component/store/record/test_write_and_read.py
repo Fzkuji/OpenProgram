@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from openprogram.host._platform.filesystem import remove_tree
 from openprogram.state.store.record import (
     INPUT, OUTPUT, PRINTED, SEEN_INPUT, SEEN_OUTPUT, NeedsNewer, NewPart, Record, folder_name, open_record, purge)
 from openprogram.state.store.record.files import LARGE
@@ -507,11 +508,21 @@ def test_a_correction_keeps_the_files_that_are_still_named(record: Record) -> No
             w.correct(number, parts={0: NewPart("file", attrs={"file": attached})})
 
 
-def test_only_an_imported_turn_is_corrected(record: Record) -> None:
+def test_a_reply_that_is_over_is_corrected_only_when_it_was_imported(record: Record) -> None:
     node = reply(record, "a")
+    with record.write() as w:
+        w.part(node, "text", "first")
+        w.correct(node, parts={0: NewPart("text", "while it runs")})
+        w.set(node, status="done")
     with pytest.raises(PermissionError):
         with record.write() as w:
             w.correct(node, parts={0: NewPart("text", "x")})
+    assert [part.text for part in record.parts("a")] == ["while it runs"]
+    with record.write() as w:       # what the session store may do for its callers
+        w.correct(node, parts={0: NewPart("text", "x")}, revised=True)
+    found = record.node("a")
+    assert [part.text for part in record.parts("a")] == ["x"] and found is not None
+    assert found.attrs["corrected"] == found.changed
 
 
 # -- other versions ------------------------------------------------------------
@@ -616,3 +627,18 @@ def test_the_sizes_of_calls_that_are_far_apart(record: Record) -> None:
     assert sizes == [0, 4, 8]
     assert [part.node.sizes[OUTPUT] for part in record.parts("b") if part.node is not None] == [
         i for i in range(12) if i % 4]
+
+
+def test_a_file_lies_past_the_260_characters_windows_allows(tmp_path: Path) -> None:
+    folder = Path(str(tmp_path / "d").ljust(200, "d"))
+    one, other = (Record(folder / name, create=True) for name in ("one", "two"))
+    kept = one.keep(b"content", name="a.txt")
+    with one.write() as w:
+        w.file(w.node("u1", "user"), kept)
+    assert len(str(one.files.path(kept.stored))) > 260 and one.files.read(kept.stored) == b"content"
+    other.files.share(kept.stored, one.files)
+    assert other.files.read(kept.stored) == b"content"
+    assert one.files.discard(str(one.files.path(kept.stored))) and other.files.read(kept.stored) == b"content"
+    for record in (one, other):
+        record.close()
+    remove_tree(folder)

@@ -546,6 +546,7 @@ def wrap_with_approval(
         "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_package_owner", "_run_in_worker", "_mcp_server",
         "_runtime_implementation", "_requires_approval", "_accept_edits_safe", "_path_params",
         "_openprogram_mcp_standalone", "_sends_on_behalf", "_mcp_annotations",
+        "_mcp_prompt_instructions",
     ):
         setattr(wrapped, _attr, getattr(agent_tool, _attr, None))
     object.__setattr__(wrapped, "_permission_managed", True)

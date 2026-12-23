@@ -4,17 +4,14 @@ time (see docs/reference/design/runtime/session/storage-consistency.html).
 """
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
-from openprogram.state.store.session.files.session_log import SessionLog
+from openprogram.state.store.record import close_all
 from openprogram.state.store.session.session_store import SessionStore
 
-# Wall-clock-relative for unarchived empty-shell cleanup. Explicit
-# archives are retained indefinitely.
-OLDER = time.time() - 60.0
-NEWER = time.time()
+OLDER = round(time.time() - 60.0, 3)
+NEWER = round(time.time(), 3)     # a record keeps whole milliseconds
 
 
 def _store(tmp_path: Path) -> SessionStore:
@@ -60,8 +57,7 @@ def test_archiving_preserves_activity_time_and_order(tmp_path: Path) -> None:
 
     assert store.get_session("gone")["updated_at"] == NEWER
     assert [r["id"] for r in store.list_sessions()] == ["gone", "keep"]
-    on_disk = SessionLog(tmp_path / "sessions" / "default" / "chats" / "gone").read_meta()
-    assert on_disk["updated_at"] == NEWER
+    assert SessionStore(tmp_path / "sessions").get_session("gone")["updated_at"] == NEWER
 
 
 def test_unarchive_restores_the_session_and_its_messages(tmp_path: Path) -> None:
@@ -83,7 +79,6 @@ def test_unarchive_restores_the_session_and_its_messages(tmp_path: Path) -> None
 def test_archive_flag_survives_a_reload_from_disk(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.set_archived("gone", True)
-    store._flush_index()
 
     reopened = SessionStore(tmp_path / "sessions")
 
@@ -91,12 +86,14 @@ def test_archive_flag_survives_a_reload_from_disk(tmp_path: Path) -> None:
     assert [r["id"] for r in reopened.list_sessions(archived=True)] == ["gone"]
 
 
-def test_archive_flag_survives_an_index_rebuild(tmp_path: Path) -> None:
-    """index.json is a cache — the flag's home is the session's log."""
+def test_archive_flag_survives_a_lost_catalog(tmp_path: Path) -> None:
+    """The catalog is derived; the flag's home is the record."""
     store = _store(tmp_path)
     store.set_archived("gone", True)
-    store._flush_index()
-    store._index_path().unlink()
+    folder = Path(store.catalog.path).parent
+    close_all()
+    for name in folder.glob("catalog.sqlite*"):
+        name.unlink()
 
     reopened = SessionStore(tmp_path / "sessions")
 
@@ -143,8 +140,8 @@ def test_session_removal_handles_windows_readonly_git_objects(tmp_path, monkeypa
     store.create_session('old', 'main', created_at=time.time() - 7200.0,
                          updated_at=time.time() - 7200.0)
     store.close()
-    directory = root / 'default' / 'chats' / 'old'
-    git_object = directory / 'agents' / name
+    directory = store._session_dir('old')
+    git_object = directory / 'workdir' / name
     git_object.parent.mkdir(exist_ok=True)
     git_object.write_bytes(b'object')
     git_object.chmod(0o444)
@@ -156,7 +153,6 @@ def test_old_archives_are_never_deleted_on_startup(tmp_path):
     store = _store(tmp_path)
     store.set_archived("gone", True)
     store.update_session("gone", created_at=1, updated_at=1)
-    store._flush_index()
     reopened = SessionStore(tmp_path / "sessions")
     assert reopened.get_session("gone") is not None
     assert reopened.get_session("gone")["archived"] is True

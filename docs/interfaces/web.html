@@ -307,7 +307,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Kind</th><th scope="col">Handling</th></tr></thead>
 <tbody>
-<tr><th scope="row">Images</th><td>Sent to models with image input; original saved. Up to 32 MiB, reduced to at most 5 MiB to send. Unsupported models reject rather than drop.</td></tr>
+<tr><th scope="row">Images</th><td>Sent to models with image input; original saved. Up to 32 MiB. The model sees at most 2,576 pixels a side and can read a part of the original in full size. Unsupported models reject rather than drop.</td></tr>
 <tr><th scope="row">Text, code, data, PDF, Office, in the App</th><td>Referenced by path, read by tools when needed, not added to the prompt</td></tr>
 <tr><th scope="row">Browser files with no path</th><td>Saved by the backend and referenced there</td></tr>
 <tr><th scope="row">Folder</th><td>Immediate listing only, up to 200 entries or 8 KiB</td></tr>

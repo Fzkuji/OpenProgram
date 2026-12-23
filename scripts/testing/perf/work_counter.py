@@ -12,7 +12,7 @@ Counted are things the code decides and the load of the machine does not:
 ``bytes_read``            bytes read from them
 ``bytes_written``         bytes written to them
 ``fsyncs``                writes waited for until they are on the disk
-``records_folded``        lines of a conversation's log applied to its state
+``nodes_read``            messages, replies and calls read from a conversation's record
 ``sql_statements``        statements SQLite ran
 ``git_processes``         Git started
 ``other_processes``       any other program started
@@ -49,7 +49,7 @@ import time
 
 PRODUCT = str(Path(__file__).resolve().parents[3] / "openprogram") + os.sep
 #: Functions counted by name. A renamed one stops the check instead of counting nothing.
-WATCHED = {"records_folded": ("openprogram.state.store.session.files.session_log", "apply_record")}
+WATCHED = {"nodes_read": ("openprogram.state.store.session.record_form", "call_of_row")}
 #: A source checkout rebuilds its documentation when a page is newer than the site: the
 #: checkout's own matter, a minute of work or none.
 LEFT_OUT = ("openprogram.interfaces.server.routes.docs", "_maybe_rebuild")

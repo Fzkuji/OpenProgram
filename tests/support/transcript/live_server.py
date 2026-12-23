@@ -432,12 +432,6 @@ class LiveChat:
                 session_database.default_db, session_store_module.shared._default_store = restore
                 turn_index._views.clear()
                 turn_index._views.update(views)
-                # A cold store's repairs read as another process's writes here. The
-                # browser's numbered view is unchanged by them; keep its numbering.
-                state = self.sessions.transcript_state(self.session_id)
-                held_view = views.get(self.session_id)
-                if held_view is not None and state is not None and held_view.fingerprint:
-                    held_view.fingerprint = (state[0], *held_view.fingerprint[1:])
                 with self.server._sessions_lock:
                     if held is not None:
                         self.server._sessions[self.session_id] = held
@@ -490,7 +484,7 @@ def live_chat(root: Path) -> Iterator[LiveChat]:
     from openprogram.runtime.execution import AttemptStore, ExecutionStore, RuntimeControlService
     from openprogram.runtime.execution.driver import DriverRegistry
     from openprogram.runtime.execution.event_effects import start_event_effects, stop_event_effects
-    from openprogram.state.store.session.files import session_log
+    from openprogram.state.store.session import change_notices
     from openprogram.state.store.session import session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 
@@ -590,7 +584,6 @@ def live_chat(root: Path) -> Iterator[LiveChat]:
             patch.undo()
             worker_lock.release()
             lock_patch.undo()
-            session_log.claim_main_writer()
             if previous_provider is None:
                 api_registry._registry.pop(_API_NAME, None)
                 api_registry._original_registry.pop(_API_NAME, None)

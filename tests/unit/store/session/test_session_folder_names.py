@@ -1,4 +1,4 @@
-"""A conversation's folder is named after its id, and Windows forbids some characters in it."""
+"""A conversation with any id has a folder and a lock on every system: Windows forbids some characters in a file name."""
 from __future__ import annotations
 
 import os
@@ -6,38 +6,26 @@ import os
 import pytest
 
 from openprogram.programs._host.ui import service as service_module
-from openprogram.state.store.session.files import placement
+from openprogram.state.store.session.files.session_lock import session_lock_path
 from openprogram.state.store.session.session_store import SessionStore
 
-RUN = [{"t": "executions", "row": {"execution_id": "exe_1"}}]
 
-
-@pytest.mark.parametrize("scope", ["app", "trigger"])
-def test_a_scoped_conversation_stores_runs_on_this_system(tmp_path, scope):
+@pytest.mark.parametrize("session_id", ["app:key1", "trigger:key1", "a?b", "a*b", "a|b", 'a"b', "a<b", "a\nb", "a.", "a "])
+def test_a_conversation_with_any_id_is_kept_on_this_system(tmp_path, session_id):
     store = SessionStore(tmp_path / "projects")
-    session_id = placement.scoped_session_id(scope, "key1")
-    store.append_run_rows(session_id, RUN)
-    assert SessionStore(tmp_path / "projects").read_run_rows(session_id) == [RUN]
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Windows folder names have no colon")
-def test_a_stored_conversation_with_a_colon_still_opens(tmp_path):
-    assert placement.scoped_session_id("app", "key1") == "app:key1"
-    store = SessionStore(tmp_path / "projects")
-    store.create_session("app:key1", "main", title="Kept")
+    store.create_session(session_id, "main", title="Kept")
+    store.append_message(session_id, {"id": "u1", "role": "user", "content": "hello"})
     reopened = SessionStore(tmp_path / "projects")
-    assert reopened.get_session("app:key1")["title"] == "Kept"
+    assert reopened.get_session(session_id)["title"] == "Kept"
+    assert [row["id"] for row in reopened.list_sessions(limit=9)] == [session_id]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="POSIX folder names take these characters")
-@pytest.mark.parametrize("session_id", ["a:b", "a?b", "a*b", "a|b", 'a"b', "a<b", "a\nb", "a.", "a "])
-def test_windows_refuses_an_id_no_folder_can_have(tmp_path, session_id):
-    store = SessionStore(tmp_path / "projects")
-    with pytest.raises(ValueError, match="invalid session_id"):
-        store.create_session(session_id, "main")
-    with pytest.raises(ValueError, match="invalid session_id"):
-        store.append_run_rows(session_id, RUN)
-    assert store.get_session(session_id) is None
+@pytest.mark.skipif(os.name != "nt", reason="Windows file names")
+def test_two_ids_with_a_colon_have_a_lock_file_each(tmp_path):
+    """After a colon Windows reads the name of a stream of one file."""
+    for session_id in ("app:key1", "app:key2"):
+        session_lock_path(session_id, tmp_path).touch()
+    assert len(os.listdir(tmp_path / ".locks")) == 2
 
 
 def test_an_application_operation_is_admitted_into_the_run_store(tmp_path, monkeypatch):
@@ -65,4 +53,4 @@ def test_an_application_operation_is_admitted_into_the_run_store(tmp_path, monke
 
     accepted = asyncio.run(submit())
     record = default_store().get_execution(accepted["id"])
-    assert record.session_id == placement.scoped_session_id("app", instance["id"])
+    assert record.session_id == "app:" + instance["id"]

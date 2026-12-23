@@ -11,7 +11,7 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,7 @@ from .files import IN_FILE, is_stored_name
 from .packing import dumps, loads, pack, unpack
 from .record import RECORD, Record, folder_name, id_of, open_record
 from .salvage import DAMAGED, WORK
-from .schema import SIDES
+from .schema import HELD, SIDES
 from .scrub import scrub
 from .write import Write, now
 
@@ -33,6 +33,9 @@ _log = logging.getLogger(__name__)
 #: The old form of the conversations, kept beside the new one until the owner removes it.
 FORMER = "conversations-before"
 _STALE = 24 * 3600
+#: How long a file is held for a node that is still to be written, in milliseconds: a message may wait in a queue.
+_HELD_FOR = 7 * 24 * 3600 * 1000
+_HELD_TOO_LONG = "SELECT 1 FROM item WHERE space=? AND changed<?"
 #: Pages overwritten in one hold of the lock: 8 MB, about 20 ms.
 _SCRUB = 4096
 
@@ -41,8 +44,10 @@ def purge(record: Record, ids: Iterable[str]) -> bool:
     """Take these messages out of the conversation for good, with everything they called and what arrived during them.
 
     What was made from them goes too: summaries that cover one, shortened
-    results, operations, and the items put with ``node=``. ``True`` once no
-    file of this conversation holds the text; until then ``clean()`` goes on.
+    results, operations, and the items put with ``node=``. A message that
+    arrived during one and has its own place on a branch stays there. ``True``
+    once no file of this conversation holds the text; until then ``clean()``
+    goes on.
     A fork has its own copy: :func:`copies_of` names them. The working folder
     and the before-images of edited files are not touched.
     """
@@ -92,8 +97,22 @@ def _forget_mentions(w: Write, gone: set[int]) -> None:
             w.put("op", key, {**value, "state": "purged", "facts": {}})
     for key, cell in w.sql("SELECT key, value FROM item WHERE space='branch' AND value IS NOT NULL").fetchall():
         value = loads(unpack(cell))
-        if value.get("name_from") in gone:
-            w.put("branch", key, {name: part for name, part in value.items() if name not in ("name", "name_from")})
+        if (kept := without_name(value, gone)) != value:
+            w.put("branch", key, kept)
+    first = [] if w.get("field", "_user_titled") else [n for n, in w.sql("SELECT min(n) FROM node WHERE role='user'")]
+    if not gone.isdisjoint(w.get("field", "title_from") or first):      # one nobody typed was made from what was said
+        for key in ("title", "title_from", "_auto_titled", "_title_gen_count"):     # so that it gets another
+            w.put("field", key, None)
+
+
+def without_name(branch: dict[str, Any], gone: Collection[int]) -> dict[str, Any]:
+    """The value of a branch without a name that was made from one of these nodes, also in the name it keeps aside."""
+    made = branch.get("name_from")
+    if made is not None and not set(gone).isdisjoint(made if isinstance(made, list) else [made]):
+        branch = {key: value for key, value in branch.items() if key not in ("name", "name_from")}
+    if isinstance(label := branch.get("label"), dict):
+        branch = {**branch, "label": without_name(label, gone)}
+    return branch
 
 
 def clean(record: Record) -> bool:
@@ -142,8 +161,7 @@ def _clean(record: Record) -> bool:
 def _remove_waiting(record: Record, marks: dict[str, Any]) -> bool:
     """The files no node names any more, what a repair left, and after a purge the old form of the conversation."""
     connection = record._writer()
-    waiting = [stored for stored in marks.get("files") or [] if is_stored_name(stored) and not connection.execute(
-        "SELECT 1 FROM file WHERE stored=?", (stored,)).fetchone()]
+    waiting = [stored for stored in marks.get("files") or [] if is_stored_name(stored) and not _is_named(connection, stored)]
     paths = [record.files.path(stored) for stored in waiting]
     done = True
     if "text" in marks:
@@ -155,8 +173,19 @@ def _remove_waiting(record: Record, marks: dict[str, Any]) -> bool:
     return ("purge" not in marks or _remove(_former_folder(record))) and done
 
 
+def _is_named(db: sqlite3.Connection, stored: str) -> bool:
+    """Whether a node names this file, or it is held for one that is still to be written."""
+    return db.execute("SELECT EXISTS(SELECT 1 FROM file WHERE stored=?1) OR EXISTS("
+                      "SELECT 1 FROM item WHERE space=?2 AND key=?1)", (stored, HELD)).fetchone()[0] == 1
+
+
 def sweep_files(record: Record) -> int:
-    """Remove what writes that never finished left in ``files/``; how many. For the bulk process."""
+    """Remove what writes that never finished left in ``files/``, and what was held and never named; how many.
+    For the bulk process."""
+    late = now() - _HELD_FOR
+    if record.read(lambda db: db.execute(_HELD_TOO_LONG, (HELD, late)).fetchone()):
+        with record.write() as w:
+            w.sql("DELETE" + _HELD_TOO_LONG.removeprefix("SELECT 1"), (HELD, late))
     try:
         names = os.listdir(record.files.folder)
     except FileNotFoundError:
@@ -166,8 +195,7 @@ def sweep_files(record: Record) -> int:
     for name in names:
         path = os.path.join(record.files.folder, name)
         with record._locked():
-            known = is_stored_name(name) and record._writer().execute(
-                "SELECT 1 FROM file WHERE stored=?", (name,)).fetchone()
+            known = is_stored_name(name) and _is_named(record._writer(), name)
             if not known and os.stat(path).st_mtime < before:
                 removed += record.files.discard(path)
     record._used()
@@ -284,33 +312,52 @@ def _remove(folder: Path) -> bool:
 # -- forks ---------------------------------------------------------------------
 
 
+#: The space of a copy whose messages have ids of its own: under ``ids``, the id of each in the first one → its own.
+COPIED = "fork.ids"
+
+
 def copies_of(record: Record, ids: Iterable[str]) -> dict[str, list[str]]:
     """Which other conversations still hold these messages: conversation → message ids.
 
     A fork has its own copy, and so has what it was forked from. A purge asks
     the owner about each one; the deleted ones between them are passed through.
     One that cannot be read now is named with all messages. A message is also
-    held by a summary that was written from it.
+    held by a summary that was written from it. A copy that gave the messages
+    ids of its own (``COPIED``) is asked for those, and named with the ones it
+    was asked about.
     """
     root = Path(record.folder).parent
-    wanted = list(ids)
     found: dict[str, list[str]] = {}
-    seen, todo = {record.session_id}, record.read(_relatives_in)
+
+    def further(db: sqlite3.Connection, here: dict[str, str]) -> list[tuple[str, dict[str, str]]]:
+        """The relatives, each with the ids the messages have there → those asked about."""
+        origin = (reading.item(db, "field", "forked_from") or {}).get("conversation")
+        own = {new: old for old, new in (reading.item(db, COPIED, "ids") or {}).items()}
+        return [(other, {own[id]: asked for id, asked in here.items() if id in own} if own and other == origin else here)
+                for other in _relatives_in(db)]
+
+    def look(db: sqlite3.Connection, here: dict[str, str]) -> tuple[list[tuple[str, dict[str, str]]], list[str]]:
+        copied = reading.item(db, COPIED, "ids")
+        if copied:
+            here = {**{copied[id]: asked for id, asked in here.items() if id in copied},
+                    **{id: asked for id, asked in here.items() if id not in copied}}
+        return further(db, here), [asked for id, asked in here.items() if _holds(db, id)]
+    wanted = {id: id for id in ids}
+    seen, todo = {record.session_id}, record.read(lambda db: further(db, wanted))
     while todo:
-        other_id = todo.pop()
+        other_id, here = todo.pop()
         if other_id in seen:
             continue
         seen.add(other_id)
         try:
-            relatives, held = open_record(other_id, root=root).visit(
-                lambda db: (_relatives_in(db), [id for id in wanted if _holds(db, id)]))
+            relatives, held = open_record(other_id, root=root).visit(lambda db, here=here: look(db, here))
         except Deleted:
             mark = read_json_or_none(root / ".deleted" / folder_name(other_id)) or {}
-            relatives, held = _family(mark.get("forks") or (), mark.get("forked_from")), []
+            relatives, held = [(other, here) for other in _family(mark.get("forks") or (), mark.get("forked_from"))], []
         except FileNotFoundError:
             continue  # its creation never finished
         except (Busy, Damaged, NeedsNewer):
-            relatives, held = [], wanted    # not known, so the owner is asked
+            relatives, held = [], list(here.values())    # not known, so the owner is asked
         todo += relatives
         if held:
             found[other_id] = held

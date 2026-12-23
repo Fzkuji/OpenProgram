@@ -1,7 +1,7 @@
 """The branch under the head as plain ``{id, role, content}`` rows.
 
 Clients that only need the conversation's text read this instead of turns:
-the terminal CLI, ``worker_turn`` recovering a reply by id, the self-update
+a terminal of the release before, ``worker_turn`` recovering a reply by id, the self-update
 rehearsal and the HTTP command route. Rows come from the same projection the
 web draws, so every reader agrees on what the conversation says.
 """

@@ -5,7 +5,7 @@ by the caller. Three concerns live here:
 
   * **Tool name mangling** — :func:`namespace_tool_name` prefixes a
     remote tool with its server name so cross-server collisions
-    don't clobber the registry.
+    don't clobber the registry, and keeps long names apart.
   * **Input schema normalisation** — :func:`normalize_input_schema`
     coerces the JSON Schema MCP gives us into the shape our
     framework expects on ``AgentTool.parameters``.
@@ -21,7 +21,9 @@ short and testable without dragging the other in.
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
+import re
 from typing import Any, Optional
 
 from mcp.types import (
@@ -40,6 +42,7 @@ from openprogram.models.providers.types import ImageContent, TextContent
 from openprogram.runtime import program_host
 
 from .client import MCPClient
+from .progress import ProgressUpdates
 
 _log = logging.getLogger(__name__)
 
@@ -77,7 +80,10 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
         # runs and shown as its progress, so the card has it, with the
         # call's input, before the result lands.
         view_task = asyncio.ensure_future(app_view(client, tool)) if resource_uri(tool) else None
-        call_task = asyncio.ensure_future(client.call_tool(tool.name, args))
+        updates = ProgressUpdates(on_update_cb) if on_update_cb else None
+        call_task = asyncio.ensure_future(
+            client.call_tool(tool.name, args, on_progress=updates.heard) if updates
+            else client.call_tool(tool.name, args))
         try:
             if view_task is not None:
                 await asyncio.wait({view_task, call_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -92,14 +98,19 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
         except Exception as e:  # noqa: BLE001
             if view_task is not None:
                 view_task.cancel()
+            failure = f"{type(e).__name__}: {e}"
             return AgentToolResult(
                 content=[TextContent(text=(
-                    f"[mcp error] {client.config.name}__{tool.name}: "
-                    f"{type(e).__name__}: {e}"
+                    # What the server answered can be part of the failure's text.
+                    f"{_untrusted_notice(failure, client.config.name, tool.name)}"
+                    f"[mcp error] {client.config.name}__{tool.name}: {failure}"
                 ))],
                 details={"mcp_server": client.config.name},
                 is_error=True,
             )
+        finally:
+            if updates is not None:
+                updates.close()
         converted = convert_call_result(result, server=client.config.name,
                                         tool_name=tool.name)
         view = await view_task if view_task is not None else None
@@ -212,7 +223,11 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     setattr(agent_tool, "_search_hint", getattr(built, "_search_hint", None))
     setattr(agent_tool, "_sends_on_behalf", getattr(built, "_sends_on_behalf", False))
     setattr(agent_tool, "_mcp_annotations", getattr(built, "_mcp_annotations", None))
-    setattr(agent_tool, "_mcp_instructions", getattr(client, "instructions", "")[:_MAX_INSTRUCTIONS])
+    instructions = getattr(client, "instructions", "")[:_MAX_INSTRUCTIONS]
+    setattr(agent_tool, "_mcp_instructions", instructions)
+    # In the system prompt only for a server the person set to be always
+    # loaded; a tool its server marked so (``_meta``) does not bring them.
+    setattr(agent_tool, "_mcp_prompt_instructions", instructions if client.config.always_load else "")
     setattr(agent_tool, "_mcp_pin_sha256", verification.observed_sha256)
     if getattr(built, "output_schema", None) is not None:
         setattr(agent_tool, "output_schema", copy.deepcopy(built.output_schema))
@@ -237,7 +252,6 @@ _READ_VERBS = frozenset({
 
 
 def _name_tokens(name: str) -> list[str]:
-    import re
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name or "")
     return [token for token in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if token]
 
@@ -257,24 +271,23 @@ def sends_on_behalf(tool: Tool) -> bool:
     return tokens[0] in _CREATE_VERBS and bool(_OUTBOUND_NOUNS & set(tokens[1:]))
 
 
-def namespace_tool_name(server: str, tool: str) -> str:
-    """Compose ``{server}__{tool}`` with simple sanitisation.
+#: The longest tool name OpenAI and Anthropic take.
+_MAX_TOOL_NAME = 64
 
-    Replaces anything outside ``[A-Za-z0-9_-]`` with ``_`` so the
-    final name passes OpenAI's and Anthropic's tool-name regex.
-    Truncates to 64 chars (OpenAI's limit) keeping the tool suffix
-    intact — collisions there are the user's problem.
+
+def namespace_tool_name(server: str, tool: str) -> str:
+    """``{server}__{tool}`` in the characters providers accept in a tool name.
+
+    Anything outside ``[A-Za-z0-9_-]`` becomes ``_``. A name that is too long,
+    or that has letters no provider accepts, ends in a hash of the whole name:
+    without it two such tools of one server get the same name and one of them
+    is lost.
     """
-    def _clean(s: str) -> str:
-        return "".join(c if c.isalnum() or c in "_-" else "_" for c in s)
-    name = f"{_clean(server)}__{_clean(tool)}"
-    if len(name) <= 64:
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", f"{server}__{tool}")
+    if len(name) <= _MAX_TOOL_NAME and f"{server}{tool}".isascii():
         return name
-    keep_tail = 64 - len(_clean(server)) - 2  # room for "{server}__"
-    if keep_tail < 8:
-        # Pathological server name length — just trim end.
-        return name[:64]
-    return f"{_clean(server)}__{_clean(tool)[-keep_tail:]}"
+    digest = hashlib.sha256(f"{server}\0{tool}".encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    return f"{name[:_MAX_TOOL_NAME - len(digest) - 1]}_{digest}"
 
 
 _PRESERVED_SCHEMA_KEYS = (
@@ -332,6 +345,12 @@ def normalize_input_schema(schema: Optional[dict]) -> Optional[dict]:
     return out
 
 
+def _untrusted_notice(text: str, server: str, tool_name: str) -> str:
+    from openprogram.runtime.security.injection import format_untrusted_warning
+
+    return format_untrusted_warning(text, source=f"MCP server '{server}' tool '{tool_name}'")
+
+
 def _decoded_size(data: str) -> int:
     return len(data) * 3 // 4 - data[-2:].count("=")
 
@@ -339,14 +358,11 @@ def _decoded_size(data: str) -> int:
 def _resource_content(resource: Any) -> Any:
     if isinstance(resource, BlobResourceContents):
         mime = resource.mimeType or "application/octet-stream"
-        if mime in _SHOWN_IMAGES:
+        if mime.startswith("image/"):
+            # One that cannot be shown becomes a line naming its file (``loop.tool_images``).
             return ImageContent(data=resource.blob, mime_type=mime)
         return TextContent(text=f"[resource: {resource.uri} ({mime}, {_decoded_size(resource.blob)} bytes, not shown)]")
     return TextContent(text=f"[resource: {resource.uri}]\n{resource.text}")
-
-
-#: Image formats every provider with vision takes.
-_SHOWN_IMAGES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 
 
 def convert_call_result(result: CallToolResult,
@@ -399,11 +415,7 @@ def convert_call_result(result: CallToolResult,
         details["structured_content"] = structured
     text_parts = [block.text for block in out_content if isinstance(block, TextContent) and block.text]
     if text_parts:
-        from openprogram.runtime.security.injection import format_untrusted_warning
-        notice = format_untrusted_warning(
-            "\n".join(text_parts),
-            source=f"MCP server '{server}' tool '{tool_name}'",
-        )
+        notice = _untrusted_notice("\n".join(text_parts), server, tool_name)
         if notice:
             out_content.insert(0, TextContent(text=notice.rstrip()))
             details["prompt_injection_flagged"] = True

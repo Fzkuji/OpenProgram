@@ -496,15 +496,10 @@ def test_a_killed_chat_turn_the_owner_stopped_sends_no_empty_reply_to_the_model(
 
 
 @pytest.mark.slow
-def test_a_scheduled_tasks_sub_agent_finishes_and_a_written_over_turn_recovers(tmp_path):
-    """The stuck run's shape: a scheduled turn that starts a sub-agent, then a
-    Worker restart writing over the row of a turn that had already ended."""
+def test_a_scheduled_tasks_sub_agent_finishes_and_leaves_nothing_unfinished(tmp_path):
+    """The stuck run's shape: a scheduled turn that starts a sub-agent."""
     from tests.integration.execution.test_scheduled_run_processes import _run
 
     report = _run(tmp_path, "sub_agent")
     assert report["jobs"] == [{"status": "completed", "result": "the screen is clear"}]
     assert report["worker_job_rows"] > 0 and report["unfinished"] == []
-    written = _run(tmp_path, "leave_written_over")
-    assert written["status"] == "pausing"
-    recovered = _run(tmp_path, "recover_written_over", written["execution_id"])
-    assert recovered["after"] == "completed" and recovered["failures"] == []

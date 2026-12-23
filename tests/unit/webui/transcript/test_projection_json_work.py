@@ -114,16 +114,19 @@ def test_the_view_of_a_conversation_parses_no_stored_extra(monkeypatch):
             *[{**row, "predecessor": "prompt"} if row["id"] == "reply" else row for row in _turn("short")]]
 
     class Store:
+        def transcript_since(self, _session_id, _stamp):
+            return None
+
         def transcript_shape(self, _session_id):
             return TranscriptOutline([dict(row) for row in rows], {}, {row["id"]: at for at, row in enumerate(rows)})
 
         def get_node(self, _session_id, _node_id):
             return None
 
-        def get_branch(self, _session_id, _head):
-            return [row for row in rows if row["role"] != "tool"]
+        def get_branch_ids(self, _session_id, _head):
+            return [row["id"] for row in rows if row["role"] != "tool"]
 
     parses = _counted(monkeypatch, parts, "loads")
-    view = turn_index.build_view(Store(), "session-1", None, "reply")
+    view = turn_index.build_view(Store(), "session-1", "reply")
     assert [turn.row_ids for turn in view.turns] == [("prompt", "reply")]
     assert parses == []

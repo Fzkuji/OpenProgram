@@ -92,32 +92,26 @@ def folder_project_ids(cwd: str | os.PathLike) -> set[str]:
 def latest_session(cwd: str | os.PathLike) -> str | None:
     """The most recently updated conversation of ``cwd``'s project.
 
-    A conversation's project is the one whose registry entry lists it
-    (``session_ids``, as ``project_for_session`` reads it): the session
-    list's rows do not carry it. In the home folder (``""``) a conversation
-    no project lists counts too."""
-    from openprogram.state.store.project.project_store import list_projects
+    In the home folder (``""``) those of the home project count, with them
+    every conversation that names no project."""
+    from openprogram.state.store.project.project_store import DEFAULT_PROJECT_ID, conversations_by_project
 
     wanted = folder_project_ids(cwd)
     if not wanted:
         return None
     try:
-        projects = list_projects()
-    except Exception:  # noqa: BLE001 - no registry is no project
-        projects = []
-    mine: set[str] = set()
-    bound: set[str] = set()
-    for project in projects:
-        bound.update(project.session_ids)
-        if project.id in wanted or ("" in wanted and project.is_default):
-            mine.update(project.session_ids)
+        owned = conversations_by_project()
+    except Exception:  # noqa: BLE001 - no list is nothing to continue
+        return None
+    mine = {sid for project_id in ({*wanted, DEFAULT_PROJECT_ID} if "" in wanted else wanted)
+            for sid in owned.get(project_id, ())}
     try:
         rows = _db().list_sessions(limit=10**6)
     except Exception:  # noqa: BLE001 - nothing listed is nothing to continue
         return None
     for row in rows:  # newest activity first
         sid = row.get("id")
-        if sid and (sid in mine or ("" in wanted and sid not in bound)):
+        if sid in mine:
             return str(sid)
     return None
 

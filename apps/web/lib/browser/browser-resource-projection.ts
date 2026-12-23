@@ -1,5 +1,6 @@
 "use client";
 
+import { useBranchLists } from "@/lib/chat/branch-lists";
 import { useEffect } from "react";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { ownerOnCanvas, useWebTabPip } from "@/lib/browser/web-tab/web-tab-pip-store";
@@ -9,6 +10,7 @@ import {
   getPreviewPreference,
   hideResourcePreview,
   recoverSessionResources,
+  resourcesAreCurrent,
   setShownResourceSessions,
   setBrowserConnection,
   previewResource,
@@ -16,6 +18,7 @@ import {
   useBrowserResourceStore,
   viewedBranchFor,
 } from "@/lib/chat/resources/session-resources";
+import { isLocalConversation } from "@/lib/chat/run/local-running";
 import { onChanged } from "@/lib/net/ws/changes";
 import { useStartupReady } from "@/lib/net/use-startup-ready";
 import { useSessionStore } from "@/lib/session-store";
@@ -151,6 +154,9 @@ export function applyBrowserConnection(connected: boolean): void {
   if (!connected) clearYieldingOnDisconnect();
 }
 
+/** The branch list each conversation's resources were last read for. */
+const branchesRead = new Map<string, string>();
+
 /** Read the resources of the conversations on screen now, and again when
  *  the Worker says one of them changed (`conversation.resources`, keyed by
  *  conversation; host/resources/conversation_changes.py), never on a timer.
@@ -199,7 +205,10 @@ export function readShownResourcesOnChange(
     held.clear();
     want(sessions);
   };
-  want(sessions);
+  // Coming back to a conversation nothing changed in does not read again.
+  // One on another computer is read: its changes may not be told here.
+  const { conversations } = useSessionStore.getState();
+  want(sessions.filter(id => !resourcesAreCurrent(id) || !isLocalConversation(id, conversations)));
   document.addEventListener("visibilitychange", onVisible);
   return () => {
     disposed = true;
@@ -264,23 +273,21 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
     };
     // A conversation's branch list arrives with it and again as the answer
     // to `list_branches`; the resources are read once for the same list.
-    let readFor: string | null = null;
-    const onBranches = (event: Event) => {
-      if (!sessionId || !settled) return;
-      const detail = (event as CustomEvent<{ sessionId?: string | null; signature?: string | null }>).detail;
-      if (detail?.sessionId === sessionId && typeof detail.signature === "string") {
-        if (detail.signature === readFor) return;
-        readFor = detail.signature;
-      } else {
-        readFor = null;
-      }
-      void recoverSessionResources(sessionId).catch(() => { readFor = null; });
-    };
+    const offBranches = useBranchLists.subscribe(({ lists }, before) => {
+      const list = sessionId ? lists[sessionId] : undefined;
+      if (!sessionId || !list || list === before.lists[sessionId]) return;
+      const readFor = branchesRead.get(sessionId);
+      branchesRead.set(sessionId, list.signature);
+      // The read at its opening answers the first list, unless it failed;
+      // while it is out, asking again shares it.
+      if (readFor === list.signature || (readFor === undefined && resourcesAreCurrent(sessionId))) return;
+      if (!settled) return;
+      void recoverSessionResources(sessionId).catch(() => { branchesRead.set(sessionId, ""); });
+    });
     window.addEventListener("op:browser-connection", onConnection);
-    window.addEventListener("branches-updated", onBranches);
     return () => {
       window.removeEventListener("op:browser-connection", onConnection);
-      window.removeEventListener("branches-updated", onBranches);
+      offBranches();
     };
   }, [settled, sessionId]);
 

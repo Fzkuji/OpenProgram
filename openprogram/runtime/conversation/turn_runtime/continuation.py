@@ -8,71 +8,11 @@ from openprogram.runtime.conversation.event_parsing import (
 )
 from openprogram.state.messages.reply_text import ReplyText
 from openprogram.runtime import program_host
+from openprogram.runtime.execution.turn_record import block_of_item
 
 
 def _undeferred(tool):
     return program_host.host().as_resident(tool)
-
-
-def _keep_signature(ordered: dict, signature: object) -> None:
-    if isinstance(signature, str) and signature:
-        ordered["signature"] = signature
-
-
-def _ordered_block_from_content(block: object) -> dict | None:
-    """Map one provider content block onto the persisted ordered-card shape."""
-    btype = getattr(block, "type", None)
-    if btype == "text":
-        text = getattr(block, "text", "") or ""
-        if not text:
-            return None
-        ordered = {"type": "text", "text": text}
-        _keep_signature(ordered, getattr(block, "text_signature", None))
-        from openprogram.runtime.agent.runtime.provider_search import text_citations
-        citations = text_citations(block)
-        if citations:
-            ordered["citations"] = citations
-        return ordered
-    if btype == "serverToolUse":
-        # A search the provider ran: shown and persisted like a tool card,
-        # never executed here.
-        from openprogram.runtime.agent.runtime.provider_search import server_tool_card
-        card = server_tool_card(block)
-        return card if card.get("tool_call_id") else None
-    if btype == "thinking":
-        text = getattr(block, "thinking", "") or ""
-        signature = getattr(block, "thinking_signature", None)
-        if not text and not signature:
-            return None
-        # The signature is what the provider takes back (a Responses
-        # reasoning item with its encrypted content): every later request
-        # sends it again, so the next turn's prefix is the bytes this turn
-        # sent (context/session_dag/render.py). The transcript shows only the text.
-        ordered = {"type": "thinking", "text": text}
-        _keep_signature(ordered, signature)
-        if getattr(block, "redacted", None):
-            ordered["redacted"] = True
-        # Chat Completions reasoning has no signature; the field it came in
-        # is what sends it back, every later turn too, so the prefix holds.
-        field = getattr(block, "reasoning_field", None)
-        if text and isinstance(field, str) and field:
-            ordered["reasoning_field"] = field
-        return ordered
-    if btype == "toolCall":
-        tool_id = getattr(block, "id", None)
-        name = getattr(block, "name", None)
-        args = getattr(block, "arguments", None)
-        try:
-            payload = json.dumps(args, default=str) if args is not None else None
-        except (TypeError, ValueError):
-            payload = None
-        return {
-            "type": "tool",
-            "tool": name,
-            "tool_call_id": tool_id,
-            "input": payload,
-        }
-    return None
 
 
 def _cards_are_suffix(haystack: list[dict], needle: list[dict]) -> bool:
@@ -138,7 +78,7 @@ def _seed_continuation_cards(
 
     decision_cards: list[dict] = []
     for block in continuation.assistant_message.content:
-        ordered = _ordered_block_from_content(block)
+        ordered = block_of_item(block)
         if ordered is None:
             continue
         decision_cards.append(ordered)

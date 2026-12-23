@@ -1,6 +1,5 @@
 """Agent memory policy through real dispatcher persistence and idle writing."""
 from types import SimpleNamespace
-import atexit
 
 import pytest
 from openprogram.runtime.agent.turns import request as agent_turn_request
@@ -30,10 +29,6 @@ def runtime(tmp_path, monkeypatch):
     set_backend(None)
     yield D, db, profile, state
     set_backend(None)
-    for store in getattr(db, '_stores', {}).values():
-        if hasattr(store, '_flush_index'):
-            store._flush_index()
-            atexit.unregister(store._flush_index)
 
 
 @pytest.mark.parametrize('mode', ['off', 'read_only'])

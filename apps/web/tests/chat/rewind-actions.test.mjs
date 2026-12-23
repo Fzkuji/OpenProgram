@@ -11,7 +11,6 @@ installLoader({ stubs: {
   "@/lib/session-store": "const st=()=>globalThis.__rewind.store; export const useSessionStore=Object.assign(sel=>sel(st()),{getState:st,subscribe:l=>{globalThis.__rewind.listeners.add(l);return()=>globalThis.__rewind.listeners.delete(l);}});",
   "@/lib/format-utils/toast": "export const showToast=(m,o)=>globalThis.__rewind.toasts.push({m,o}); export const dismissToast=k=>globalThis.__rewind.dismissed.push(k);",
   "@/lib/files/files-shared": "export const absRawFileUrl=(p)=>'/raw'+p;",
-  "@/lib/runtime-bridge/state": "export const runtimeState={};",
   "@/lib/runtime-bridge/session/session-load": "export const sendRuntimeCommand=p=>{globalThis.__rewind.sent.push(p);return true;};",
   "@/lib/chat/copy-conversation": "export const copyConversation=async()=>null;",
   // [[name@path]] stands for an attachment marker and <rec/> for a recording.

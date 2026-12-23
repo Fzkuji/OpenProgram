@@ -8,7 +8,6 @@ replaced with a deterministic store write.
 """
 from __future__ import annotations
 
-import atexit
 import json
 import os
 import re
@@ -21,7 +20,6 @@ import pytest
 
 @pytest.fixture
 def cross_session_store(tmp_path, monkeypatch):
-    from openprogram.runtime.context import session_database as session_db_module
     from openprogram.state.store.session.session_store import SessionStore
 
     # JobRunner also recovers canonical executions on construction. Isolate
@@ -33,7 +31,6 @@ def cross_session_store(tmp_path, monkeypatch):
     )
 
     store = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr(session_db_module, "default_store", lambda: store)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store",
         lambda: store,
@@ -83,11 +80,7 @@ def cross_session_store(tmp_path, monkeypatch):
         yield store
     finally:
         runner_module.shutdown_runner()
-        timer = store._index_timer
-        store._flush_index()
-        if timer is not None:
-            timer.join(timeout=1)
-        atexit.unregister(store._flush_index)
+        store.close()
 
 
 def _attach_payload(node) -> dict:
@@ -162,29 +155,6 @@ def test_cross_session_async_spawn_finalizes_both_session_provenance(
         # Model the dispatcher's ``advance_head=False`` policy while keeping
         # the deterministic fake independent of dispatcher/provider setup.
         store.set_head(session_id, head_before)
-        from openprogram.state.store.session.context_commit.store import save_commit
-        from openprogram.state.store.session.context_commit.types import (
-            CURRENT_RULES_VERSION,
-            ContextCommit,
-            ContextItem,
-        )
-        save_commit(store, ContextCommit(
-            id="target_context_commit",
-            session_id=session_id,
-            commit_parent=None,
-            created_at=time.time(),
-            head_node_id="target_spawn_a",
-            rules_version=CURRENT_RULES_VERSION,
-            total_tokens=17,
-            items=[ContextItem(
-                source_node_id="target_spawn_a",
-                role="assistant",
-                rendered="remote context payload",
-                tokens=17,
-                state="full",
-                reason="new",
-            )],
-        ))
         return AgentTurnResult(
             head_id="target_spawn_a",
             final_text="remote result",
@@ -245,7 +215,6 @@ def test_cross_session_async_spawn_finalizes_both_session_provenance(
     assert attach["job_id"] == job_id
     assert attach["session_id"] == "target"
     assert attach["head_id"] == "target_spawn_a"
-    assert attach["source_commit_id"] == "target_context_commit"
     assert source_attach.output == "remote result"
 
     assert executed == {
@@ -266,28 +235,11 @@ def test_cross_session_async_spawn_finalizes_both_session_provenance(
     assert target_metadata["spawned_from_session"] == "source"
 
     from openprogram.state.store.session.graph.builder import build_session_graph
-    from openprogram.state.store.session.graph import branches as branch_actions
-
-    embed_stat_calls: list[tuple[str | None, str | None]] = []
-    real_embed_stats = branch_actions._attach_embed_stats
-
-    def capture_embed_stats(db, session_id, source_commit_id):
-        embed_stat_calls.append((session_id, source_commit_id))
-        return real_embed_stats(db, session_id, source_commit_id)
-
-    monkeypatch.setattr(
-        branch_actions, "_attach_embed_stats", capture_embed_stats,
-    )
-
     source_graph = build_session_graph("source", source_head_before)
     target_graph = build_session_graph("target", target_head_before)
     source_row = _row(source_graph, "source_a")
     target_row = _row(target_graph, "target_spawn_u")
     assert source_row["spawn_out"] is True
-    assert ("target", "target_context_commit") in embed_stat_calls
-    assert real_embed_stats(
-        store, "target", "target_context_commit",
-    ) == (1, 17)
     assert target_row["spawn_remote"] is True
     # A remote target is not a node in the source graph, so it must not be
     # emitted as an in-session attach-return edge.

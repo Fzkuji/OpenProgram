@@ -1,18 +1,11 @@
 "use client";
 
-/**
- * Thinking-effort selector state.
- *
- * `lib/runtime-bridge/providers.ts` writes `runtimeState._thinkingConfig
- * = { options, default }` whenever the chat-agent provider changes and
- * sends THINKING_CONFIG_CHANGED; we redraw then and re-pick a default if
- * the previously-selected effort isn't valid for the new provider.
- */
+/** Thinking-effort selector state. */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { harnessOf } from "@/lib/models/harnesses";
-import { runtimeState, THINKING_CONFIG_CHANGED } from "@/lib/runtime-bridge/state";
+import { useSessionStore } from "@/lib/session-store";
 
 import {
   useBoundComposerSettings,
@@ -21,7 +14,9 @@ import {
 import { useSessionAgentSettings } from "../../state/use-session-agent-settings";
 
 const DEFAULT_THINKING: ThinkingEffort = "medium";
-const FALLBACK_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+/** Drawn until some model's levels are known, so the pill is in the first
+ *  paint. */
+const FALLBACK_OPTIONS: ThinkingOption[] = ["low", "medium", "high", "xhigh", "max"].map((value) => ({ value }));
 
 export type ThinkingEffort = string;
 
@@ -41,34 +36,6 @@ function markRecommended(
 ): ThinkingOption[] {
   if (!value || !options.some((o) => o.value === value)) return options;
   return options.map((o) => (o.value === value ? { ...o, recommended: true } : o));
-}
-
-type ThinkingConfigView = { options?: ThinkingOption[]; default?: string } | null | undefined;
-
-function readThinkingOptions(own: ThinkingConfigView): ThinkingOption[] {
-  // SSR / pre-hydration: `_thinkingConfig` is still null, so the
-  // fallback renders the visible pill during the very first paint —
-  // providers.ts fills it in client-side and the 500ms tick refreshes
-  // us into the real provider-specific list.
-  const opts = (own ?? runtimeState._thinkingConfig)?.options;
-  if (Array.isArray(opts) && opts.length > 0) return opts;
-  return FALLBACK_LEVELS.map((v) => ({ value: v }));
-}
-
-function readBackendDefault(own: ThinkingConfigView): string | undefined {
-  return (own ?? runtimeState._thinkingConfig)?.default;
-}
-
-/** Cheap identity of the current thinking config — the poll below
- *  compares this instead of re-rendering blind. The config is a short
- *  option list written once per agent/model switch, so stringifying it
- *  every 500ms costs nothing next to the render it replaces. */
-function configFingerprint(): string {
-  const cfg = runtimeState._thinkingConfig;
-  if (!cfg) return "";
-  return `${cfg.default ?? ""}|${(cfg.options ?? [])
-    .map((o) => o.value)
-    .join(",")}`;
 }
 
 export interface ThinkingEffortHook {
@@ -92,10 +59,12 @@ export function useThinkingEffort(): ThinkingEffortHook {
   const invocation = settings.agentInvocation;
   const setComposerSettings = useBoundSetComposerSettings();
   const stored: ThinkingEffort = storedRaw || DEFAULT_THINKING;
-  // This conversation's model levels; the focused one's global config
-  // answers until they arrive.
+  // This conversation's model levels; the focused one's answer until they
+  // arrive.
   const chat = useSessionAgentSettings().chat;
   const own = chat?.thinking;
+  const focused = useSessionStore((state) => (own ? null : state.thinkingConfig));
+  const config = own ?? focused;
   // An outside agent's model that lists no levels takes none: no list to pick from.
   const outside = !!(chat?.harness ?? harnessOf(chat?.provider));
   const noLevels = outside && Array.isArray(own?.options) && own.options.length === 0
@@ -103,42 +72,13 @@ export function useThinkingEffort(): ThinkingEffortHook {
   // Its levels are not read yet: no control until they are, rather than levels it may not take.
   const waiting = outside && !!(own as { pending?: boolean } | undefined)?.pending;
   const [menuOpen, setMenuOpen] = useState(false);
-  const hasOwn = Boolean(own);
-  const hasOwnRef = useRef(hasOwn);
-  useLayoutEffect(() => {
-    hasOwnRef.current = hasOwn;
-  }, [hasOwn]);
-  // `_thinkingConfig` is replaced by providers.ts when the agent/model
-  // changes, which then sends THINKING_CONFIG_CHANGED. This re-renders
-  // ONLY when the config actually changed and no session-owned config is
-  // already subscribed reactively via `useSessionAgentSettings`.
-  const [, forceTick] = useState(0);
-  useEffect(() => {
-    let seen = configFingerprint();
-    const changed = () => {
-      const now = configFingerprint();
-      if (now === seen) return;
-      seen = now;
-      if (hasOwnRef.current) return;
-      forceTick((t) => t + 1);
-    };
-    // It may have changed between the first render and this effect.
-    changed();
-    window.addEventListener(THINKING_CONFIG_CHANGED, changed);
-    return () => window.removeEventListener(THINKING_CONFIG_CHANGED, changed);
-  }, []);
-
-  // Read live every render so a model switch is reflected immediately
-  // on the next render (no stale-state window).
   // `recommended` marks the model's default so the card can label it; the
   // server always sends `default` alongside a non-empty option list, so
   // only the pre-hydration fallback list leans on DEFAULT_THINKING.
   // One list per config: the same levels keep their array, so the controls
   // drawn from it are not redrawn by every composer render.
-  const liveConfig = own ?? runtimeState._thinkingConfig;
-  const liveOptions = liveConfig?.options;
-  const liveDefault = liveConfig?.default;
-  const liveFingerprint = configFingerprint();
+  const levels = config?.options?.length ? config.options : FALLBACK_OPTIONS;
+  const backendDefault = config?.default;
   const options = useMemo(
     () => invocation
       ? markRecommended(
@@ -146,9 +86,8 @@ export function useThinkingEffort(): ThinkingEffortHook {
           invocation.defaultThinking,
         )
       : noLevels || waiting ? []
-      : markRecommended(readThinkingOptions(own), readBackendDefault(own) ?? DEFAULT_THINKING),
-    // The live config is mutated in place; the last three name its content.
-    [invocation, own, noLevels, waiting, liveOptions, liveDefault, liveFingerprint],
+      : markRecommended(levels, backendDefault ?? DEFAULT_THINKING),
+    [invocation, noLevels, waiting, levels, backendDefault],
   );
 
   // CLAMP: the value actually exposed (and sent with chat turns) must
@@ -163,7 +102,7 @@ export function useThinkingEffort(): ThinkingEffortHook {
     : noLevels ? ""
     // Not read yet: the person's own pick goes as chosen, and the engine takes the model's nearest level.
     : waiting ? storedRaw || ""
-    : options.some((o) => o.value === stored) ? stored : readBackendDefault(own) ?? options[0]?.value ?? stored;
+    : options.some((o) => o.value === stored) ? stored : backendDefault ?? options[0]?.value ?? stored;
 
   const set = useCallback((level: ThinkingEffort) => {
     setComposerSettings({ thinking: level, ...(invocation ? { agentInvocation: { ...invocation, thinkingEffort: level } } : {}) });

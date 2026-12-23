@@ -55,8 +55,9 @@ def _fork_harness(monkeypatch, store, sid, *, selected_running=False):
         def __init__(self, **_kw):
             pass
 
-        def admit(self, request, **_kw):
+        def admit(self, request, *, write_message, **_kw):
             captured.append(request)
+            write_message()
             return SimpleNamespace(execution_id="exec", status_version=0)
 
     monkeypatch.setattr(server, "_sessions", {sid: {"id": sid, "messages": []}})
@@ -109,7 +110,6 @@ def test_a_retry_after_an_error_leaves_no_branch_for_the_failed_attempt(two_bran
 
     from openprogram.interfaces.server import server
     monkeypatch.setattr(server, "_append_msg", write)
-    monkeypatch.setattr(server, "_invalidate_messages", lambda _sid: None)
     result = routes._fork_user_turn_and_run(h.sid, "r3", None)
 
     assert "__error__" not in result, result

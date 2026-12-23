@@ -20,15 +20,16 @@ same-session turn write its nodes without stealing the session head.
 """
 from __future__ import annotations
 
-import itertools
 import time
 import uuid
-from types import SimpleNamespace
 from typing import Any, Iterator, Sequence, TYPE_CHECKING
 
-from openprogram.state.store.session.files.session_log import _json_dumps_bytes
-from openprogram.state.store.session.nodes import Call
-from openprogram.state.store.session.session_store.preview import message_preview
+from openprogram.state.store.record.packing import dumps
+from openprogram.state.store.session.nodes import Call, Graph
+from openprogram.state.store.session.stored_graph import StoredGraph
+
+from .branch_config import advance_branch, carry_branch
+from .session_store.shared import PredecessorMissingError, _check_append_invariant
 
 if TYPE_CHECKING:
     from .session_store import SessionStore
@@ -46,21 +47,15 @@ def _edges(node: Call) -> tuple[str, str]:
     return node.predecessor or "", node.caller or (node.metadata or {}).get("caller") or ""
 
 
-def _line_size(node: Call) -> int:
-    try:
-        # What a line adds around these is a few hundred bytes.
-        return len(_json_dumps_bytes([node.name, node.input, node.output, node.metadata]))
-    except (TypeError, ValueError):
-        # A node can hold a value no line can. Alone in its batch, that node
-        # fails and the ones before it are written.
-        return BATCH_BYTES + 1
+def _size_of(node: Call) -> int:
+    return len(dumps([node.input, node.output, node.metadata]))
 
 
 def _batches(nodes: Sequence[Call]) -> Iterator[list[Call]]:
     batch: list[Call] = []
     held = 0
     for node in nodes:
-        size = _line_size(node) if len(nodes) > 1 else 0
+        size = _size_of(node) if len(nodes) > 1 else 0
         if batch and (len(batch) >= BATCH_NODES or held + size > BATCH_BYTES):
             yield batch
             batch, held = [], 0
@@ -83,12 +78,9 @@ class SessionNodeWriter:
         self.advance_head = advance_head
 
     def append(self, node: Call, *, create_if_missing: bool = True) -> None:
-        """Persist a Call directly into the per-session index + history.
-
-        Writes the Call as-is (no lossy chat-msg round trip), assigns
-        a seq, and bumps head for conversation nodes. Idempotent on id.
+        """Persist a Call as it is (no lossy chat-msg round trip), give it its
+        seq, and move the head for conversation nodes. Idempotent on id.
         With create_if_missing=False, a removed session is never initialized.
-        Replaying an existing ID completes any interrupted history write.
         """
         self.append_many([node], create_if_missing=create_if_missing)
 
@@ -96,140 +88,69 @@ class SessionNodeWriter:
         """Persist many Calls; the conversation is what ``append`` of each in turn makes.
         Returns those whose id it had already: they were left as they are there.
 
-        Written in batches (``BATCH_NODES``, ``BATCH_BYTES``), each with one
-        write and one fsync of the log, one write of the session's fields and
-        one registry row. The conversation's lock is free between two
-        batches, so its readers and other writers get their turn.
+        Written in batches (``BATCH_NODES``, ``BATCH_BYTES``), each in one
+        transaction with the session's fields. The conversation's lock is free
+        between two batches, so its other writers get their turn.
         """
         known: list[Call] = []
-        try:
-            for number, batch in enumerate(_batches(nodes)):
-                if number:
-                    # Whoever waits for the lock takes it before this thread asks again.
-                    time.sleep(BATCH_PAUSE)
-                pair = self.store._open(self.session_id, create_if_missing=create_if_missing)
-                if pair is None:
-                    break
-                known += self._append_batch(*pair, batch)
-        finally:
-            # Once for all batches: every mark has the conversation read again.
-            self.store._mark_search_dirty(self.session_id)
+        for number, batch in enumerate(_batches(nodes)):
+            if number:
+                # Whoever waits for the lock takes it before this thread asks again.
+                time.sleep(BATCH_PAUSE)
+            pair = self.store._open(self.session_id, create_if_missing=create_if_missing)
+            if pair is None:
+                break
+            known += self._append_batch(*pair, batch)
         return known
 
     def _append_batch(self, session_log, idx, batch: list[Call]) -> list[Call]:
-        from .branch_config import advance_branch, carry_branch
-        from .files.session_log import report_foreign_change
-        from .session_store.shared import PredecessorMissingError, _check_append_invariant
-
-        # The index entries, their history lines and the head move are made
-        # under the conversation's write lock. Another thread of this
-        # process reading the conversation rebuilds the index from disk
-        # under the same lock when another process wrote; between an index
-        # append and its history line, that rebuild would drop the node
-        # from this process's index while its line still reached disk.
+        refused: PredecessorMissingError | None = None
+        known: list[Call] = []
         with self.store._head_file_lock(session_log):
-            # Another process may have written while this one waited: its
-            # nodes take their seq first.
-            if self.store._absorb_foreign_writes(session_log, idx):
-                report_foreign_change(self.session_id)
             fresh: list[Call] = []
-            known: list[Call] = []
-            unassigned: list[Call] = []
-            ids: set[str] = set()
-            refused: PredecessorMissingError | None = None
-            next_seq = idx.next_seq
-            try:
-                for node in batch:
-                    if node.id in idx.nodes_by_id or node.id in ids:
-                        known.append(node)
-                        continue
-                    before = SimpleNamespace(nodes_by_seq=itertools.chain(idx.nodes_by_seq, fresh))
-                    try:
-                        _check_append_invariant(self.session_id, before, node, *_edges(node))
-                    except PredecessorMissingError as error:
-                        refused = error  # The nodes before it are written, as one by one.
-                        break
-                    if node.seq < 0:
-                        while next_seq in idx._taken_seqs:
-                            next_seq += 1
-                        unassigned.append(node)
-                        node.seq = next_seq
-                    next_seq = max(next_seq, node.seq + 1)
-                    self.store.spill_large_node(self.session_id, node)
-                    fresh.append(node)
-                    ids.add(node.id)
-                session_log.append_records([("node.put", {"payload": node.to_dict()}) for node in fresh])
-            except BaseException:
-                for node in unassigned:
-                    node.seq = -1
-                raise
-            if fresh:
-                for node in fresh:
-                    predecessor, caller = _edges(node)
-                    idx.append(node, predecessor=predecessor, caller=caller)
-                # A background append must not write its stale page selection
-                # back over a concurrent checkout. Merge only this append's
-                # metadata while holding the same durable lock used by
-                # branch/settings changes.
+            for node in batch:
+                if node.id in idx.nodes_by_id:
+                    known.append(node)
+                    continue
+                try:
+                    _check_append_invariant(self.session_id, idx, node, *_edges(node))
+                except PredecessorMissingError as error:
+                    refused = error  # The nodes before it are written, as one by one.
+                    break
+                self.store.spill_large_node(self.session_id, node)
+                session_log.add(node)
+                fresh.append(node)
+            if any(_edges(node)[1] in ("", "ROOT") for node in fresh):
+                # A call belongs to the message that made it, whose end says when the conversation changed.
                 durable = session_log.read_meta()
-                question = None
                 for node in fresh:
                     predecessor, caller = _edges(node)
                     if not caller and not (node.metadata or {}).get("structural"):
                         if self.advance_head:
-                            advance_branch(durable, self.session_id, node.id, idx.nodes_by_id)
+                            advance_branch(durable, self.session_id, node.id, idx)
                         else:
                             carry_branch(durable, predecessor, node.id)
-                    if node.role == "user" and node.output:
-                        question = node.output
                 durable["updated_at"] = time.time()
-                # The registry row too, as SessionStore.append_message does: the
-                # sidebar sorts by updated_at, and web turns append through here.
-                self.store._store_meta(session_log, idx, durable, lists=True, preview=(
-                    None if question is None else message_preview(str(question))))
-            if refused is not None:
-                raise refused
+                self.store._store_meta(session_log, idx, durable, lists=True)
+        if refused is not None:
+            raise refused
         return known
 
-    def load(self, *, frozen: bool = True):
-        """Return a ``Graph`` populated with all nodes for this session.
-
-        ``frozen=False`` puts the store's own nodes in the graph instead of
-        a copy of each: for a caller that only reads them, once, and does
-        not need them to stay as they were (copying a long conversation's
-        takes 30 ms).
-
-        Legacy ``GraphStore.load()`` semantics: ``Graph.nodes`` is a
-        dict ``id → Call`` and ``Graph._next_seq`` is one past the
-        highest seq present. Test code reads ``g.nodes`` to assert
-        node fields.
+    def load(self, *, frozen: bool = True) -> Graph:
+        """The conversation's nodes as a graph, each read when it is asked for
+        (``stored_graph.StoredGraph``). Nothing changes them afterwards;
+        ``frozen`` is accepted for callers of the time when they were shared.
         """
-        import copy
-        from openprogram.state.store.session.nodes import Graph
-        g = Graph()
+        del frozen
         pair = self.store._open(self.session_id)
-        if not pair:
-            return g
-        _session_log, idx = pair
-        with idx._lock:
-            nodes_snapshot = list(idx.nodes_by_seq)
-            retracted = frozenset(idx.meta.get("rewind_hidden_nodes") or ())
-            if frozen:
-                nodes_snapshot = [copy.deepcopy(node) for node in nodes_snapshot]
-        for held in nodes_snapshot:
-            g.nodes[held.id] = held
-            if held.seq >= g._next_seq:
-                g._next_seq = held.seq + 1
-        g.retracted = retracted
-        return g
+        return StoredGraph(pair[1]) if pair else Graph()
 
     def update(self, node_id: str, **fields: Any) -> None:
         """In-place update of an existing node.
 
         Used by ``Agent method`` exit (fill in output + metadata after
         the function returns), by the model-call record and by error
-        recovery. The change lands on the in-memory index and is appended
-        to the session's log.
+        recovery.
         """
         self.store.update_node(self.session_id, node_id, **fields)
 

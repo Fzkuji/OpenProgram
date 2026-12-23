@@ -2,7 +2,6 @@ import {
   readSessionDraftState,
   updateSessionDraftState,
 } from "@/lib/chat/send/session-draft-persistence";
-import { runtimeState } from "../state";
 
 export interface PendingChannelChoice {
   channel: string | null;
@@ -24,20 +23,13 @@ function persistChoices(choices: Record<string, PendingChannelChoice>): void {
   }));
 }
 
-/** The app's single choice host, seeded from persisted draft state.
- *  `_pendingChannelChoice` is backed by `runtimeState` so that
- *  `ui.ts:refreshStatusSource`, which reads it there, sees the writes. */
+/** The app's single choice host, seeded from persisted draft state. */
 export const draftChannelChoiceHost: DraftChannelChoiceHost = {
   __pendingChannelChoices:
     typeof window === "undefined"
       ? {}
       : readSessionDraftState().draftChannelChoices,
-  get _pendingChannelChoice(): PendingChannelChoice | null {
-    return (runtimeState._pendingChannelChoice as PendingChannelChoice | null) ?? null;
-  },
-  set _pendingChannelChoice(v: PendingChannelChoice | null | undefined) {
-    runtimeState._pendingChannelChoice = v ?? null;
-  },
+  _pendingChannelChoice: null,
 };
 
 export function setDraftChannelChoice(

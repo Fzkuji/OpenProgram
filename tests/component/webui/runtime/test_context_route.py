@@ -9,10 +9,11 @@ import json
 
 import pytest
 from fastapi import FastAPI
+from tests.support.conversations import HeldStore
 from tests.support.owner_client import owner_client
 
 
-class _FakeDB:
+class _FakeDB(HeldStore):
     def get_branch(self, session_id, head_id=None):
         return [
             {"role": "user", "content": "研究一下 X 主题", "extra": None},
@@ -56,6 +57,16 @@ def test_context_endpoint_returns_breakdown(client):
     assert d["system_prompt"] > 0   # system 类真实值（存了原料，不再是假 0）
     assert d["input_used"] > 0
     assert d["session_id"] == "s1"
+
+
+@pytest.mark.parametrize("url, query", [("/api/sessions/s1/context", {}), ("/api/context/draft", {"provider": "p", "model": "m"})])
+def test_the_ring_reads_the_numbers_alone(client, url, query):
+    whole = client.get(url, params=query).json()
+    answer = client.get(url, params={**query, "figures": 1})
+    assert whole["tools"] and len(answer.content) <= 1_024
+    figures = answer.json()
+    assert {"total_used", "window", "basis"} <= figures.keys() and "tools" not in figures
+    assert figures == {name: whole[name] for name in figures}
 
 
 def test_context_endpoint_uses_the_current_model_window(client, monkeypatch):

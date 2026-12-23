@@ -457,72 +457,6 @@ def parse_last_event_id(header_value: str | None) -> int:
     return parsed if parsed > 0 else 0
 
 
-class BroadcastTopicIndex:
-    """Thread-safe O(k) inverted index mapping session_ids -> WebSocket connections."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._all_indexed: set[int] = set()
-        self._wildcard: dict[int, Any] = {}
-        self._by_session: dict[str, dict[int, Any]] = {}
-        self._ws_sessions: dict[int, set[str] | None] = {}
-
-    def register(self, ws: Any, sessions: Collection[str] | None = None) -> None:
-        key = id(ws)
-        with self._lock:
-            self._unregister_locked(key)
-            self._all_indexed.add(key)
-            if sessions is not None:
-                s = set(sessions)
-                self._ws_sessions[key] = s
-                for sid in s:
-                    self._by_session.setdefault(sid, {})[key] = ws
-            else:
-                self._ws_sessions[key] = None
-                self._wildcard[key] = ws
-
-    def unregister(self, ws: Any) -> None:
-        with self._lock:
-            self._unregister_locked(id(ws))
-
-    def clear(self) -> None:
-        with self._lock:
-            self._all_indexed.clear()
-            self._wildcard.clear()
-            self._by_session.clear()
-            self._ws_sessions.clear()
-
-    def _unregister_locked(self, key: int) -> None:
-        self._all_indexed.discard(key)
-        self._wildcard.pop(key, None)
-        old = self._ws_sessions.pop(key, None)
-        if old:
-            for sid in old:
-                bucket = self._by_session.get(sid)
-                if bucket is not None:
-                    bucket.pop(key, None)
-                    if not bucket:
-                        self._by_session.pop(sid, None)
-
-    def candidates(self, connections: list[Any], session_id: str | None) -> list[Any]:
-        if session_id is None:
-            return connections
-        live_ids = {id(ws) for ws in connections}
-        with self._lock:
-            if not self._all_indexed:
-                return connections
-            selected: dict[int, Any] = {
-                k: ws for k, ws in self._wildcard.items() if k in live_ids
-            }
-            for k, ws in self._by_session.get(session_id, {}).items():
-                if k in live_ids:
-                    selected[k] = ws
-            unindexed = [ws for ws in connections if id(ws) not in self._all_indexed]
-        if not unindexed:
-            return list(selected.values())
-        return [*selected.values(), *unindexed]
-
-
 class CrossWorkerBroadcastBridge:
     """Pub/sub relay synchronizing broadcast frames across horizontal worker instances."""
 
@@ -825,7 +759,6 @@ def reset_replay_buffer() -> None:
 
 
 __all__ = [
-    "BroadcastTopicIndex",
     "CrossWorkerBroadcastBridge",
     "FrameReplayBuffer",
     "ReplayEntry",

@@ -5,7 +5,8 @@ import { useSessionStore } from "@/lib/session-store";
 import "@/lib/net/ws/ws-events";
 import { getProcess, getSessionProcesses, type ManagedProcess, type ActiveToolCall } from "../net/execution/process-client";
 import { HttpError } from "../net/fetch-client";
-import { activityReadKey, lastActivityRead, activityReadStart, rememberActivityRead } from "./activity-reads";
+import { activityReadKey, lastActivityRead, activityReadStart, onRunMoves, rememberActivityRead, type RunStep } from "./activity-reads";
+import { mergeOutput, type ProgramOutputText } from "./program-output";
 import { useChanged } from "../net/ws/changes";
 
 /** One read of a conversation's programs and calls. */
@@ -16,16 +17,17 @@ const NONE: ProcessList = { sessionId: "", items: [], calls: [] };
 const READ_SPACING_MS = 500;
 
 /** One read of an open program: its record and the output it kept. */
-type ProgramDetail = { process: ManagedProcess; output: string };
+type ProgramDetail = { process: ManagedProcess; output: ProgramOutputText };
 
 /** Reads persisted records; selection never consumes the process tool's log
  *  cursor. The conversation's last read, and an open program's last output,
  *  draw at once (activity-reads.ts). An open program is read alongside the
- *  list, not after it, and stays after it has ended and left the list. The records are read again when the Worker says they
- *  changed (`processes`, written by each command's supervisor:
- *  host/processes/record_changes.py) or a run moved; nothing reads them on a
- *  timer. A read that fails keeps what is shown and is tried again a little
- *  later. */
+ *  list, not after it, and stays after it has ended and left the list; each
+ *  read asks for the output after what is held (program-output.ts). The
+ *  records are read again when the Worker says they changed (`processes`,
+ *  written by each command's supervisor: host/processes/record_changes.py) or
+ *  a run moved; nothing reads them on a timer. A read that fails keeps what is
+ *  shown and is tried again a little later. */
 export function useManagedProcesses(active: boolean, sessionId: string | null, selectedId: string | null) {
   const [read, setRead] = useState<ProcessList | null>(() => lastActivityRead<ProcessList>("processes", sessionId));
   const list = (read?.sessionId === sessionId ? read : lastActivityRead<ProcessList>("processes", sessionId)) ?? NONE;
@@ -70,12 +72,14 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
       startedReadAt = performance.now();
       pending = (async () => {
         controller = new AbortController();
-        const startedAt = activityReadStart();
+        const startedAt = activityReadStart(sessionId);
         const timeout = setTimeout(() => controller.abort(), 15000);
         try {
           // The open program is asked for together with the list: one round trip, not two.
           // One the conversation does not have is null; its page says so.
-          const program = selectedId ? getProcess(selectedId, controller.signal, sessionId)
+          const held = selectedId ? lastActivityRead<ProgramDetail>("program", activityReadKey(sessionId, selectedId))?.output ?? null : null;
+          const program = selectedId ? getProcess(selectedId, held?.next ?? 0, controller.signal, sessionId)
+            .then(({ process, ...answer }): ProgramDetail => ({ process, output: mergeOutput(held, answer) }))
             .catch(error => { if (error instanceof HttpError && error.status === 404) return null; throw error; }) : null;
           program?.catch(() => undefined);
           const data = await getSessionProcesses(sessionId, controller.signal);
@@ -113,12 +117,24 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
     };
     refreshRef.current = poll;
     const onUpdate = () => { void poll(); };
-    const onRunUpdate = () => { pollSpaced(); };
+    // A step tells which of the run's calls are still open: the ones that
+    // returned leave the list, and only one it does not hold is read.
+    const onMove = (step: RunStep | null) => {
+      const held = lastActivityRead<ProcessList>("processes", sessionId);
+      const open = step?.openCalls;
+      if (!open || !held || pending || failures) { pollSpaced(); return; }
+      const known = new Set(held.calls.map(call => call.id));
+      if (open.some(id => !known.has(id))) { pollSpaced(); return; }
+      const calls = held.calls.filter(call => call.execution_id !== step.execution.execution_id || open.includes(call.id));
+      if (calls.length === held.calls.length) return;
+      const next = { ...held, calls };
+      rememberActivityRead("processes", sessionId, next, activityReadStart(sessionId));
+      setRead(next);
+    };
     const unsubscribe = useSessionStore.subscribe((state, previous) => {
       if (state.wsStatus === "open" && previous.wsStatus !== "open") onUpdate();
     });
-    window.addEventListener("op:execution-update", onRunUpdate);
-    window.addEventListener("op:job-status", onRunUpdate);
+    const stopMoves = onRunMoves(sessionId, onMove);
     window.addEventListener("online", onUpdate);
     window.addEventListener("focus", onUpdate);
     document.addEventListener("visibilitychange", onUpdate);
@@ -130,8 +146,7 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
       clearTimeout(timer);
       clearTimeout(spaced);
       unsubscribe();
-      window.removeEventListener("op:execution-update", onRunUpdate);
-      window.removeEventListener("op:job-status", onRunUpdate);
+      stopMoves();
       window.removeEventListener("online", onUpdate);
       window.removeEventListener("focus", onUpdate);
       document.removeEventListener("visibilitychange", onUpdate);

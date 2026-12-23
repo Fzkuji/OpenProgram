@@ -204,8 +204,8 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
             if cancel_event is not None and cancel_event.is_set():
                 return close("cancelled")
             settled_ev.clear()
-            read_store = store.fresh_view() if hasattr(store, "fresh_view") else store
-            current = DurableWaitStore(read_store).get_wait(wait.wait_id)
+            store.tables.ensure_execution(wait.execution_id)    # another process may have answered it
+            current = DurableWaitStore(store).get_wait(wait.wait_id)
             if current is None:
                 return WaitStatus.CANCELLED, None
             if current.status in (WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED):

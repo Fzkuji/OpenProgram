@@ -86,7 +86,7 @@ def rendered_history(db, session_id: str,
     first (when its segment applies), then the kept turns
     (context/compaction.md §4 step 1).
 
-    Which summary is in effect is ``nodes.active_summary_for_chain``, the
+    Which summary is in effect is ``active_summary_for_chain``, the
     same rule ``render_context`` applies, so this view and the rendered
     request never disagree about it.
 
@@ -94,26 +94,7 @@ def rendered_history(db, session_id: str,
     ``get_branch`` walk re-summarises turns the previous summary
     already ate and produces a second summary with duplicate coverage.
     """
-    get_nodes = getattr(db, "get_nodes", None)
-    get_ids = getattr(db, "get_branch_ids", None)
-    if get_nodes is None or get_ids is None:
-        return db.get_branch(session_id, head_id) or []
-    from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
-    try:
-        row = getattr(db, "get_session", lambda _sid: None)(session_id)
-        retracted = (row if isinstance(row, dict) else {}).get("rewind_hidden_nodes") or ()
-        # The ids decide what is read: the covered turns' texts, most of a long
-        # conversation, never are.
-        ids = get_ids(session_id, head_id)
-        summary = active_summary_for_chain(get_nodes(session_id) or [], ids, retracted)
-        if summary is not None:
-            covered = set(summary_covers_ids(summary) or ())
-            rows = db.get_messages_by_id(session_id, [summary.id, *(i for i in ids if i not in covered)])
-            if rows and rows[0].get("id") == summary.id:
-                return rows
-    except Exception:  # noqa: BLE001 - the whole branch says the same, longer
-        _log.debug("summary in effect of %s not read", session_id, exc_info=True)
-    return db.get_branch(session_id, head_id) or []
+    return db.history_in_effect(session_id, head_id)
 
 
 class Persister:
@@ -164,14 +145,16 @@ class Persister:
         if not covers_ids:
             return None
 
-        from openprogram.runtime.context.compaction.carried_tools import CARRIED_TOOL_NAMES, carried_tool_names
-        get_nodes = getattr(db, "get_nodes", None)
+        from openprogram.runtime.context.compaction.carried_tools import (
+            CARRIED_TOOL_NAMES, CARRIED_TOOL_RECORDS, carried_tool_names, first_records,
+        )
         try:
-            carried = carried_tool_names(get_nodes(session_id) or [] if get_nodes else [],
-                                         covers_ids, context_window)
+            calls = db.graph(session_id).below(covers_ids)
+            carried = carried_tool_names(calls, covers_ids, context_window)
+            records = first_records(calls, carried)
         except Exception:
             _log.warning("could not read the tools the covered turns loaded", exc_info=True)
-            carried = []
+            carried, records = [], {}
 
         summary_id = "summary_" + uuid.uuid4().hex[:10]
         # Order the summary immediately before the first node it covers
@@ -194,6 +177,7 @@ class Persister:
                 "compaction": True,
                 "covers_ids": covers_ids,
                 CARRIED_TOOL_NAMES: carried,
+                **({CARRIED_TOOL_RECORDS: records} if records else {}),
                 "predecessor": first.get("predecessor") or None,
                 **({"restored_state": restored_state} if restored_state else {}),
                 **({"restored_files": restored_files} if restored_files else {}),

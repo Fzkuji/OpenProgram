@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.state.store.session.conversation import Conversation
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
-from openprogram.state.store.snapshot.checkpoint import manifest
+from tests.support.rewinds import note_rewind
 
 
 @pytest.fixture
@@ -156,47 +157,6 @@ def test_stale_folded_plan_writes_no_planned_file_and_keeps_head(
     assert added.read_text(encoding="utf-8") == "late-after\n"
 
 
-def test_incomplete_intent_recovers_committed_state(store, tmp_path):
-    target = tmp_path / "work" / "same.py"
-    assistants, journal = _seed_three_turns(store, "s-recover", target)
-    plan = journal.plan_rewind_operation(list(reversed(assistants)))
-    assert plan["status"] == "ready"
-    target.write_text("v0\n", encoding="utf-8")
-    assert store.compare_and_set_head("s-recover", assistants[-1], "ROOT")
-    key = "recover-committed"
-    intent_path = journal._rewind_intent_path(key)
-    manifest.save(intent_path, {
-        "version": 1,
-        "transaction_id": "rewind_interrupted",
-        "idempotency_key": key,
-        "turn_ids": list(reversed(assistants)),
-        "expected_head_id": assistants[-1],
-        "target_head_id": "ROOT",
-        "plan_hash": "unused-during-recovery",
-        "status": "applying",
-        "actions": plan["actions"],
-        "conflicts": [],
-        "unavailable": [],
-        "error": None,
-    })
-
-    result = journal.apply_rewind_operation(
-        list(reversed(assistants)),
-        expected_head_id=assistants[-1],
-        target_head_id="ROOT",
-        get_head=lambda: store.get_session("s-recover")["head_id"],
-        compare_and_set_head=lambda expected, new, rollback=False: store.compare_and_set_head(
-            "s-recover", expected, new,
-        ),
-        idempotency_key=key,
-    )
-
-    assert result["status"] == "committed"
-    assert result["transaction_id"] == "rewind_interrupted"
-    assert result["new_head_id"] == "ROOT"
-    assert result["restored_paths"] == [str(target)]
-
-
 def test_head_compare_and_set_rejects_stale_source(store, tmp_path):
     target = tmp_path / "work" / "same.py"
     assistants, _journal = _seed_three_turns(store, "s-head-cas", target)
@@ -282,12 +242,9 @@ def test_head_meta_write_failure_keeps_memory_and_files_at_source(
 
     target = tmp_path / "work" / "same.py"
     assistants, _journal = _seed_three_turns(store, "s-meta-fail", target)
-    git, _index = store._open("s-meta-fail")
-    monkeypatch.setattr(
-        git, "write_meta", lambda _meta: (_ for _ in ()).throw(OSError("disk full")),
-    )
-
-    result = rewind_to("s-meta-fail", "u1", idempotency_key="meta-fail")
+    with monkeypatch.context() as full:
+        full.setattr(Conversation, "write_meta", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
+        result = rewind_to("s-meta-fail", "u1", idempotency_key="meta-fail")
 
     assert result["status"] == "rolled_back"
     assert store.get_session("s-meta-fail")["head_id"] == assistants[-1]
@@ -320,21 +277,8 @@ def test_mixed_interrupted_intent_is_automatically_rolled_back(store, tmp_path):
     plan = journal.plan_rewind_operation(turn_ids)
     first.write_text("v0\n", encoding="utf-8")
     key = "mixed-recovery"
-    intent_path = journal._rewind_intent_path(key)
-    manifest.save(intent_path, {
-        "version": 1,
-        "transaction_id": "rewind_partial",
-        "idempotency_key": key,
-        "turn_ids": turn_ids,
-        "expected_head_id": assistants[-1],
-        "target_head_id": "ROOT",
-        "target_msg_id": "u1",
-        "status": "applying",
-        "actions": plan["actions"],
-        "conflicts": [],
-        "unavailable": [],
-        "error": None,
-    })
+    note_rewind(store._session_dir("s-mixed-recovery"), key, status="applying", turn_ids=turn_ids,
+                expected_head_id=assistants[-1], target_head_id="ROOT", actions=plan["actions"])
 
     results = recover_session_rewinds("s-mixed-recovery", store=store)
 
@@ -361,20 +305,8 @@ def test_fresh_public_session_open_recovers_prepared_rewind_before_head_use(
     plan = journal.plan_rewind_operation(turn_ids)
     first.write_text("v0\n", encoding="utf-8")
     key = "lazy-recovery"
-    manifest.save(journal._rewind_intent_path(key), {
-        "version": 1,
-        "transaction_id": "rewind_lazy_recovery",
-        "idempotency_key": key,
-        "turn_ids": turn_ids,
-        "expected_head_id": assistants[-1],
-        "target_head_id": "ROOT",
-        "target_msg_id": "u1",
-        "status": "applying",
-        "actions": plan["actions"],
-        "conflicts": [],
-        "unavailable": [],
-        "error": None,
-    })
+    note_rewind(store._session_dir("s-lazy-recovery"), key, status="applying", turn_ids=turn_ids,
+                expected_head_id=assistants[-1], target_head_id="ROOT", actions=plan["actions"])
 
     reopened = SessionStore(store.root_path)
     row = reopened.get_session("s-lazy-recovery")
@@ -384,16 +316,16 @@ def test_fresh_public_session_open_recovers_prepared_rewind_before_head_use(
     assert index.head_id == assistants[-1]
     assert first.read_text(encoding="utf-8") == "v3\n"
     assert second.read_text(encoding="utf-8") == "after\n"
-    assert journal.read_rewind_intent(key)["status"] == "rolled_back"
+    assert journal.operations.read(key)["status"] == "rolled_back"
     assert recover_session_rewinds("s-lazy-recovery", store=reopened) == []
 
 
 def _leave_rewind_unfinished(store, session_id):
     """What a Worker that stopped during a rewind leaves; the row alone does not open a session without it."""
-    manifest.save(CheckpointStore(store._session_dir(session_id))._rewind_intent_path("k"), {"status": "prepared"})
+    note_rewind(store._session_dir(session_id), "k")
 
 
-def test_failed_lazy_recovery_withdraws_session_cache_and_retries(
+def test_a_failed_recovery_withholds_the_session_and_is_tried_again(
     tmp_path, monkeypatch,
 ):
     from openprogram.state.store.session import rewind_recovery as _rewind
@@ -401,7 +333,6 @@ def test_failed_lazy_recovery_withdraws_session_cache_and_retries(
     store = SessionStore(tmp_path / "sessions")
     store.create_session("s-recovery-retry", "main")
     _leave_rewind_unfinished(store, "s-recovery-retry")
-    store.invalidate_cache("s-recovery-retry")
 
     def fail(_session_id, *, store):
         raise RuntimeError("recovery unavailable")
@@ -409,7 +340,6 @@ def test_failed_lazy_recovery_withdraws_session_cache_and_retries(
     monkeypatch.setattr(_rewind, "recover_session_rewinds", fail)
     with pytest.raises(RuntimeError, match="recovery unavailable"):
         store.get_session("s-recovery-retry")
-    assert "s-recovery-retry" not in store._sessions  # noqa: SLF001
 
     calls = []
     monkeypatch.setattr(

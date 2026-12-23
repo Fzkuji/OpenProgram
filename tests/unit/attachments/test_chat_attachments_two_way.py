@@ -14,6 +14,7 @@ Covers the four seams the two-way flow rests on:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -24,21 +25,12 @@ import pytest
 
 from openprogram.state import attachments as att
 from openprogram.state.messages import attachment_markers as lexicon
-
-
-def test_attachment_index_write_does_not_require_fchmod(tmp_path, monkeypatch):
-    from openprogram.interfaces.server.websocket_actions.chat import _write_private_json
-
-    monkeypatch.delattr(os, "fchmod", raising=False)
-    index = tmp_path / ".opdedup.json"
-    _write_private_json(index, {"name": "中文附件"})
-    assert json.loads(index.read_text(encoding="utf-8")) == {"name": "中文附件"}
-    assert list(tmp_path.iterdir()) == [index]
+from tests.support.conversations import keep_conversation, put_in_project
 
 
 @pytest.fixture
 def state(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """An isolated state dir, with the home project's chats folder materialised.
+    """An isolated state dir, with the folder of the conversations in it.
 
     The SessionStore singleton is reset around the test: persisting an
     attachment resolves the session workdir, which builds that singleton
@@ -47,7 +39,7 @@ def state(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Path:
     next (``test_state_isolation`` catches exactly that).
     """
     root = tmp_path / "state"
-    (root / "projects" / "default" / "chats").mkdir(parents=True)
+    (root / "conversations").mkdir(parents=True)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: root)
     monkeypatch.setattr(
         'openprogram.state.store.session.session_store.shared._default_store', None)
@@ -132,7 +124,7 @@ def test_readable_roots_cover_sessions_and_channel_attachments(state):
     adir = state / "channels" / "telegram" / "accounts" / "default" / "attachments"
     adir.mkdir(parents=True)
     roots = att.readable_roots()
-    assert (state / "projects" / "default" / "chats").resolve() in roots
+    assert (state / "conversations").resolve() in roots
     assert adir.resolve() in roots
 
 
@@ -150,26 +142,18 @@ def test_sendable_roots_exclude_channel_dirs_and_the_checkout(state):
     (state / "channels" / "telegram" / "accounts" / "d" / "attachments").mkdir(
         parents=True)
     roots = att.sendable_roots()
-    assert roots == [(state / "projects" / "default" / "chats").resolve()]
+    assert roots == [(state / "conversations").resolve()]
 
 
-def test_bound_project_falls_back_to_the_session_meta(state, tmp_path, monkeypatch):
-    """The registry's session list can miss a session; the repo's own
-    meta.json still says which project it belongs to, so that project's
-    files stay readable and sendable for it."""
+def test_the_project_a_conversation_names_is_a_root_for_it_alone(state, tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace
     from openprogram.state.store.project import project_store
     work = tmp_path / "Research"; work.mkdir()
-    repo = state / "projects" / "p1" / "chats" / "local_s1"
-    repo.mkdir(parents=True)
-    from openprogram.state.store.session.files.session_log import SessionLog
-    SessionLog(repo).write_meta({"id": "local_s1", "project_id": "p1"})
-    (repo / "events.jsonl").write_text("")
-    monkeypatch.setattr(project_store, "project_for_session", lambda _sid: None)
+    keep_conversation(state, "local_s1")
+    keep_conversation(state, "local_s1", project_id="p1")
     monkeypatch.setattr(project_store, "get_project",
                         lambda pid: SimpleNamespace(id=pid, path=str(work), is_default=False) if pid == "p1" else None)
-    monkeypatch.setattr(att, "_session_repo_candidates", lambda sid: [repo] if sid == "local_s1" else [])
     assert work.resolve() in att.sendable_roots("local_s1")
     assert work.resolve() in att.readable_roots("local_s1")
     assert work.resolve() not in att.readable_roots("local_other")
@@ -192,7 +176,7 @@ def test_a_folder_beside_the_project_is_shown_to_its_own_chat_and_never_sent(sta
     project = project_store.resolve_project(work)
     for session in ("s1", "s2"):
         default_store().create_session(session, agent_id="main", title="t")
-        project_store.bind_session(session, project.id)
+        put_in_project(session, project.id)
 
     def shown(path, session):
         return att.resolve_within(path, att.readable_roots(session)) is not None
@@ -215,7 +199,7 @@ def test_a_folder_beside_the_project_is_shown_to_its_own_chat_and_never_sent(sta
 
 
 def test_resolve_within_accepts_a_path_inside_a_root(state):
-    f = state / "projects" / "default" / "chats" / "s1" / "workdir" / "out.txt"
+    f = state / "conversations" / "s1" / "work" / "out.txt"
     f.parent.mkdir(parents=True)
     f.write_text("x")
     assert att.resolve_within(f, att.sendable_roots()) == f.resolve()
@@ -228,7 +212,7 @@ def test_resolve_within_rejects_a_symlink_escaping_the_root(state, tmp_path):
     secret = tmp_path / "outside" / "id_rsa"
     secret.parent.mkdir(parents=True)
     secret.write_text("PRIVATE KEY")
-    wd = state / "projects" / "default" / "chats" / "s1" / "workdir"
+    wd = state / "conversations" / "s1" / "work"
     wd.mkdir(parents=True)
     link = wd / "innocent.txt"
     try:
@@ -241,7 +225,7 @@ def test_resolve_within_rejects_a_symlink_escaping_the_root(state, tmp_path):
 
 def test_resolve_within_rejects_dotdot(state):
     assert att.resolve_within(
-        state / "projects" / "default" / "chats" / ".." / "settings.json",
+        state / "conversations" / ".." / "settings.json",
         att.sendable_roots()) is None
 
 
@@ -266,7 +250,7 @@ def test_image_attachment_is_written_and_gets_a_marker(state):
     assert name.endswith(".png")
     saved = Path(path)
     assert saved.read_bytes() == _PNG
-    assert saved.parent == state / "projects" / "default" / "chats" / "sess1" / "workdir" / "attachments"
+    assert saved.parent == state / "conversations" / "sess1" / "files"
     assert out.startswith("what is this")
 
 
@@ -334,7 +318,7 @@ def test_original_local_path_marker_is_not_duplicated(state):
     preview = Path(json.loads(match.group(6)))
     assert preview.read_bytes() == b"hello\nworld\n"
     assert preview.parent == (
-        state / "projects" / "default" / "chats" / "sess-local-path" / "workdir" / "attachments"
+        state / "conversations" / "sess-local-path" / "files"
     )
     assert Path.home().resolve() not in att.readable_roots("sess-local-path")
 
@@ -398,26 +382,18 @@ def test_preview_token_text_inside_source_path_is_not_a_preview_field(state):
     assert Path(json.loads(matches[0].group(6))).read_bytes() == body
 
 
-@pytest.mark.parametrize("reserved", [".opdedup.json", ".opsourcepaths.json"])
-def test_reserved_attachment_names_do_not_overwrite_internal_indexes(
-    state, reserved,
-):
+def test_the_name_of_an_attachment_never_names_a_file(state):
+    """A name can be a path, reserved or too long: the file is called after its content."""
     from openprogram.interfaces.server.websocket_actions import chat
-
-    body = b"user payload\n"
-    out = chat._persist_attachments("sess-reserved", [{
-        "type": "document",
-        "data": base64.b64encode(body).decode(),
-        "media_type": "application/json",
-        "filename": reserved,
-    }], f"[attachment: {reserved} (json, 1 KB)]")
-    saved = Path(lexicon.find_markers(out)[0][2])
-    assert saved.name.startswith("attachment-")
-    assert saved.read_bytes() == body
-    index = saved.parent / ".opdedup.json"
-    assert isinstance(json.loads(index.read_text()), dict)
-    if os.name != "nt":
-        assert stat.S_IMODE(index.stat().st_mode) == 0o600
+    for name in ("../../etc/passwd", ".opdedup.json", "x" * 300):
+        out = chat._persist_attachments("sess-names", [{
+            "type": "document", "data": base64.b64encode(b"payload").decode(),
+            "media_type": "text/plain", "filename": name}], "")
+        saved = Path(lexicon.find_markers(out)[0][2])
+        assert saved.parent == state / "conversations" / "sess-names" / "files"
+        assert saved.stem == hashlib.sha256(b"payload").hexdigest()
+        if os.name != "nt":
+            assert stat.S_IMODE(saved.parent.stat().st_mode) == 0o700
 
 
 def test_same_name_browser_documents_each_get_a_saved_path(state):
@@ -480,19 +456,23 @@ def test_source_path_metadata_is_removed_before_provider_dispatch():
     from openprogram.interfaces.server.websocket_actions import chat
     image = {
         "type": "image",
-        "data": "png-data",
+        "data": base64.b64encode(_PNG).decode(),
         "media_type": "image/png",
         "filename": "photo.png",
         "source_path": "/Users/test/photo.png",
     }
     assert chat._attachments_for_dispatch([image]) == [{
         "type": "image",
-        "data": "png-data",
+        "data": base64.b64encode(_PNG).decode(),
         "media_type": "image/png",
         "filename": "photo.png",
     }]
     assert chat._attachments_for_dispatch([{
         "type": "document", "data": "doc-data", "source_path": "/tmp/doc",
+    }]) is None
+    # The SDK names a text "file"; it is no picture, whatever it is called.
+    assert chat._attachments_for_dispatch([{
+        "type": "file", "filename": "a.txt", "media_type": "text/plain", "data": "YQ==",
     }]) is None
 
 
@@ -505,7 +485,7 @@ def in_session(state, monkeypatch: pytest.MonkeyPatch):
     """A turn context whose session workdir exists."""
     monkeypatch.setattr(
         "openprogram.runtime.execution.run_control.get_current_session_id", lambda: "s1")
-    wd = state / "projects" / "default" / "chats" / "s1" / "workdir"
+    wd = state / "conversations" / "s1" / "work"
     wd.mkdir(parents=True)
     return wd
 
@@ -542,23 +522,19 @@ def test_send_file_refuses_a_path_outside_the_roots(in_session, tmp_path):
     msg = _send(outside)
     assert msg.startswith("Error:")
     assert "outside the directories" in msg
-    assert str(in_session.parent) in msg or "chats" in msg   # names the roots
+    assert str(in_session.parent.parent) in msg   # names the roots
     assert sf.outbound_files([_call(outside, msg, is_error=True)], "s1") == []
 
 
-def test_a_refusal_names_this_chats_folder_and_counts_the_rest(in_session, state, tmp_path):
-    """Every project's chats folder is a root; listing them all would send
-    the model a list that grows with each project on every refusal."""
-    (in_session.parent / "main.jsonl").write_text("", encoding="utf-8")
-    for n in range(40):
-        (state / "projects" / f"p{n:02d}" / "chats").mkdir(parents=True)
+def test_a_refusal_names_this_chats_folder_and_not_the_others(in_session, state, tmp_path):
+    keep_conversation(state, "s1")
+    keep_conversation(state, "another-chat")
     outside = tmp_path / "elsewhere.txt"
     outside.write_text("nope")
     msg = _send(outside)
     assert msg.startswith("Error:") and "outside the directories" in msg
     assert f"its chat folder {in_session.resolve()}" in msg
-    assert "40 other folders" in msg
-    assert str(state / "projects" / "p00") not in msg, msg
+    assert "another-chat" not in msg, msg
 
 
 def test_registered_send_file_reports_an_unsent_file_as_failed(in_session, monkeypatch):
@@ -686,7 +662,7 @@ def test_dispatcher_appends_the_marker_to_the_reply(state, tmp_path,
                         lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
 
-    chart = state / "projects" / "default" / "chats" / "s1" / "workdir" / "chart.png"
+    chart = state / "conversations" / "s1" / "work" / "chart.png"
     chart.parent.mkdir(parents=True)
     chart.write_bytes(_PNG)
 
@@ -807,6 +783,7 @@ def test_a_resumed_turn_keeps_files_sent_before_the_pause(in_session, monkeypatc
 
     from openprogram.runtime.conversation import turn_runtime as T
     from openprogram.runtime.conversation.turn_runtime import finalize, persistence, turn_writer
+    from openprogram.runtime.conversation.turn_runtime.stream_tap import StreamTap
     from openprogram.runtime.context.compaction import persistence as context_persistence
     from openprogram.state.memory import policy
 
@@ -834,7 +811,7 @@ def test_a_resumed_turn_keeps_files_sent_before_the_pause(in_session, monkeypatc
     monkeypatch.setattr(T.TurnBindings, "bind",
                         classmethod(lambda cls, **kwargs: SimpleNamespace(release=lambda **kw: None)))
     monkeypatch.setattr(T, "make_stream_tap",
-                        lambda **kwargs: SimpleNamespace(flush=lambda: None, blocks=[], initial=None))
+                        lambda **kwargs: StreamTap(lambda _env: None, lambda: None, []))
     monkeypatch.setattr(T, "_run_loop_blocking", lambda **kwargs: ("Here they are.", {}, calls))
     monkeypatch.setattr(persistence, "persist_assistant_message",
                         lambda **kwargs: (stored.append(kwargs["final_text"]) or {"id": "a1"}, [], calls, {}))
@@ -872,7 +849,7 @@ def test_the_default_project_is_not_a_root(state, monkeypatch):
     monkeypatch.setattr(
         "openprogram.state.store.project.project_store.project_for_session",
         lambda sid: _Proj())
-    assert att.sendable_roots("s1") == [(state / "projects" / "default" / "chats").resolve()]
+    assert att.sendable_roots("s1") == [(state / "conversations").resolve()]
     assert Path.home().resolve() not in att.readable_roots("s1")
 
 
@@ -932,19 +909,33 @@ def test_empty_document_is_saved_and_referenced(state):
     assert Path(lexicon.find_markers(out)[0][2]).read_bytes() == b""
 
 
-def test_resized_image_saves_original_but_dispatches_send_version(state):
+def test_a_large_image_is_kept_whole_and_sent_as_the_model_sees_it(state):
+    import io
+
+    from PIL import Image
+
     from openprogram.interfaces.server.websocket_actions import chat
-    original = _PNG + b"original"
+    out = io.BytesIO()
+    Image.new("RGB", (9000, 3000), "white").save(out, "PNG")
+    original = out.getvalue()
     incoming = [{"type": "image", "filename": "photo.png",
-                 "data": base64.b64encode(_PNG).decode(), "media_type": "image/png",
-                 "original_data": base64.b64encode(original).decode(),
-                 "original_media_type": "image/png"}]
-    out = chat._persist_attachments("resized-image", incoming, "describe")
-    assert Path(lexicon.find_markers(out)[0][2]).read_bytes() == original
-    dispatched = chat._attachments_for_dispatch(incoming)
-    assert dispatched[0]["data"] == base64.b64encode(_PNG).decode()
-    assert "original_data" not in dispatched[0]
-    assert "original_media_type" not in dispatched[0]
+                 "data": base64.b64encode(original).decode(), "media_type": "image/png"}]
+    text = chat._persist_attachments("large-image", incoming, "describe")
+    ((marker, _name, path),) = lexicon.find_markers(text)
+    assert Path(path).read_bytes() == original
+    # The model reads the size here, and the path for ``read(path, region=...)``.
+    assert "9000x3000 px, shown at 2576x859 px" in marker
+    (sent,) = chat._attachments_for_dispatch(incoming)
+    with Image.open(io.BytesIO(base64.b64decode(sent["data"]))) as shown:
+        assert shown.size == (2576, 859)
+
+
+def test_an_image_that_cannot_be_read_is_refused_by_its_name(state):
+    from openprogram.interfaces.server.websocket_actions import chat
+    from openprogram.interfaces.server.websocket_actions.chat.message_input import MessageRefused
+    with pytest.raises(MessageRefused, match="cut.png"):
+        chat._attachments_for_dispatch([{"type": "image", "filename": "cut.png", "media_type": "image/png",
+                                         "data": base64.b64encode(_PNG[:45]).decode()}])
 
 
 def test_format_for_outside_strips_json_markup_and_uploaded_images():

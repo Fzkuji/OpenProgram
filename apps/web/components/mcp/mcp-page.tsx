@@ -254,6 +254,7 @@ export function McpPage({
       oauthRedirectPort: s.auth?.redirect_port || 0,
       enabled: s.enabled,
       timeout_seconds: s.timeout_seconds,
+      toolTimeout: s.tool_timeout_seconds == null ? "" : String(s.tool_timeout_seconds),
       alwaysLoad: !!s.always_load,
     });
   }
@@ -278,6 +279,7 @@ export function McpPage({
       oauthRedirectPort: 0,
       enabled: true,
       timeout_seconds: 30,
+      toolTimeout: "",
       // Default deferred — matches claude-code's policy that all MCP
       // tools go through ToolSearch unless explicitly opted in. Users
       // flip this on for a small focused server whose tools the model

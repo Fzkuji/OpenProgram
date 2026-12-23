@@ -61,38 +61,43 @@ def _expand_skill_command(req: _ChatRequest) -> tuple[str, str] | None:
         return None
     skill_name, _ = _split_skill_command(req.text)
     try:
-        from openprogram.extensions.skills.tool import invoke as _skill_invoke
+        from openprogram.extensions.skills.tool import open_skill
         from openprogram.extensions.skills.loader import (
-            AmbiguousSkillError, get_skill, resolve as _skill_resolve,
+            AmbiguousSkillError, disabled_names, resolve as _skill_resolve, untrusted_match,
         )
+        from openprogram.state.store.project.current import current_folder
+        project = current_folder(req.session_id) if req.session_id else None
         # Resolve the skill first so we have a stable object to
-        # gate on. The actual invoke (which writes a trace
-        # entry) only happens after the gate passes.
+        # gate on. Opening it (which writes a trace entry)
+        # only happens after the gate passes.
         try:
-            resolved = get_skill(skill_name) or _skill_resolve(skill_name)
+            resolved = _skill_resolve(skill_name, project)
         except AmbiguousSkillError as e:
             return "skill_ambiguous", (
                 f"Skill name {skill_name!r} is ambiguous. "
                 f"Candidates: {', '.join(e.candidates)}. "
                 f"Retry with the full hierarchical name."
             )
+        if resolved is None and untrusted_match(skill_name, project) is not None:
+            return "skill_untrusted", (
+                f"Skill {skill_name!r} is not trusted, so its text is not opened. "
+                f"Read it on the Skills page (/skills) and trust it there."
+            )
         if resolved is None:
             return "skill_not_installed", (
                 f"Skill {skill_name!r} not installed. "
                 f"Browse /skills to install it first."
+            )
+        if resolved.name in disabled_names():
+            return "skill_blocked", (
+                f"Skill blocked: {resolved.name!r} is switched off on the Skills page (/skills)."
             )
         gate_error = _skill_gate_error(resolved, req)
         if gate_error:
             # Profile-level gate rejection: the user adjusts the agent
             # profile or picks a different skill.
             return "skill_blocked", f"Skill blocked: {gate_error}"
-        try:
-            skill_md = _skill_invoke(skill_name)
-        except KeyError:
-            return "skill_not_installed", (
-                f"Skill {skill_name!r} not installed. "
-                f"Browse /skills to install it first."
-            )
+        skill_md = open_skill(resolved, query=skill_name)
         req.skill_name = skill_name
         req.skill_activation = (
             f"Activating skill: **{skill_name}**\n\n"

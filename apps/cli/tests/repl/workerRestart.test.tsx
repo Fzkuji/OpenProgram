@@ -213,6 +213,48 @@ it.each(['before', 'after'] as const)('marks a stored partial reply when the rep
   expect((await screen()).split(INTERRUPTED)).toHaveLength(2);
 }, 15000);
 
+it.each([true, false])('reads what changed since the last frame after a restart; everything when a row is not held here: %s', async (isHeld) => {
+  await startTurn('Partial');
+  await restart((frame, send) => {
+    if (frame.action !== 'load_session') return;
+    if (!frame.since) { send(loaded([USER, { id: 'm1_reply', role: 'assistant', content: 'Partial and the rest' }])); return; }
+    const { messages: _messages, ...data } = loaded([]).data;
+    send({ type: 'session_loaded', data: {
+      ...data, request_id: frame.request_id, window: { head_id: 'm1_reply', revision: 1, stamp: 'record:9', before: null, after: null, start: 0, end: 1, total: 1 },
+      turns: [{ id: 'm1', rows: [{ id: isHeld ? 'm1' : 'unknown', same: true }, {
+        id: 'm1_reply', role: 'assistant', rowKind: 'assistant', status: 'done', content: 'Partial and the rest',
+        blocks: [{ id: 'text:0', type: 'text', text: ' and the rest' }], kept: { blocks: 0, tools: 0, text: 7, changed: [] },
+      }] }],
+    } });
+  });
+  await vi.waitFor(async () => expect(await screen()).toBe('user: first question\nassistant: Partial and the rest'));
+  expect(worker.sent('load_session').map((frame) => frame.since)).toEqual([{
+    stamp: expect.stringMatching(/^record:/), first: 'm1', last: 'm1',
+    replies: { m1_reply: { blocks: 1, last: 'text:0', text: 7, content: 7, thinking: 0 } },
+  }, ...(isHeld ? [] : [undefined])]);
+}, 15000);
+
+it('reads the first page of another branch that goes on from the turns shown', async () => {
+  const turn = (at: number, extra: Frame = {}) => ({ id: `t${at}`, rows: [
+    { id: `t${at}`, role: 'user', rowKind: 'user', status: 'done', content: `question ${at}`, ...extra },
+    { id: `r${at}`, role: 'assistant', rowKind: 'assistant', status: 'done', content: `answer ${at}`, blocks: [{ id: 'text:0', type: 'text', text: `answer ${at}` }] },
+  ] });
+  const page = (frame: Frame, branch: string, start: number, shownTurns: Frame[]) => ({ type: 'session_loaded', data: {
+    id: sessionId, request_id: frame.request_id, active_branch_id: branch, run_task: null, run_active: false, turns: shownTurns,
+    window: { head_id: null, revision: 5, stamp: 'record:5', before: null, after: null, start, end: start + shownTurns.length, total: start + shownTurns.length },
+  } });
+  await startTurn('One');
+  await restart((frame, send) => { if (frame.action === 'load_session') send(page(frame, 'branch-1', 0, [turn(1), turn(2)])); });
+  await vi.waitFor(async () => expect(await screen()).toContain('answer 2'));
+  await restart((frame, send) => {
+    if (frame.action !== 'load_session') return;
+    send(frame.since
+      ? page(frame, 'branch-2', 1, [{ id: 't2', rows: [{ id: 't2', same: true }, { id: 'r2', same: true }] }, turn(3)])
+      : page(frame, 'branch-2', 0, [turn(1), turn(2), turn(3)]));
+  });
+  await vi.waitFor(async () => expect(await screen()).toBe([1, 2, 3].map((at) => `user: question ${at}\nassistant: answer ${at}`).join('\n')));
+}, 15000);
+
 it('shows a run continued after the restart to its end, then sends the queue', async () => {
   await startTurn('One');
   await say('second question');
@@ -753,12 +795,13 @@ it('keeps text that arrives together with the load reply', async () => {
   await startTurn('One');
   await restart((frame, send) => {
     if (frame.action !== 'load_session') return;
-    // Both frames are handled before the screen renders again.
-    send(text(', two'));
+    // Both frames are handled before the screen renders again. The Worker holds
+    // a conversation's text back while it reads the conversation.
     send(loaded(
       [USER, { id: 'm1_reply', role: 'assistant', content: 'One' }],
       { msg_id: 'm1', execution_id: 'e1', status_version: 4 },
     ));
+    send(text(', two'));
   });
   await vi.waitFor(async () => expect(await screen()).toContain('One, two'));
 }, 15000);

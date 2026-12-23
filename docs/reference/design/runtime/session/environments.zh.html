@@ -109,7 +109,7 @@
 <tr><th scope="row">Channel</th><td>始终显示。未绑定：聊天图形和“No channel”。已绑定：<code translate="no">ChannelLogo</code> 和账号 id，被挤压时只留 logo。<code translate="no">channelHealth</code> 是角上 6px 圆点：黄色降级，红色不可达。菜单每个有启用账号的应用一行，各有账号子菜单（已绑定的打勾），绑定时再有“Disconnect”，最后是“Manage channels”</td></tr>
 </tbody>
 </table>
-<p class="note">胶囊是输入框设置 channel 的唯一位置。菜单和胶囊共用 <code translate="no">channel-choices.ts</code>，跟随输入框所在窗格（<code translate="no">useBoundChat</code>）。<code translate="no">statusBadge</code> 和 <code translate="no">channelHealth</code> 是独立的 store 切片。</p>
+<p class="note">胶囊是输入框设置 channel 的唯一位置。菜单和胶囊共用 <code translate="no">channel-choices.ts</code>，跟随输入框所在窗格（<code translate="no">useBoundChat</code>）。<code translate="no">channelHealth</code> 是独立的 store 切片。</p>
 
 <h2 id="implementation-status">实现状态</h2>
 <p>已实现：运行环境作为机器注册表上的角色，由项目决定；<code translate="no">local</code>、<code translate="no">ssh</code>、<code translate="no">docker</code> 三种方式的 Shell；<code translate="no">openprogram machines</code>、向导步骤、设置 → 设备、WebSocket 动作；远程文件工具；按对话的 Docker 容器，按标签删除。</p>

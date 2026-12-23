@@ -8,6 +8,7 @@ from openprogram.state.store.project import project_store as projects
 from openprogram.state.store.project.discovery import reconcile_registered_projects
 from openprogram.state.store.project.location import refresh_project_location
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.conversations import put_in_project
 
 
 @pytest.fixture
@@ -31,7 +32,7 @@ def test_open_moved_folder_preserves_project_and_history(tmp_path, store):
     shutil.rmtree(original)
     reopened = projects.resolve_project(moved)
     assert reopened.id == project.id
-    assert reopened.session_ids == ["s1"]
+    assert projects.conversation_ids(reopened.id) == ["s1"]
     assert store.get_session("s1")["title"] == "Research notes"
     assert projects.get_project(project.id).path == str(moved)
 
@@ -151,37 +152,6 @@ def test_relocation_refuses_another_registered_marker(tmp_path, store):
     assert projects.get_project(other.id).path == str(second)
 
 
-def test_failed_session_repair_stays_pending(tmp_path, store, monkeypatch):
-    folder = tmp_path / "paper"
-    folder.mkdir()
-    project = projects.resolve_project(folder)
-    moved = tmp_path / "moved"
-    folder.rename(moved)
-    def fail(*args, **kwargs):
-        raise OSError("session update failed")
-    monkeypatch.setattr(store, "relocate_project_sessions", fail)
-    assert refresh_project_location(project.id) == "pending"
-    assert projects.get_project(project.id).path == str(moved)
-    assert projects.get_project(project.id).migration_error == "session update failed"
-
-
-def test_a_pending_project_with_nothing_left_to_migrate_becomes_available(
-    tmp_path, store, monkeypatch,
-):
-    folder = tmp_path / "paper"
-    folder.mkdir()
-    project = projects.resolve_project(folder)
-    moved = tmp_path / "moved"
-    folder.rename(moved)
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "relocate_project_sessions",
-                      lambda *a, **k: (_ for _ in ()).throw(OSError("busy")))
-        assert refresh_project_location(project.id) == "pending"
-    # The folder carries its marker and no session waits on a repair.
-    assert refresh_project_location(project.id) == "available"
-    assert projects.get_project(project.id).location_state == "available"
-
-
 def test_first_execution_after_move_uses_new_project_location(tmp_path, store):
     from openprogram.runtime.conversation.session_settings.workdir import apply_default_workdir
     folder = tmp_path / "paper"
@@ -209,7 +179,7 @@ def test_opening_replacement_does_not_return_original_project(tmp_path, store):
         projects.resolve_project(folder)
     assert not (folder / ".openprogram" / "project.json").exists()
     assert store.get_session("s1")["title"] == "Original notes"
-    assert projects.get_project(project.id).session_ids == ["s1"]
+    assert projects.conversation_ids(project.id) == ["s1"]
 
 
 def test_concurrent_open_registers_one_project_that_survives_move(tmp_path, store, monkeypatch):
@@ -279,10 +249,10 @@ def test_locating_a_missing_project_at_another_projects_folder_folds_it(tmp_path
 
 def test_a_missing_project_with_conversations_does_not_fold(tmp_path, store):
     stale, owner, current = _registered_twice(tmp_path)
-    projects.bind_session("s1", stale.id)
+    put_in_project("s1", stale.id)
     with pytest.raises(projects.ProjectStoreError, match="keeps its conversations"):
         projects.relocate_project(stale.id, current, replace_identity=True)
-    assert projects.get_project(stale.id).session_ids == ["s1"]
+    assert projects.conversation_ids(stale.id) == ["s1"]
 
 
 def test_a_present_project_cannot_move_onto_another_projects_folder(tmp_path, store):

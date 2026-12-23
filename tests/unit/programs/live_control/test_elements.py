@@ -415,12 +415,14 @@ def test_slow_app_150ms_timeout_and_30s_cooldown():
     gate = threading.Event()
     calls = 0
     slow_mode = [True]
+    read_to_the_end = []
 
     def fake_read(_p, _w):
         nonlocal calls
         calls += 1
         if slow_mode[0]:
-            gate.wait(timeout=2.0)
+            gate.wait(timeout=60)
+            read_to_the_end.append(True)
         return [(_node("AXButton", "Ready"), (50.0, 50.0, 80.0, 30.0), object())]
 
     tracker = ElementTracker(
@@ -432,11 +434,9 @@ def test_slow_app_150ms_timeout_and_30s_cooldown():
         clock=lambda: now[0],
     )
     try:
-        t0 = time.monotonic()
         res1 = tracker.get_prompt_elements(_frame(seq=1))
-        elapsed = time.monotonic() - t0
         assert res1 is None
-        assert elapsed < 0.25
+        assert read_to_the_end == []  # the answer did not wait for the application
         assert calls == 1
 
         # Release the stalled read so worker is free again; app must stay in 30s cooldown.
@@ -1154,12 +1154,14 @@ def test_get_prompt_elements_runs_window_lookup_once_inside_wait_budget():
     now = [2000.0]
     gate = threading.Event()
     hang_window = [True]
+    looked_up = []
     read_calls = 0
     ocr_calls = 0
 
     def slow_window(_frame, _target):
         if hang_window[0]:
-            gate.wait(timeout=2.0)
+            gate.wait(timeout=60)
+            looked_up.append(True)
         return _window(pid=909, window_id=1010, app_name="StalledApp", bundle="com.example.stalled")
 
     def count_read(_p, _w):
@@ -1181,11 +1183,9 @@ def test_get_prompt_elements_runs_window_lookup_once_inside_wait_budget():
         clock=lambda: now[0],
     )
     try:
-        t0 = time.monotonic()
         res = slow_tracker.get_prompt_elements(_frame(seq=1))
-        elapsed = time.monotonic() - t0
         assert res is None
-        assert elapsed < 0.25
+        assert looked_up == []  # the answer did not wait for the window
         assert read_calls == 0
         assert ocr_calls == 0
 

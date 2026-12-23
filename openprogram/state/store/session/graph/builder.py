@@ -24,6 +24,7 @@ def build_session_graph(
     head_id: Optional[str] = None,
     *,
     messages: list[dict[str, Any]] | None = None,
+    nodes: list[Any] | None = None,
     include_layout: bool = True,
     include_texts: bool = True,
 ) -> list[dict[str, Any]]:
@@ -35,12 +36,12 @@ def build_session_graph(
     Without ``include_texts`` the nodes have no preview, input, model figures,
     stream, attach size or goal mark: for a caller that needs where they are and
     how they connect. ``messages`` may then be the store's outline
-    (``transcript_outline``), of which no text is read.
+    (``transcript_outline``), of which no text is read. ``nodes`` are the nodes
+    of the conversation, for a caller that has read them.
     """
     from openprogram.state.store.current import current_store
     from openprogram.state.store.session.graph.branches import (
         _attach_info,
-        _attach_embed_stats,
         _extract_tool_input,
         _extract_function_name,
         _extract_tool_is_error,
@@ -77,9 +78,9 @@ def build_session_graph(
     # (no `name`) get no label.
     caller_map: dict[str, str] = {}
     metadata_map: dict[str, dict] = {}
-    nodes = []
+    read, nodes = nodes, []
     try:
-        nodes = db.get_nodes(session_id) or []
+        nodes = (db.get_nodes(session_id) or []) if read is None else read
         # Only annotate nodes present in the transcript snapshot. In
         # particular, a summary appended during hydration must not supersede
         # the snapshot's summary when its replacement is absent from it.
@@ -202,11 +203,8 @@ def build_session_graph(
         preview = content.strip().replace("\n", " ")
         if len(preview) > 80:
             preview = preview[:77] + "…"
-        aref, amanual, asrc_commit = _attach_info(m)
+        aref, amanual = _attach_info(m)
         attach_session_id = _extract_attach_session_id(m)
-        aembed_n, aembed_tok = _attach_embed_stats(
-            db, attach_session_id or session_id, asrc_commit,
-        ) if include_texts else (None, None)
         mid = m.get("id") or ""
         row = {
             "id": mid,
@@ -229,10 +227,7 @@ def build_session_graph(
             "attach_manual": amanual,
             "attach_merge_temp": _is_merge_temp_attach(m),
             "attach_label": _extract_attach_label(m),
-            "attach_source_commit_id": asrc_commit,
             "attach_session_id": attach_session_id,
-            "attach_embed_count": aembed_n,
-            "attach_embed_tokens": aembed_tok,
         }
         stream = m.get("stream") if include_texts else None
         if isinstance(stream, dict):
@@ -346,7 +341,7 @@ def _summaries_in_effect(db, session_id: str, nodes: list) -> set[str]:
     from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
 
     try:
-        retracted = (db.get_session(session_id) or {}).get("rewind_hidden_nodes") or ()
+        retracted = db.withdrawn(session_id)
     except Exception:
         retracted = ()
     by_id = {n.id: n for n in nodes}

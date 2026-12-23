@@ -316,20 +316,12 @@ async def delete_sessions_batch(
 
 
 def _project_scope_ids(project_id: str) -> set[str]:
-    from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.project import project_store as projects
 
     project = projects.get_project(project_id)
     if not project:
         raise ValueError("unknown project")
-    scoped = {sid for sid in (project.session_ids or []) if sid}
-    if project.is_default:
-        claimed = {sid for p in projects.list_projects() for sid in (p.session_ids or [])}
-        for row in default_db().list_sessions(limit=100_000, include_archived=True):
-            sid = row.get("id")
-            if sid and sid not in claimed:
-                scoped.add(sid)
-    return scoped
+    return set(projects.conversation_ids(project.id))
 
 
 async def handle_archive_stale_sessions(ws, cmd: dict) -> None:

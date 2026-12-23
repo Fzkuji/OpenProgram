@@ -16,13 +16,13 @@
   <text class="t-big" x="16" y="108">Worker, port 18100</text>
   <text class="t-soft" x="16" y="130">FastAPI and WebSocket backend, the Web UI, optional chat-channel adapters</text>
   <line class="ln" x1="340" y1="144" x2="340" y2="182" marker-end="url(#if-a)"/>
-  <text class="t-cmd mid notranslate" translate="no" x="340" y="206">~/.openprogram/projects/&lt;project&gt;/chats/</text>
-  <text class="t-soft mid" x="340" y="230">one git repository per session; no project means the home project, default</text>
+  <text class="t-cmd mid notranslate" translate="no" x="340" y="206">~/.openprogram/conversations/</text>
+  <text class="t-soft mid" x="340" y="230">one SQLite file per conversation, with its attachments beside it</text>
 </svg>
 <ol class="flow fig-narrow">
 <li><strong>Desktop, Web UI, Terminal TUI, CLI one-shot</strong></li>
 <li><strong>Worker, port 18100</strong><small>FastAPI and WebSocket backend, the Web UI, optional chat-channel adapters</small></li>
-<li class="flow-end"><strong><code translate="no">~/.openprogram/projects/&lt;project&gt;/chats/</code></strong><small>one git repository per session; no project means the home project, default</small></li>
+<li class="flow-end"><strong><code translate="no">~/.openprogram/conversations/</code></strong><small>one SQLite file per conversation, with its attachments beside it</small></li>
 </ol>
 </figure>
 <p class="note">Desktop embeds the Web UI and adds native Browser and Terminal panes. With no worker running, Desktop or the TUI starts one.</p>

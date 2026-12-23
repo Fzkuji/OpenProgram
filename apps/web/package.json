@@ -11,7 +11,7 @@
     "check:static-resource-budget": "node --no-warnings scripts/runtime/check-static-resource-budget.mjs",
     "dev": "next dev --turbo",
     "build": "next build --turbopack",
-    "postbuild": "node scripts/runtime/move-source-maps.mjs && node scripts/runtime/name-build-by-content.mjs",
+    "postbuild": "node scripts/runtime/move-source-maps.mjs && node scripts/runtime/name-build-by-content.mjs && node scripts/runtime/compress-static.mjs",
     "start": "next start",
     "lint": "node scripts/lint/ratchet.mjs --all",
     "lint:raises": "node scripts/lint/ratchet.mjs --raises",

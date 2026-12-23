@@ -16,7 +16,7 @@
 </tbody>
 </table>
 
-<p class="note">使用方：<code translate="no">cards/attach-card.tsx</code>、输入框环境行、右侧栏运行面板、<code translate="no">lib/runtime-bridge/ui.ts</code> 和 DAG 渲染器（<code translate="no">dag/render/agents.ts</code>、<code translate="no">dag/graph/nodes.css</code>）。</p>
+<p class="note">使用方：<code translate="no">cards/attach-card.tsx</code>、输入框环境行、右侧栏运行面板 和 DAG 渲染器（<code translate="no">dag/render/agents.ts</code>、<code translate="no">dag/graph/nodes.css</code>）。</p>
 
 <h2 id="turning-marks">旋转标记</h2>
 <p>工作期间转动的标记都由 <code translate="no">apps/web/components/ui/spinner.tsx</code> 绘制。所有标记每秒 30 步、转一圈，角度一致。<code translate="no">lib/motion/while-seen.ts</code> 让合成器完成每一步，只在标记可见、窗口显示时进行，其余时候暂停。旋转的是 HTML 元素，不是 svg。</p>

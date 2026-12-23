@@ -7,7 +7,7 @@
  * carries `phase: "compact"` while it does.
  */
 import type { ChatMsg, RunningTask } from "@/lib/session-store/types";
-import { isLive } from "../transcript/row-status";
+import { isLive } from "../transcript/model/row-status";
 
 type Text = (english: string, chinese: string) => string;
 

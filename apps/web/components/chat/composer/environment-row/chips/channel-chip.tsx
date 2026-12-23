@@ -13,7 +13,6 @@ import {
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { buttonVariants } from "@/components/ui/button";
 import { useSessionStore } from "@/lib/session-store";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { channelChipText } from "@/lib/channels/channel-brands";
@@ -42,7 +41,6 @@ export function ChannelChip() {
   function onOpenChange(next: boolean) {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
     }
     setOpen(next);
   }

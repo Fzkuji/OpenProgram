@@ -346,7 +346,7 @@ def test_the_library_is_taken_in_and_the_users_own_skill_wins(fake, tmp_path):
     result = remote.use_library(pid)
     assert result["ok"] and result["added"] == ["review"] and result["kept"] == ["mine"]
     assert remote.library_note(pid) == "kept as yours: mine"
-    by_name = {s.name: s for s in loader.list_skills(cwd=tmp_path)}
+    by_name = {s.name: s for s in loader.list_skills(tmp_path)}
     assert by_name["review"].source == f"openprogram:{pid}"
     assert by_name["mine"].source == "user"
     # the same Library again is a 304
@@ -354,7 +354,7 @@ def test_the_library_is_taken_in_and_the_users_own_skill_wins(fake, tmp_path):
             lambda url, headers: (304, b"", {}) if headers.get("If-None-Match") == '"t1"' else (500, b"", {}))
     assert remote.use_library(pid) == {"ok": True, "unchanged": True}
     remote_library.drop(pid)
-    assert "review" not in {s.name for s in loader.list_skills(cwd=tmp_path)}
+    assert "review" not in {s.name for s in loader.list_skills(tmp_path)}
 
 
 def test_a_library_with_a_path_out_of_its_skill_is_refused(fake):
@@ -390,7 +390,7 @@ def test_a_library_writes_nothing_outside_its_folder_on_windows(fake, tmp_path):
     (_pid, folder), = remote_library.taken_dirs()
     assert sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()) == [
         "good/SKILL.md", "good/notes/a.md"]
-    assert [s.name for s in loader.list_skills(cwd=tmp_path)] == ["good"]
+    assert [s.name for s in loader.list_skills()] == ["good"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="other systems keep a dot at the end of a name")
@@ -400,7 +400,7 @@ def test_a_name_with_a_dot_at_its_end_is_taken_in_as_windows_opens_it(fake, tmp_
     body = _library(("v1.", ["notes./a. "]), ("mine.", []), ("Tool", []), ("tool", []))
     result = remote_library.take("studio", "Studio", json.dumps(body).encode())
     assert result == {"added": ["Tool", "v1"], "kept": ["mine"], "left_out": ["tool"]}
-    skill = loader.get_skill("v1", cwd=tmp_path)
+    skill = loader.get_skill("v1")
     assert skill is not None and loader.skill_resource_tree(skill) == ["notes/a"]
 
 

@@ -2,15 +2,19 @@
 
 Wire format::
 
-    in:  {"action": "delete_nodes", "session_id": "...", "node_ids": [...]}
+    in:  {"action": "delete_nodes", "session_id": "...", "node_ids": [...], "idempotency_key"?: "..."}
     out: {"type": "nodes_deleted",
-          "data": {"session_id", "ok", "op_id", "deleted", "error"}}
+          "data": {"session_id", "ok", "op_id", "deleted", "copies", "error"}}
+
+``copies`` are the other conversations that still hold one of the messages, as
+``{"session_id", "title"}``: each fork has its own, and the owner decides there.
+The same ``idempotency_key`` again deletes nothing more and gets the first answer.
 
     in:  {"action": "restore_deleted_nodes", "session_id": "...", "op_id": "..."}
     out: {"type": "nodes_restored",
           "data": {"session_id", "ok", "op_id", "error"}}
 
-The store does the splice and keeps the journal
+The store does the splice and keeps what undoes it for a day
 (``session_store/node_deletion.py``); this layer only refuses while a
 turn runs and re-syncs the server's head/message cache. The transcript
 publisher tells every open view its window went stale, so transcript and
@@ -38,8 +42,12 @@ def _apply(session_id: str, op) -> dict:
     """Run ``op`` and refresh what the graph change touched."""
     from openprogram.runtime.context.session_database import default_db
 
+    db = default_db()
     journal = op(session_id)
-    head = (default_db().get_session(session_id) or {}).get("head_id")
+    copies = [{"session_id": other, "title": (db.get_session_meta(other) or {}).get("title") or ""}
+              for other in journal.get("copies") or ()]
+    journal = {**journal, "copies": [copy for copy in copies if db.is_created(copy["session_id"])]}
+    head = (db.get_session(session_id) or {}).get("head_id")
     _after_graph_change(session_id, head)
     return journal
 
@@ -75,7 +83,7 @@ async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:
         try:
             journal = await run_for_conversation(session_id, _apply, session_id, op)
             data.update(ok=True, op_id=journal.get("op_id"),
-                        deleted=len(journal.get("deleted") or []))
+                        deleted=len(journal.get("deleted") or []), copies=journal["copies"])
         except NodeDeletionError as e:
             data["error"] = str(e)
         except Exception as e:  # noqa: BLE001
@@ -89,8 +97,9 @@ async def handle_delete_nodes(ws, cmd: dict) -> None:
     from openprogram.runtime.context.session_database import default_db
 
     ids = [str(x) for x in (cmd.get("node_ids") or []) if x]
+    key = str(cmd.get("idempotency_key") or "") or None
     await _run(ws, cmd, "nodes_deleted",
-               lambda sid: default_db().delete_nodes(sid, ids), node_ids=ids)
+               lambda sid: default_db().delete_nodes(sid, ids, idempotency_key=key), node_ids=ids)
 
 
 async def handle_restore_deleted_nodes(ws, cmd: dict) -> None:

@@ -1,6 +1,6 @@
 """Event log — one JSON line per completed typed dispatch on the singleton.
 
-Routing: ``~/.openprogram/projects/<project>/chats/<sid>/events.jsonl`` when the event
+Routing: ``~/.openprogram/conversations/<sid>/events.jsonl`` when the event
 carries a session whose directory already exists (session directories are
 created by the session store, never by the logger — a stray session id in
 metadata must not mint a phantom session directory); the shared
@@ -21,7 +21,6 @@ import os
 import queue
 import threading
 import time
-from collections import OrderedDict
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -31,25 +30,6 @@ _log = logging.getLogger(__name__)
 
 _LOG_MAX_BYTES = 5 * 1024 * 1024
 _log_write_lock = threading.Lock()
-_PATH_CACHE_MAX = 1024
-_NEGATIVE_TTL_S = 2.0
-_path_cache: "OrderedDict[tuple[str, str], tuple[Path | None, int, float]]" = OrderedDict()
-_path_cache_lock = threading.Lock()
-
-
-def _locations_mtime_ns(path: Path) -> int:
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
-
-
-def _cache_put(key: tuple[str, str], sess_dir: Path | None, loc_mtime: int) -> None:
-    with _path_cache_lock:
-        _path_cache[key] = (sess_dir, loc_mtime, time.monotonic())
-        _path_cache.move_to_end(key)
-        while len(_path_cache) > _PATH_CACHE_MAX:
-            _path_cache.popitem(last=False)
 
 
 def _event_log_path(ev) -> Path:
@@ -57,69 +37,12 @@ def _event_log_path(ev) -> Path:
     base = Path(get_state_dir())
     sid = ev.metadata.get("session") if isinstance(ev.metadata, dict) else None
     if sid:
-        sid = str(sid)
-        sessions_root = base / "projects"
-        cache_key = (str(sessions_root), sid)
-        try:
-            from openprogram.state.store.session.files.placement import is_deleted
-            if is_deleted(sessions_root, sid):
-                with _path_cache_lock:
-                    _path_cache.pop(cache_key, None)
-                return base / "logs" / "events.jsonl"
-        except Exception:
-            # Fall through to the live session directory lookup.
-            _log.debug("tombstone check failed for session %s", sid, exc_info=True)
-        try:
-            from openprogram.state.store.session.session_store import default_store
-            store = default_store()
-            # A test or an embedding process can change the active home/profile
-            # after the process-wide store was constructed.  Do not consult a
-            # store rooted in another profile for the current event.
-            if Path(store.root_path) == sessions_root:
-                # The store knows every place a conversation can be in. One that has no folder yet, as before
-                # its first message, is not searched for: that read every project, and the send waited for it.
-                sess_dir = store._session_dir(sid)
-                return (sess_dir if sess_dir.is_dir() else base / "logs") / "events.jsonl"
-        except Exception:
-            # Fall through to the durable location record.
-            _log.debug("session store lookup failed for session %s", sid, exc_info=True)
-        # Resolve the durable location record even when the process singleton
-        # was created under another profile, without constructing another
-        # SessionStore; cache positive/negative lookups to avoid repeated dir walks.
-        try:
-            from openprogram.state.store.session.files.placement import LOCATIONS_FILE, iter_session_dirs, rooted_location
-            locations_path = sessions_root / LOCATIONS_FILE
-            loc_mtime = _locations_mtime_ns(locations_path)
-            with _path_cache_lock:
-                cached = _path_cache.get(cache_key)
-                if cached is not None:
-                    cached_dir, cached_mtime, cached_at = cached
-                    if cached_mtime == loc_mtime:
-                        if cached_dir is not None:
-                            if cached_dir.is_dir():
-                                _path_cache.move_to_end(cache_key)
-                                return cached_dir / "events.jsonl"
-                        elif (time.monotonic() - cached_at) < _NEGATIVE_TTL_S:
-                            _path_cache.move_to_end(cache_key)
-                            return base / "logs" / "events.jsonl"
-                    _path_cache.pop(cache_key, None)
-            try:
-                locations = json.loads(locations_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                locations = {}
-            recorded = locations.get(sid) if isinstance(locations, dict) else None
-            recorded = rooted_location(sessions_root, recorded) if isinstance(recorded, str) and recorded else None
-            if recorded is not None and recorded.is_dir():
-                _cache_put(cache_key, recorded, loc_mtime)
-                return recorded / "events.jsonl"
-            for found, sess_dir in iter_session_dirs(sessions_root):
-                if found == sid:
-                    _cache_put(cache_key, sess_dir, loc_mtime)
-                    return sess_dir / "events.jsonl"
-            _cache_put(cache_key, None, loc_mtime)
-        except Exception:
-            # Fall back to the shared log.
-            _log.debug("session directory scan failed for session %s", sid, exc_info=True)
+        # By its path alone: the process-wide store may belong to another profile.
+        from openprogram.state.store.record.record import folder_name
+        from openprogram.state.store.session.files.placement import conversations_of, session_looks_present
+        folder = conversations_of(base / "projects") / folder_name(str(sid))
+        if session_looks_present(folder):
+            return folder / "events.jsonl"
     return base / "logs" / "events.jsonl"
 
 

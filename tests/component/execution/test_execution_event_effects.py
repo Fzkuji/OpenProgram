@@ -167,7 +167,7 @@ def test_a_paused_error_is_closed_by_cancelling_and_keeps_its_trace(tmp_path, mo
     effects.drain()
 
     reply = sessions.get_messages("session-1")[-1]
-    assert reply["status"] == "cancelled" and reply["error"] is None
+    assert reply["status"] == "cancelled" and reply.get("error") is None
     assert reply["content"] == before["content"] and reply["blocks"] == before["blocks"]
 
 

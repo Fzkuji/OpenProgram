@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
-import { useStartupReady } from "@/lib/net/use-startup-ready";
+import { onStartupReady } from "@/lib/net/startup-ready";
 import { useSessionStore } from "@/lib/session-store";
 import { formatMessageTime } from "@/lib/chat/transcript/message-time";
 import { refreshRewindMarks, switchRewindMark } from "@/lib/chat/rewind/rewind-actions";
@@ -26,13 +26,18 @@ const NO_MARKS: RewindMark[] = [];
 
 /** This conversation's marks, read again as its transcript changes. */
 export function useRewindMarks(sessionId: string | null, lastId: string | null, running: boolean): RewindMark[] {
-  const settled = useStartupReady();
   // A mark stands between the rows: while they are being read there is no
   // place for it, and `lastId` asks once they are here.
   const reading = useSessionStore(s => !!sessionId && s.transcriptReadStatus[sessionId] === "loading");
   useEffect(() => {
-    if (sessionId && settled && !reading) void refreshRewindMarks(sessionId);
-  }, [sessionId, lastId, running, settled, reading]);
+    if (!sessionId || reading) return;
+    return onStartupReady(() => {
+      // Opening a conversation again starts its read after this render: the
+      // marks are asked for once, when that read has answered.
+      if (useSessionStore.getState().transcriptReadStatus[sessionId] === "loading") return;
+      void refreshRewindMarks(sessionId);
+    });
+  }, [sessionId, lastId, running, reading]);
   return useRewindStore(s => (sessionId ? s.marks[sessionId] ?? NO_MARKS : NO_MARKS));
 }
 

@@ -17,7 +17,7 @@ own, filled in here:
 
 Each provider imports its extension module when it is called, never here,
 so loading this module stays cheap and a test that replaces
-``skills.loader.list_skills`` is what the runtime sees.
+``skills.loader.offered_skills`` is what the runtime sees.
 """
 from __future__ import annotations
 
@@ -25,10 +25,14 @@ from __future__ import annotations
 class _Skills:
     """The skills source of ``runtime.extension_link``."""
 
-    def list_skills(self):
+    def list_skills(self, project=None, *, lists=None):
         from openprogram.extensions.skills import loader
+        from openprogram.runtime.agent_registry.gating import gate
 
-        return loader.list_skills()
+        lists = lists if isinstance(lists, dict) else getattr(lists, "__dict__", {})
+        names = {key: lists.get(key) or () for key in ("disabled", "allowed", "categories")}
+        return [s for s in loader.offered_skills(project)
+                if gate(name=s.name, category=s.category or "", **names) is None]
 
     def load_skills(self, dirs):
         from openprogram.extensions.skills import loader
@@ -51,6 +55,12 @@ def _sync_skill_commands() -> None:
     from openprogram.extensions.skills import commands
 
     commands.sync_into_registry()
+
+
+def _project_skill_commands(project):
+    from openprogram.extensions.skills import commands
+
+    return commands.project_commands(project)
 
 
 def _mcp_servers():
@@ -115,7 +125,7 @@ def register() -> None:
 
     extension_link.register_skills(_Skills())
     command_registry.register_source("plugin", _sync_plugin_commands)
-    command_registry.register_source("skill", _sync_skill_commands)
+    command_registry.register_source("skill", _sync_skill_commands, for_project=_project_skill_commands)
     mcp_port.register(
         servers=_mcp_servers,
         token_storage=_mcp_token_storage,

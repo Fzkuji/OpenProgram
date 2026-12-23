@@ -112,11 +112,19 @@ export interface JobStatusDetail {
   started_at?: number | string | null;
   completed_at?: number | string | null;
   resource?: JobResourceView | null;
+  /** The conversations that show the Job's run. */
+  conversations?: string[];
 }
 
+/** `openprogram/runtime/execution/event_effects.py:_payload` */
 export interface ExecutionUpdateDetail {
   execution?: ExecutionSnapshot;
   event_cursor?: EventCursor;
+  event_sequence?: number;
+  /** The conversations that show the run: its own and those above it. */
+  conversations?: string[];
+  /** The run's tool calls that have not returned, by id. */
+  open_calls?: string[];
 }
 
 /**

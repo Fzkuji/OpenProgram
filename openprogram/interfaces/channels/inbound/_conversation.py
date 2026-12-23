@@ -37,6 +37,7 @@ from openprogram.interfaces.channels._broadcast import (
     broadcast_channel_turn as _broadcast_channel_turn,
     poke_live_webui as _poke_live_webui,
 )
+from openprogram.interfaces.channels.inbound._attachments import keep_with_conversation
 from openprogram.interfaces.channels.inbound._session_routing import (
     apply_reset_policy as _apply_reset_policy,
     current_session_key as _current_session_key,
@@ -332,6 +333,7 @@ def dispatch_inbound(
             return None
         if on_session_locked is not None:
             on_session_locked()
+        user_text = keep_with_conversation(session_key, user_text)
         return _run_session_turn(
             channel=channel, account_id=account_id, peer=peer,
             peer_id=peer_id, user_text=user_text,

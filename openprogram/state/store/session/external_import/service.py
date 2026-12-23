@@ -5,7 +5,9 @@ machine with its import state; ``import_transcripts`` brings a chosen set
 in. Re-running an import is safe: an unchanged source is skipped, a
 source that only grew gets its new turns appended to the same session,
 and one that was rewound (or whose imported session was continued here)
-becomes a new session, so nothing already in OpenProgram is rewritten.
+becomes a new session, which is the one that follows it from then on. How a
+source is written, and what is known of it, is the same as for the sync
+(``bring``, ``followed``).
 
 A conversation joins the project of its working directory: the
 registered project whose folder holds it, or a new project for that
@@ -19,26 +21,25 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import claude_code, codex
-from .ledger import Ledger, load_scans, locked, save_scans, session_id_for
+from . import bring, claude_code, codex
+from .followed import SPACE, Followed, key as source_key, new_id
 from .model import AGENT_LABELS, AGENTS, CLAUDE_CODE, CODEX, Candidate, ExternalSession
-from .reading import Unread, Wanted, decode_session, encode_session, entry_state
-from .sanitize import remove_secret_values, remove_secrets
-from .writer import node_prefix, reply_id, write_turns
+from .reading import Reading, Unread, Wanted, decode_news, encode_news, entry_state
+from .sanitize import remove_secret_values
+from .scans import load_scans, save_scans
+from .shown import News, everything, since
 
 _log = logging.getLogger(__name__)
 
 #: One agent's transcripts, as :func:`summaries` answers.
 ReadSummaries = Callable[[str], list[dict[str, Any]]]
-#: One transcript, by its agent and path, as :func:`transcript` answers.
-ReadTranscript = Callable[[str, str], dict[str, Any]]
-#: How many bytes of transcripts an import reads before it writes them.
-READ_BYTES = 32 * 1024 * 1024
+#: One transcript, by its agent, path and entry (``followed``), as :func:`transcript` answers.
+ReadTranscript = Callable[[str, str, dict[str, Any]], dict[str, Any]]
+#: How often a source that another process writes meanwhile is read again.
+_TRIES = 5
 
 # Receipt lines send_message and external-harness deliveries put before a
 # delivered message (interfaces/server/transcript/legacy.py parses them).
@@ -64,32 +65,30 @@ def summaries(agent: str, *, starting: Optional[Callable[[Any], bool]] = None) -
     """Every transcript of ``agent`` on this computer, without its import state.
 
     What the Worker has read outside its own process (``operations/utility_host``):
-    it opens thousands of files, while the state needs only the ledger and stored
-    fields. ``starting(path)`` is asked before a file is read; False leaves it out.
+    it opens thousands of files, while the state needs only the catalog. ``starting(path)`` is asked before a file is read; False leaves it out.
     ``starting(None)`` says that the last one has been read."""
     return [c.to_dict() for c in _summaries(agent, _homes(None)[agent], starting=starting)]
 
 
-def transcript(agent: str, path: str, *, starting: Optional[Callable[[Any], bool]] = None) -> dict[str, Any]:
-    """The transcript at ``path`` read whole, its secrets removed (``reading.encode_session``),
-    or why it could not be: ``{"error": …}``. Asked for and read elsewhere as :func:`summaries` is."""
+def transcript(agent: str, path: str, entry: Optional[dict[str, Any]] = None, *,
+               starting: Optional[Callable[[Any], bool]] = None) -> dict[str, Any]:
+    """What the transcript at ``path`` has beside ``entry``, its secrets removed (``reading.encode_news``),
+    or why it could not be read: ``{"error": …}``. Asked for and read elsewhere as :func:`summaries` is."""
     if starting is not None and not starting(path):
         return {"error": "it ended the process that read it twice"}
     try:
-        return {"session": encode_session(_read(agent, Path(path), _homes(None)[agent]))}
+        return {"news": encode_news(_read(agent, Path(path), _homes(None)[agent], entry or {}))}
     except Exception as exc:  # noqa: BLE001 - reported with the conversation it belongs to
         return {"error": remove_secret_values(str(exc))}
 
 
-def _candidates(agent: str, home: Any, ledger_root: Optional[Path],
-                read_summaries: Optional[ReadSummaries]) -> list[Candidate]:
+def _candidates(agent: str, home: Any, read_summaries: Optional[ReadSummaries]) -> list[Candidate]:
     if read_summaries is None:
-        return _summaries(agent, home, ledger_root)
+        return _summaries(agent, home)
     return [Candidate(**{**row, "path": Path(row["path"])}) for row in read_summaries(agent)]
 
 
-def _summaries(agent: str, home: Any, ledger_root: Optional[Path] = None, *,
-               starting: Optional[Callable[[Any], bool]] = None) -> list[Candidate]:
+def _summaries(agent: str, home: Any, *, starting: Optional[Callable[[Any], bool]] = None) -> list[Candidate]:
     def wanted(path: Path) -> bool:
         return starting is None or starting(path)
 
@@ -97,7 +96,7 @@ def _summaries(agent: str, home: Any, ledger_root: Optional[Path] = None, *,
         # Claude Code titles can sit anywhere in a transcript; resume each
         # file's scan where the last listing stopped instead of rereading it.
         # A session id in two config folders is one session, its newest file.
-        cached = load_scans(ledger_root)
+        cached = load_scans()
         scans = {}
         found = []
         for path in filter(wanted, sorted(claude_code.transcripts(home).values())):
@@ -110,7 +109,7 @@ def _summaries(agent: str, home: Any, ledger_root: Optional[Path] = None, *,
                 scan["first_user"] = remove_secret_values(scan["first_user"])
             if isinstance(scan.get("titles"), dict):
                 scan["titles"] = remove_secret_values(scan["titles"])
-        save_scans(scans, ledger_root)
+        save_scans(scans)
     else:
         titles = codex.thread_titles(home)
         found = (codex.summarize(p, titles) for p in filter(wanted, codex.discover(home)))
@@ -122,16 +121,12 @@ def _summaries(agent: str, home: Any, ledger_root: Optional[Path] = None, *,
     return rows
 
 
-def _read(agent: str, path: Path, home: Any) -> ExternalSession:
+def _read(agent: str, path: Path, home: Any, entry: dict[str, Any]) -> News:
     if agent == CLAUDE_CODE:
-        session = claude_code.parse(path)
+        session: ExternalSession = claude_code.parse(path)
     else:
         session = codex.parse(path, codex.thread_titles(home))
-    return remove_secrets(session)
-
-
-def _parse(candidate: Candidate, home: Any) -> ExternalSession:
-    return _read(candidate.agent, candidate.path, home)
+    return since(session, entry) or everything(session)
 
 
 def _changed(candidate: Candidate, entry: dict[str, Any]) -> bool:
@@ -145,45 +140,13 @@ def _changed(candidate: Candidate, entry: dict[str, Any]) -> bool:
     return seen is None or candidate.updated_at > float(seen) + 0.5
 
 
-def _engine_owners(store) -> dict[tuple[str, str], str]:
-    """(Agent, its session id) → the conversation here an engine ran that session in.
-
-    Such a transcript is that conversation already: the sync follows it, and
-    imported by hand it would be the same conversation a second time.
-    """
-    from . import app_sync, codex_sync
-    owners: dict[tuple[str, str], str] = {}
-    try:
-        for thread, session_id in app_sync._engine_threads(store, CLAUDE_CODE).items():
-            owners[(CLAUDE_CODE, thread)] = session_id
-        for thread, session_id in codex_sync.threads_here(store, codex_sync.HARNESS_PROVIDER).items():
-            owners[(CODEX, thread)] = session_id
-    except Exception:  # noqa: BLE001 - listed as the ledger alone knows them
-        _log.debug("engine threads not read", exc_info=True)
-    return owners
-
-
-def _entry(ledger, owners: dict[tuple[str, str], str], candidate: Candidate) -> Optional[dict[str, Any]]:
-    """The ledger's entry for ``candidate``; for a session an engine ran here that the
-    ledger does not know yet, an entry naming its conversation."""
-    entry = ledger.get(candidate.agent, candidate.source_id)
-    owner = owners.get((candidate.agent, candidate.source_id))
-    if owner and not (entry and entry.get("session_id")):
-        return {**(entry or {}), "engine": True, "session_id": owner}
-    return entry
-
-
-def _state(candidate: Candidate, entry: Optional[dict[str, Any]], store) -> str:
-    if entry and entry.get("engine"):
-        # An engine's session here: in its conversation already, kept up by the sync. One
-        # with no conversation is a fork's copy of turns that are here.
-        if not entry.get("session_id"):
-            return "empty"
-        return "imported" if store.get_session(entry["session_id"]) is not None else "new"
-    if entry and entry.get("empty"):
+def _state(candidate: Candidate, entry: dict[str, Any], store) -> str:
+    if entry.get("empty"):
         return "new" if _changed(candidate, entry) else "empty"
-    if not entry or store.get_session(entry.get("session_id") or "") is None:
+    if entry.get("deleted") or store.get_session(entry.get("session_id") or "") is None:
         return "new"
+    if entry.get("engine"):
+        return "imported"       # a session an engine ran here: in its conversation already, kept up by the sync
     return "updated" if _changed(candidate, entry) else "imported"
 
 
@@ -193,7 +156,6 @@ def list_candidates(
     since: Optional[float] = None,
     homes: Optional[dict[str, Path]] = None,
     store=None,
-    ledger_root: Optional[Path] = None,
     read_summaries: Optional[ReadSummaries] = None,
 ) -> list[dict[str, Any]]:
     """Every transcript found, newest first, with ``state`` and ``session_id``.
@@ -206,13 +168,13 @@ def list_candidates(
     store = store or _default_store()
     # Whoever reads the transcripts elsewhere finds the homes there too.
     roots = _homes(homes) if read_summaries is None else dict.fromkeys(AGENTS)
-    candidates = list(_selected(agents, roots, ledger_root, None, since, read_summaries))
+    candidates = list(_selected(agents, roots, None, since, read_summaries))
     # Read after the transcripts, which can take a while: the state is of now.
-    ledger = Ledger(ledger_root).load()
-    owners = _engine_owners(store)
+    followed = Followed(store)
+    known = {agent: followed.all(agent) for agent in {candidate.agent for candidate in candidates}}
     rows = []
     for candidate in candidates:
-        entry = _entry(ledger, owners, candidate)
+        entry = known[candidate.agent].get(candidate.source_id) or {}
         row = candidate.to_dict()
         row["agent_label"] = AGENT_LABELS[candidate.agent]
         row["state"] = _state(candidate, entry, store)
@@ -283,62 +245,6 @@ def _default_store():
     return current_store()
 
 
-def _is_deleted(store, session_id: str) -> bool:
-    root = getattr(store, "root_path", None)
-    if root is None:
-        return False
-    try:
-        from openprogram.state.store.session.files.placement import is_deleted
-        return is_deleted(Path(root), session_id)
-    except Exception:  # noqa: BLE001 - not known to be deleted
-        return False
-
-
-def _create(store, session: ExternalSession, agent_id: str, after: Optional[str] = None) -> str:
-    """Make the session ``session`` is imported into; ``after`` is the one it went to before.
-
-    Its id is made from the source (``ledger.session_id_for``): an import ended
-    before it recorded the session makes the same one again. One deleted here
-    is brought back as a new session, as an import asked for by hand does."""
-    session_id = session_id_for(session.agent, session.source_id, after)
-    for _ in range(64):
-        if not _is_deleted(store, session_id):
-            break
-        session_id = session_id_for(session.agent, session.source_id, session_id)
-    fields: dict[str, Any] = {
-        "imported_from": {
-            "agent": session.agent,
-            "source_id": session.source_id,
-            "path": str(session.path),
-            "cwd": session.cwd,
-            "imported_at": time.time(),
-            # Written as typed, with its pictures: a sync has nothing to repair in it.
-            "unwrapped": True, "pictured": True, "cleaned": True,
-        },
-    }
-    project_id = _project_for(session.cwd)
-    if project_id:
-        fields["project_id"] = project_id
-    store.create_session(
-        session_id, agent_id,
-        title=session.title or AGENT_LABELS[session.agent],
-        source="import",
-        created_at=session.started_at or time.time(),
-        **fields,
-    )
-    return session_id
-
-
-@dataclass
-class _Plan:
-    """What importing one source does now, decided before anything is written."""
-    status: str  # created | appended | unchanged | empty
-    session: Optional[ExternalSession] = None
-    session_id: Optional[str] = None
-    start: int = 0
-    predecessor: str = "ROOT"
-
-
 def _is_cross_session_turn_node(msg: dict[str, Any]) -> bool:
     """True when ``msg`` was written by an agent, a job, a merge, or a
     cross-session delivery rather than typed by a person in this session."""
@@ -386,39 +292,32 @@ def _extended_by_cross_session_turns(
     return bool(subsequent_users) and all(_is_cross_session_turn_node(m) for m in subsequent_users)
 
 
-def _plan(store, candidate: Candidate, entry: Optional[dict[str, Any]],
-          read: Callable[[], ExternalSession]) -> _Plan:
-    state = _state(candidate, entry, store)
-    if state == "imported":
-        return _Plan("unchanged", session_id=entry["session_id"])
-    if state == "empty":
-        return _Plan("empty")
+def _item(store, candidate: Candidate, entry: dict[str, Any]) -> bring.Item:
+    """``candidate`` as ``bring`` writes it. An import by hand does not put a conversation on the agent's
+    engine; one the sync put there stays on it."""
+    item = bring.Item(candidate.agent, candidate.source_id, candidate.title, candidate.cwd, candidate.updated_at,
+                      log=candidate.path, path=str(candidate.path))
+    row = store.get_session_meta(entry["session_id"]) if entry.get("session_id") else None
+    item.engine = bool(row and bring.thread_records(row, item.id, item.provider))
+    return item
 
-    session = read()
-    if not any(t.blocks for t in session.turns):
-        return _Plan("empty", session=session)
 
-    session_row = store.get_session(entry.get("session_id") or "") if entry else None
-    if entry and session_row:
-        done = int(entry.get("turns") or 0)
-        same_prefix = (0 < done <= len(session.turns)
-                       and session.turns[done - 1].fingerprint() == entry.get("last_fingerprint"))
-        head = session_row.get("head_id")
-        if same_prefix and head == entry.get("last_node_id"):
-            if done == len(session.turns) and session.turns[-1].digest() == entry.get("last_digest"):
-                return _Plan("unchanged", session, entry["session_id"], start=done)
-            # Rewrite the last imported turn as well: it may still have
-            # been running in the other agent when it was imported.
-            prefix = node_prefix(session.agent, session.source_id)
-            return _Plan("appended", session, entry["session_id"], start=done - 1,
-                         predecessor=reply_id(prefix, done - 2) if done >= 2 else "ROOT")
-        if same_prefix and _extended_by_cross_session_turns(
-            store, entry["session_id"], entry.get("last_node_id"), head, session_row
-        ):
-            if done == len(session.turns):
-                return _Plan("unchanged", session, entry["session_id"], start=done, predecessor=head)
-            return _Plan("appended", session, entry["session_id"], start=done, predecessor=head)
-    return _Plan("created", session)
+def _status(store, news: News, entry: dict[str, Any]) -> str:
+    """What importing ``news`` does: ``created``, ``appended``, ``unchanged`` or ``empty``."""
+    if not any(turn.answered for turn in news.turns):
+        return "empty"
+    row = store.get_session(entry.get("session_id") or "") if not entry.get("deleted") else None
+    done = int(entry.get("turns") or 0)
+    if row is None or not 0 < done <= news.first + len(news.turns):
+        return "created"
+    if news.whole and "turn" in entry and news.turns[done - 1].fingerprint != entry["turn"]:
+        return "created"        # it was rewound
+    head, last = row.get("head_id"), entry.get("last_node_id")
+    if head != last and not _extended_by_cross_session_turns(store, entry["session_id"], last, head, row):
+        return "created"        # it went on here
+    first = news.turns[0]
+    return "unchanged" if not news.whole and len(news.turns) == 1 and first.skip and not (first.blocks or first.late) \
+        else "appended"
 
 
 def _result(candidate: Candidate) -> dict[str, Any]:
@@ -429,100 +328,62 @@ def _result(candidate: Candidate) -> dict[str, Any]:
     }
 
 
-def _turns_added(plan: _Plan, entry: Optional[dict[str, Any]]) -> int:
-    if plan.session is None or plan.status == "empty":
-        return 0
-    done_before = 0 if plan.status == "created" else int((entry or {}).get("turns") or 0)
-    return len(plan.session.turns) - done_before
-
-
-class _Ahead:
-    """A transcript read before the ledger was locked, for the entry the ledger had then.
-    One that needs no reading is not read; one that failed fails where it is asked for."""
-
-    def __init__(self, store, candidate: Candidate, entry: Optional[dict[str, Any]],
-                 read: Callable[[Candidate], ExternalSession]) -> None:
-        self._state = entry_state(entry or {})
-        self._session: Optional[ExternalSession] = None
-        self._error: Optional[Exception] = None
-        try:
-            if _state(candidate, entry, store) in ("new", "updated"):
-                self._session = read(candidate)
-        except Exception as exc:  # noqa: BLE001 - reported with the conversation it belongs to
-            if getattr(exc, "code", None) == "stopping":
-                raise  # the Worker is: what was not read is not failed
-            self._error = exc
-
-    @property
-    def read(self) -> bool:
-        return self._session is not None
-
-    def session(self, entry: Optional[dict[str, Any]]) -> ExternalSession:
-        """What was read; raises ``Wanted`` when the entry changed since, as another pass wrote it."""
-        if self._error is not None:
-            raise self._error
-        if self._session is None or entry_state(entry or {}) != self._state:
-            raise Wanted()
-        return self._session
-
-
-def _import_one(store, candidate: Candidate, ledger, agent_id: str, owners: dict[tuple[str, str], str],
-                read: Callable[[Optional[dict[str, Any]]], ExternalSession]) -> dict[str, Any]:
-    """Import ``candidate``, whose transcript ``read(entry)`` gives."""
-    result = _result(candidate)
-    entry = _entry(ledger, owners, candidate)
-    plan = _plan(store, candidate, entry, lambda: read(entry))
-    session = plan.session
-    if session is None and plan.status == "unchanged":
-        return {**result, "status": "unchanged", "session_id": plan.session_id,
-                "moved": _place(store, plan.session_id, candidate.cwd)}
-    if session is not None:
-        result["title"] = session.title or candidate.title
-    if plan.status == "empty":
-        if session is not None and not (entry and entry.get("session_id")):
-            ledger.put(candidate.agent, candidate.source_id, {
-                "empty": True, "path": str(candidate.path),
-                "last_message_at": candidate.updated_at,
-            })
+def _import_one(store, candidate: Candidate, agent_id: str, read: Callable[[dict[str, Any]], News]) -> dict[str, Any]:
+    """Import ``candidate``, of whose transcript ``read(entry)`` gives what is new. Raises ``Wanted`` when
+    another process wrote the source meanwhile."""
+    result, followed = _result(candidate), Followed(store)
+    entry = followed.entry(candidate.agent, candidate.source_id)
+    state = _state(candidate, entry, store)
+    if state == "empty":
         return {**result, "status": "empty"}
-
-    status, session_id, moved = plan.status, plan.session_id, False
-    if session_id is None:
-        session_id = _create(store, session, agent_id, (entry or {}).get("session_id"))
-    else:
-        moved = _place(store, session_id, session.cwd)
-    last = (entry or {}).get("last_node_id")
-    if status != "unchanged":
-        last = write_turns(store, session_id, session, start=plan.start,
-                           predecessor=plan.predecessor) or last
-        if last:
-            store.set_head(session_id, last)
-        store.update_session(session_id, updated_at=session.updated_at or time.time())
-
-    # What the sync keeps about a conversation it follows (its engine link, where its
-    # file was read to) stays with the entry when the same conversation is written again.
-    kept = {} if status == "created" else {
-        k: v for k, v in (entry or {}).items() if k not in ("empty", "deleted")}
-    ledger.put(candidate.agent, candidate.source_id, {
-        **kept,
-        "session_id": session_id,
-        "path": str(candidate.path),
-        "turns": len(session.turns),
-        "last_fingerprint": session.turns[-1].fingerprint(),
-        "last_digest": session.turns[-1].digest(),
-        "last_node_id": last,
-        "last_message_at": candidate.updated_at,
-        "imported_at": time.time(),
-    })
-    return {**result, "status": status, "session_id": session_id, "moved": moved,
-            "turns_added": _turns_added(plan, entry)}
+    if state == "imported":
+        return {**result, "status": "unchanged", "session_id": entry["session_id"],
+                "moved": _place(store, entry["session_id"], candidate.cwd)}
+    item = _item(store, candidate, entry)
+    reading = Reading(item.stamp(), 0, entry_state(entry))
+    if item.provider:
+        reading.since = bring.engine_turns.started((item.provider, item.id))
+    news = read(entry)
+    news.title = news.title or candidate.title
+    result["title"] = news.title
+    status = _status(store, news, entry)
+    if status == "empty":
+        if state == "new":
+            followed.leave_out(candidate.agent, candidate.source_id,
+                               {"path": str(candidate.path), "last_message_at": candidate.updated_at})
+        return {**result, "status": "empty"}
+    if status == "created":
+        return {**result, "status": status, **_create(store, item, news if news.whole else read({}), reading, agent_id,
+                                                      entry if state == "updated" else {}, entry.get("session_id"))}
+    moved = _place(store, entry["session_id"], news.cwd)
+    bringing = bring.append(store, item, news, entry, reading)
+    return {**result, "status": status, "session_id": entry["session_id"], "moved": moved, "turns_added": bringing.added}
 
 
-def _selected(agents, roots, ledger_root, paths, since,
+def _create(store, item: bring.Item, news: News, reading: Reading, agent_id: str, replaced: dict[str, Any],
+            before: Optional[str]) -> dict[str, Any]:
+    """Make the conversation a source is imported into. ``replaced`` is the entry of one that is here and
+    followed the source until now, ``before`` the id of the one it went to before."""
+    session_id = new_id(store, item.agent, item.id, before)
+    item.engine = False
+    bringing = bring.create(store, item, news, reading, session_id, agent_id, source="import",
+                            project=(_project_for(news.cwd), False))
+    if replaced:
+        # Written after the new one names it, so that a stop in between leaves a source that is followed twice, not by none.
+        pair = store._open(replaced["session_id"])
+        if pair is not None:
+            with store._head_file_lock(pair[0]), pair[0].writing() as w:
+                w.put(SPACE, source_key(item.agent, item.id), None)
+        followed = store._open(session_id)
+        store.catalog.update(followed[0].record)
+    return {"session_id": session_id, "moved": False, "turns_added": bringing.added}
+
+
+def _selected(agents, roots, paths, since,
               read_summaries: Optional[ReadSummaries] = None) -> Iterable[Candidate]:
     wanted = {str(Path(p).expanduser().resolve()) for p in paths} if paths else None
     for agent in agents:
-        for candidate in _candidates(agent, roots[agent], ledger_root, read_summaries):
+        for candidate in _candidates(agent, roots[agent], read_summaries):
             if wanted is not None and str(candidate.path.resolve()) not in wanted:
                 continue
             if since is not None and candidate.updated_at < since:
@@ -537,7 +398,6 @@ def plan_imports(
     since: Optional[float] = None,
     homes: Optional[dict[str, Path]] = None,
     store=None,
-    ledger_root: Optional[Path] = None,
 ) -> list[dict[str, Any]]:
     """What :func:`import_transcripts` with the same arguments would do; writes nothing.
 
@@ -548,21 +408,26 @@ def plan_imports(
     """
     store = store or _default_store()
     roots = _homes(homes)
-    ledger = Ledger(ledger_root).load()
-    owners = _engine_owners(store)
+    followed = Followed(store)
     rows: list[dict[str, Any]] = []
-    for candidate in _selected(agents, roots, ledger_root, paths, since):
-        entry = _entry(ledger, owners, candidate)
+    for candidate in _selected(agents, roots, paths, since):
+        entry = followed.entry(candidate.agent, candidate.source_id)
         result = _result(candidate)
+        state = _state(candidate, entry, store)
+        if state in ("imported", "empty"):
+            rows.append({**result, "status": "unchanged" if state == "imported" else "empty",
+                         "session_id": entry.get("session_id")})
+            continue
         try:
-            plan = _plan(store, candidate, entry, partial(_parse, candidate, roots[candidate.agent]))
+            news = _read(candidate.agent, candidate.path, roots[candidate.agent], entry)
+            status = _status(store, news, entry)
         except Exception as exc:  # noqa: BLE001 — one bad transcript must not stop the rest
             rows.append({**result, "status": "failed", "error": str(exc)})
             continue
-        if plan.session is not None:
-            result["title"] = plan.session.title or candidate.title
-        rows.append({**result, "status": plan.status, "session_id": plan.session_id,
-                     "turns_added": _turns_added(plan, entry)})
+        turns = news.first + len(news.turns)
+        added = {"created": turns, "appended": turns - int(entry.get("turns") or 0)}.get(status, 0)
+        rows.append({**result, "title": news.title or candidate.title, "status": status, "turns_added": added,
+                     "session_id": entry["session_id"] if status in ("appended", "unchanged") else None})
     return rows
 
 
@@ -573,7 +438,6 @@ def import_transcripts(
     since: Optional[float] = None,
     homes: Optional[dict[str, Path]] = None,
     store=None,
-    ledger_root: Optional[Path] = None,
     agent_id: Optional[str] = None,
     read_summaries: Optional[ReadSummaries] = None,
     read_transcript: Optional[ReadTranscript] = None,
@@ -591,59 +455,29 @@ def import_transcripts(
     store = store or _default_store()
     roots = _homes(homes)
     agent_id = agent_id or _default_agent_id()
-    # Before the ledger's lock, which is not held while transcripts are read, here or in another process.
-    candidates = list(_selected(agents, roots, ledger_root, paths, since, read_summaries))
-    owners = _engine_owners(store)
+    candidates = list(_selected(agents, roots, paths, since, read_summaries))
     results: list[dict[str, Any]] = []
-    done = 0
+    for candidate in candidates:
+        def read(entry: dict[str, Any], candidate: Candidate = candidate) -> News:
+            if read_transcript is None:
+                return _read(candidate.agent, candidate.path, roots[candidate.agent], entry)
+            answer = read_transcript(candidate.agent, str(candidate.path), entry)
+            if "error" in answer:
+                raise Unread(answer["error"])
+            return decode_news(answer["news"])
 
-    def read(candidate: Candidate) -> ExternalSession:
-        if read_transcript is None:
-            return _parse(candidate, roots[candidate.agent])
-        answer = read_transcript(candidate.agent, str(candidate.path))
-        if "error" in answer:
-            raise Unread(answer["error"])
-        return decode_session(answer["session"])
-
-    def ahead_of(ledger, wanted: Iterable[Candidate]) -> Iterable[tuple[Candidate, _Ahead]]:
-        for candidate in wanted:
-            yield candidate, _Ahead(store, candidate, _entry(ledger, owners, candidate), read)
-
-    while done < len(candidates):
-        ahead: list[tuple[Candidate, _Ahead]] = []
-        size = 0
-        for candidate, made in ahead_of(Ledger(ledger_root).load(), candidates[done:]):
-            ahead.append((candidate, made))
-            size += candidate.size if made.read else 0
-            if size >= READ_BYTES:
+        for left in reversed(range(_TRIES)):
+            try:
+                results.append(_import_one(store, candidate, agent_id, read))
                 break
-        done += len(ahead)
-        # One that the sync wrote meanwhile is read again. The second time that is done under
-        # the lock, or one being written all the time would be found changed again and again.
-        under_lock = read_transcript is None
-        while ahead:
-            changed: list[Candidate] = []
-            with locked(ledger_root) as ledger:
-                for candidate, made in ahead:
-                    row = _import_or_report(store, candidate, ledger, agent_id, owners, made,
-                                            roots[candidate.agent] if under_lock else None)
-                    changed.append(candidate) if row is None else results.append(row)
-            ahead = list(ahead_of(Ledger(ledger_root).load(), changed)) if changed else []
-            under_lock = True
+            except Wanted:
+                if left:
+                    continue
+                results.append({**_result(candidate), "status": "failed", "error": "another process is writing it"})
+            except Exception as exc:  # noqa: BLE001 — one bad transcript must not stop the rest
+                if getattr(exc, "code", None) == "stopping":
+                    raise   # the Worker is: what was not read is not failed
+                _log.warning("import of %s failed", candidate.path, exc_info=True)
+                results.append({**_result(candidate), "status": "failed", "error": str(exc)})
+            break
     return results
-
-
-def _import_or_report(store, candidate: Candidate, ledger, agent_id: str, owners: dict[tuple[str, str], str],
-                      ahead: _Ahead, home: Any) -> Optional[dict[str, Any]]:
-    """Import ``candidate`` as it was read ahead. Where that is out of date it is read here, from
-    ``home``; without one the answer is None."""
-    try:
-        try:
-            return _import_one(store, candidate, ledger, agent_id, owners, ahead.session)
-        except Wanted:
-            if home is None:
-                return None
-            return _import_one(store, candidate, ledger, agent_id, owners, lambda _entry: _parse(candidate, home))
-    except Exception as exc:  # noqa: BLE001 — one bad transcript must not stop the rest
-        _log.warning("import of %s failed", candidate.path, exc_info=True)
-        return {**_result(candidate), "status": "failed", "error": str(exc)}

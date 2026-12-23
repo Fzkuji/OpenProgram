@@ -6,7 +6,7 @@ import json
 from openprogram.interfaces.acp.server import _tool_kind
 from openprogram.programs.tools.web import dependency_docs as dep_mod
 from openprogram.runtime.agent_registry import builtin_agents
-from openprogram.runtime.execution.agent_journal import _READ_ONLY_TOOLS
+from openprogram.runtime.execution.turn_record import READ_ONLY_TOOLS
 
 
 def test_dependency_docs_parses_manifests_and_fetches_authoritative_metadata(tmp_path, monkeypatch):
@@ -69,7 +69,7 @@ def test_deep_research_and_dependency_docs_specialists_registered_with_valid_fin
     assert "deep-research" in builtin_agents.BUILTIN_IDS
     assert "dependency-docs" in builtin_agents.BUILTIN_IDS
     assert "dependency-docs" in builtin_agents.UTILITY_TIER
-    assert "dependency_docs" in _READ_ONLY_TOOLS
+    assert "dependency_docs" in READ_ONLY_TOOLS
     assert _tool_kind("dependency_docs") == "fetch"
 
     for aid in ("deep-research", "dependency-docs"):

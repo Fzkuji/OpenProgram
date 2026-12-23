@@ -7,7 +7,7 @@ import { installDom, render } from "../../_support/dom.mjs";
 // The real i18n module: MemorySettings reloads whenever `text` changes identity.
 installLoader({
   replace: {
-    "/lib/net/api.ts": "export const api = { listEnabledModels: () => globalThis.memoryModels() };",
+    "/lib/net/api.ts": "export const api = { listPickerModels: () => globalThis.memoryModels().then((models) => ({ models })) };",
     // Radix Switch needs HTMLFormElement, which linkedom lacks; this keeps its role and ARIA contract.
     "/components/ui/switch.tsx": "import { createElement as h } from 'react'; export const Switch = ({ checked, onCheckedChange, disabled, size, className, ...rest }) => h('button', { type: 'button', role: 'switch', 'aria-checked': String(Boolean(checked)), disabled, onClick: () => onCheckedChange?.(!checked), ...rest });",
     "/components/ui/select.tsx": [
@@ -278,7 +278,9 @@ test("typing without a pause is one save, and leaving saves at once", async (t) 
 const { createElement: h } = await import("react");
 const { MemorySettings } = await import("../../../components/settings/memory-settings.tsx");
 const { invalidateAllSettings } = await import("../../../lib/prefs/settings-cache.ts");
-test.afterEach(() => invalidateAllSettings());
+const { getQueryClient } = await import("../../../lib/query-client.ts");
+getQueryClient().setQueryDefaults([], { gcTime: Infinity }); // no removal timer keeps the process alive
+test.afterEach(() => { invalidateAllSettings(); getQueryClient().clear(); });
 
 const SETTINGS = {
   settings: [

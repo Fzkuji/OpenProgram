@@ -3,12 +3,13 @@ import test from "node:test";
 import { installDom, render } from "../../../_support/dom.mjs";
 import { installLoader } from "../../../_support/load.mjs";
 
-// Render hover content inline, without a pointer or a portal.
+// Render hover content inline, without a portal.
 installLoader({
   stubs: {
     "@radix-ui/react-tooltip": `
       export const Provider = ({ children }) => children;
-      export { Provider as Root, Provider as Trigger, Provider as Portal, Provider as Content };
+      export const Root = ({ open, children }) => open ? children : null;
+      export { Provider as Trigger, Provider as Portal, Provider as Content };
       export const Arrow = () => null;
     `,
   },
@@ -17,7 +18,7 @@ installDom({ pathname: "/s/source" });
 
 const { createElement: h } = await import("react");
 const { setNavigate } = await import("../../../../lib/nav/navigate.ts");
-const { runtimeState } = await import("../../../../lib/runtime-bridge/state.ts");
+const { forgetConversationDetails, setConversationDetails } = await import("../../../../lib/chat/conversation-details.ts");
 const { useCenterTabs } = await import("../../../../lib/tabs/center-tabs-store.ts");
 const { TranscriptScopeContext } = await import("../../../../components/chat/messages/list/transcript-view-scope.tsx");
 const { AgentBranchBanner } = await import("../../../../components/chat/messages/cards/agent-branch-banner.tsx");
@@ -32,11 +33,11 @@ for (const [platform, key, primary] of [["MacIntel", "⌘", "metaKey"], ["Win32"
     const initial = useCenterTabs.getState();
     const routes = [];
     setNavigate(path => routes.push(path));
-    runtimeState.conversations.source = { spawned_branch: { caller_session_id: "peer", caller_id: "parent" } };
+    setConversationDetails("source", { spawned_branch: { caller_session_id: "peer", caller_id: "parent" } });
     t.after(() => {
       if (saved) Object.defineProperty(globalThis, "navigator", saved);
       else delete globalThis.navigator;
-      delete runtimeState.conversations.source;
+      forgetConversationDetails("source");
       setNavigate(null);
       useCenterTabs.setState(initial, true);
     });
@@ -69,8 +70,14 @@ for (const [platform, key, primary] of [["MacIntel", "⌘", "metaKey"], ["Win32"
       for (const modifier of [null, "metaKey", "ctrlKey"]) await click(label, modifier, modifier === primary);
     }
     await click("Open in split view", null, true);
-    const tips = [...view.container.querySelectorAll(".hover-tip-detail")].map(tip => tip.textContent)
-      .filter(detail => detail.includes("click to open in split view"));
+    const tips = [];
+    for (const button of view.container.querySelectorAll("button")) {
+      // A tip comes at once for a focused control the pointer is on, and goes with the focus.
+      await view.act(() => ["pointerover", "focusin"].forEach(type => button.dispatchEvent(new window.Event(type, { bubbles: true }))));
+      const detail = view.container.querySelector(".hover-tip-detail")?.textContent;
+      if (detail?.includes("click to open in split view")) tips.push(detail);
+      await view.act(() => button.dispatchEvent(new window.Event("focusout", { bubbles: true })));
+    }
     assert.deepEqual(tips, Array(3).fill(`Hold ${key} and click to open in split view`));
   });
 }

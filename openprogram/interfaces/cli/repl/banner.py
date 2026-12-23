@@ -1,6 +1,8 @@
 """Inventory helpers + Hermes-style welcome banner for the CLI chat REPL."""
 from __future__ import annotations
 
+import os
+
 
 def _tool_inventory() -> tuple[int, list[str]]:
     from openprogram.programs import list_available, list_registered_agent_tools
@@ -15,12 +17,12 @@ def _tool_inventory() -> tuple[int, list[str]]:
 def _skill_inventory() -> tuple[int, list[tuple[str, str]]]:
     """Return (count, [(name, description), ...]) for enabled skills.
 
-    Respects ``skills.disabled`` in ``~/.openprogram/config.json``.
+    Leaves out those switched off on the Skills page or for the default Agent.
     """
     try:
-        from openprogram.extensions.skills import list_skills
+        from openprogram.extensions.skills.loader import offered_skills
         from openprogram.operations.setup import read_disabled_skills
-        skills = list_skills()
+        skills = offered_skills(os.getcwd())
         disabled = read_disabled_skills()
         skills = [s for s in skills if s.name not in disabled]
     except Exception:

@@ -34,7 +34,7 @@ def prepare_agent_invocation(cmd: dict) -> dict | None:
         # a row without messages is still a draft: its first message binds the
         # Agent picked in the composer. A conversation with messages, or a
         # trial, keeps the Agent it has.
-        has_messages = bool(default_db().get_messages(cmd['session_id']))
+        has_messages = bool(default_db().get_messages(cmd['session_id'], limit=1))
         if (has_messages or row.get('agent_trial')) and row.get('agent_id') != agent_id:
             raise AgentInvocationError('agent_session_bound', 'This conversation is already bound to another Agent')
         if trial and not row.get('agent_trial'):

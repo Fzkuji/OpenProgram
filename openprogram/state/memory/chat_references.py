@@ -192,7 +192,7 @@ class ChatLookup:
             if pair is None:
                 return None
             index = pair[1]
-            if message_id not in set(index.meta.get("rewind_hidden_nodes") or ()):
+            if message_id not in index.hidden:
                 return None
             node = index.nodes_by_id.get(message_id)
             if node is None:

@@ -142,8 +142,8 @@ async def handle_remove_channel_account(ws, cmd: dict):
         remove_channel_account_and_unbind,
     )
     try:
-        ch, acct_id, _ = remove_channel_account_and_unbind(
-            _s, cmd.get("channel") or "", cmd.get("account_id") or "",
+        ch, acct_id, _ = await asyncio.to_thread(
+            remove_channel_account_and_unbind, _s, cmd.get("channel") or "", cmd.get("account_id") or "",
         )
     except ValueError as exc:
         await ws.send_text(json.dumps({
@@ -351,7 +351,8 @@ def _attach_session(_s, _sa, _p, cmd: dict, session_id: str) -> None:
 async def handle_detach_session(ws, cmd: dict):
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.agent_registry import session_aliases as _sa
-    removed = _sa.detach(
+    removed = await asyncio.to_thread(
+        _sa.detach,
         channel=cmd.get("channel") or "",
         account_id=cmd.get("account_id") or "default",
         peer_kind=cmd.get("peer_kind") or "direct",
@@ -362,7 +363,7 @@ async def handle_detach_session(ws, cmd: dict):
         "data": {"action": "detached", "alias": removed},
     }, default=str))
     if isinstance(removed, dict) and removed.get("session_id"):
-        _sync_alias_session_memory(_s, _sa, removed["session_id"], None, None, None)
+        await asyncio.to_thread(_sync_alias_session_memory, _s, _sa, removed["session_id"], None, None, None)
 
 
 ACTIONS = {

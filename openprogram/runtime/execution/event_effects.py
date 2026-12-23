@@ -8,6 +8,12 @@ memory: it is marked owed in the execution's row by the commit that ends it
 clears the mark, in the turn's own thread, in the event thread or in the next
 Worker. Every effect is repeatable and guarded by the execution's current
 version, so running one again is harmless.
+
+What the ending makes of the reply is written in that commit itself
+(``write_reply_with_ending``): no process, however it dies, leaves a reply that
+is over beside an execution that runs, or the other way round. What follows
+from it, such as the status of the conversation, the frames and the engines,
+is settled after it.
 """
 
 from __future__ import annotations
@@ -174,6 +180,100 @@ def _forget_live_close(execution_id: str) -> None:
             del _live_closes[execution_id]
 
 
+@dataclass(frozen=True)
+class _ReplyStatus:
+    """How a reply ends, as its turn found: written with the ending of the execution."""
+
+    row_id: str
+    attempt_id: str | None
+    fields: dict[str, Any]
+
+
+#: By execution. Its reply counts as running until then.
+_reply_statuses: dict[str, _ReplyStatus] = {}
+#: The error a reply became with the ending of its execution, until clients are told.
+_errors_written: dict[str, str] = {}
+
+
+def _one_store(store) -> bool:
+    """Whether the runs and the messages of a conversation are written by the same store, so in one transaction."""
+    from openprogram.runtime.context.session_database import default_db
+
+    return store.tables.records.sessions is default_db()
+
+
+def end_reply_with_execution(row_id: str, fields: dict[str, Any], *, sessions: Any) -> bool:
+    """Have ``fields``, the final status of a reply, written in the transaction that ends the turn's execution.
+
+    False when no such transaction will come, so the caller writes them: no
+    execution runs in this context, it has ended, or it answers with another row.
+    """
+    from . import default_store
+    from .run_control import get_current_execution_id
+
+    execution_id = get_current_execution_id()
+    if not execution_id:
+        return False
+    store = default_store()
+    execution = store.get_execution(execution_id)
+    if execution is None or execution.current_attempt_id is None or _has_ended(execution):
+        return False
+    source = store.get_execution_input(execution_id)
+    if source is None or source.assistant_message_id != row_id or store.tables.records.sessions is not sessions:
+        return False
+    if (store.get_agent_turn_input(execution_id) or {}).get("kind") != "chat":
+        return False
+    with _claims_lock:
+        earlier = _reply_statuses.get(execution_id)
+        if earlier is None or (earlier.row_id, earlier.attempt_id) != (row_id, execution.current_attempt_id):
+            _reply_statuses[execution_id] = _ReplyStatus(row_id, execution.current_attempt_id, fields)
+    return True
+
+
+def write_reply_with_ending(store, execution: ExecutionRecord) -> None:
+    """Write how the reply of an execution ends, inside the transaction that ends the execution or its attempt.
+
+    Only when this thread holds the lock of the conversation. Otherwise, and
+    when this fails, ``settle_ending`` does it.
+    """
+    with _claims_lock:
+        reply = _reply_statuses.get(execution.execution_id)
+    if reply is not None:       # one that is not committed is tried again
+        store.tables.after_commit(lambda: _forget_reply(execution.execution_id, reply))
+    records = store.tables.records
+    try:
+        if not _one_store(store) or not records.holds_conversation(execution.session_id):
+            if reply is not None:
+                _log.warning("the reply of execution %s ends after it", execution.execution_id)
+                store.tables.after_commit(lambda: _write_reply_status(records.sessions, execution.session_id, reply))
+            return
+        if reply is not None:
+            _write_reply_status(records.sessions, execution.session_id, reply)
+        if _has_ended(execution):
+            error_text = EndingProjection(store).write_reply(execution)
+            if error_text is not None:
+                store.tables.after_commit(lambda: _errors_written.__setitem__(execution.execution_id, error_text))
+    except _ReplyNotWritten:
+        pass
+    except Exception:  # noqa: BLE001 - the ending is recorded all the same
+        _log.warning("the reply of execution %s is brought up to date after its ending", execution.execution_id,
+                     exc_info=True)
+
+
+def _forget_reply(execution_id: str, reply: _ReplyStatus) -> None:
+    with _claims_lock:
+        if _reply_statuses.get(execution_id) is reply:
+            del _reply_statuses[execution_id]
+
+
+def _write_reply_status(sessions, session_id: str, reply: _ReplyStatus) -> None:
+    from openprogram.state.store import SessionNodeWriter
+
+    node = sessions.get_node(session_id, reply.row_id)
+    if node is not None and (node.metadata or {}).get("status") in {None, "paused", *OPEN_ROW_STATUSES}:
+        SessionNodeWriter(sessions, session_id, advance_head=False).update(reply.row_id, metadata=dict(reply.fields))
+
+
 def wait_until_settled(store, execution_id: str, *, timeout: float = 5.0) -> bool:
     """Wait for the effects of an ended execution on its conversation.
 
@@ -232,7 +332,7 @@ def _apply_ending(store, execution: ExecutionRecord, *, notify_clients: bool, re
     # While a restart may still continue the turn as a new one, the engines
     # wait for it: a chat Goal goes on with that turn, and would pause here.
     undecided = new_turn_undecided(store, execution)
-    deleted = store.tables.log.session_gone(execution.session_id)
+    deleted = store.tables.records.session_gone(execution.session_id)
     failure: Exception | None = None
     final = not undecided
     if not deleted:
@@ -315,16 +415,13 @@ class EndingProjection:
         status = execution.status.value
         waiting: _ReplyNotWritten | None = None
         error_text = None
-        if status == "failed":
-            error_text = self._project_failed_assistant(execution)
-        elif status == "completed":
-            self._project_recovered_assistant(execution)
-        elif status == "cancelled":
-            try:
-                self.project_cancelled_assistant(execution, replace_lost_reply=True)
-            except _ReplyNotWritten as missing:
-                waiting = missing if replies_can_arrive else None
-        self._project_row_status(execution)
+        try:
+            error_text = self.write_reply(execution)
+        except _ReplyNotWritten as missing:
+            waiting = missing if replies_can_arrive else None
+        # Written with the ending: the text is known to the process that did it. A live turn has told of it.
+        written = _errors_written.pop(execution.execution_id, None)
+        error_text = error_text or (None if closed_live else written)
         if status == "failed":
             self._mark_session_failed(execution, closed_now=error_text is not None)
         self._settle_session_status(execution)
@@ -334,6 +431,22 @@ class EndingProjection:
             raise waiting
 
     # The reply row
+
+    def write_reply(self, execution: ExecutionRecord) -> str | None:
+        """Bring the reply to what the ended execution makes of it. The error text, when this made it an error."""
+        status, error_text = execution.status.value, None
+        if status == "failed":
+            error_text = self._project_failed_assistant(execution)
+        elif status == "completed":
+            self._project_recovered_assistant(execution)
+        elif status == "cancelled":
+            try:
+                self.project_cancelled_assistant(execution, replace_lost_reply=True)
+            except _ReplyNotWritten:
+                self._project_row_status(execution)
+                raise
+        self._project_row_status(execution)
+        return error_text
 
     def _anchor(self, execution: ExecutionRecord):
         """The input naming the reply this execution may write, while the
@@ -597,7 +710,7 @@ class EndingProjection:
             fields["metadata"]["error_detail"] = text
         if not node.output:
             output = ""
-            state = self._journal(execution, source.assistant_message_id)
+            state = self._turn(execution, source.assistant_message_id)
             if state is not None:
                 from openprogram.state.messages.reply_text import reply_text
                 output = reply_text(item for item in state.last.message.get("content", [])
@@ -610,8 +723,7 @@ class EndingProjection:
         """Write the reply of a chat turn that failed before it opened one.
 
         Only when its user message is stored: a turn that writes its own
-        message left nothing to answer, and one whose message could not be
-        stored (``user_persist_failed``) never will."""
+        message when it starts left nothing to answer."""
         if not source.user_message_id or not db.message_exists(execution.session_id, source.user_message_id):
             return None
         text = f"[error] {self._failure_text(execution) or _FAILED_START_TEXT}"
@@ -678,11 +790,11 @@ class EndingProjection:
 
         settle_session_status(default_db(), self.store, execution.session_id)
 
-    # The turn's journal
+    # The turn's record
 
-    def _journal(self, execution: ExecutionRecord, assistant_id: str):
-        """The turn's journal, if it recorded a model decision for this reply."""
-        from .agent_journal import latest_pointer, load_journal
+    def _turn(self, execution: ExecutionRecord, assistant_id: str):
+        """The turn as recorded, if it holds a model decision for this reply."""
+        from .turn_record import TURN_REF, latest_place, load_turn
         from .recovery.checkpoints import ExecutionCheckpointStore
 
         if not execution.session_id:
@@ -690,19 +802,19 @@ class EndingProjection:
         try:
             head = execution.checkpoint_head_id or execution.source_checkpoint_id
             checkpoint = ExecutionCheckpointStore(self.store).get(head) if head else None
-            base = checkpoint.state_refs.get("agent_journal") if checkpoint is not None else None
-            pointer = latest_pointer(execution.session_id, execution.execution_id, base)
-            state = load_journal(execution.session_id, pointer) if pointer else None
+            base = checkpoint.state_refs.get(TURN_REF) if checkpoint is not None else None
+            place = latest_place(execution.session_id, execution.execution_id, base)
+            state = load_turn(execution.session_id, place) if place else None
         except Exception:
-            _log.warning("Could not read the journal of %s", execution.execution_id, exc_info=True)
+            _log.warning("Could not read the turn of %s", execution.execution_id, exc_info=True)
             return None
         if state is None or not state.has_decision or state.turn.get("assistant_message_id") != assistant_id:
             return None
         return state
 
     def _checkpoint_blocks(self, execution: ExecutionRecord, assistant_id: str) -> list[dict]:
-        """Recover only the public display blocks from this turn's journal."""
-        state = self._journal(execution, assistant_id)
+        """Recover only the public display blocks from this turn's record."""
+        state = self._turn(execution, assistant_id)
         if state is None:
             return []
         blocks = state.display_blocks()
@@ -730,6 +842,8 @@ class ExecutionEventEffects(EndingProjection):
         self._retries: dict[int, tuple[int, float]] = {}
         #: Events whose ending another thread was settling, with their failures so far.
         self._postponed: dict[int, int] = {}
+        #: Per run that goes on, the state its conversations were last told of.
+        self._announced: dict[str, tuple] = {}
         self._lock = threading.Lock()
 
     def drain(self, *, limit: int = 500) -> int:
@@ -810,8 +924,10 @@ class ExecutionEventEffects(EndingProjection):
             from openprogram.runtime.events import emit_ws_frame
             from openprogram.runtime.execution.projections.public import execution_update_frame
 
-            self._announce_owned_state(execution)
+            sessions = self._announce_owned_state(execution)
             payload = self._payload(event, execution)
+            if sessions:
+                payload.update(self._shown_state(execution, sessions))
             emit_ws_frame(execution_update_frame(
                 payload["execution"], payload["event_cursor"], data=payload,
             ))
@@ -878,11 +994,28 @@ class ExecutionEventEffects(EndingProjection):
             },
         }
 
-    def _announce_owned_state(self, execution: ExecutionRecord) -> None:
+    def _shown_state(self, execution: ExecutionRecord, sessions: list[str]) -> dict[str, Any]:
+        """Which conversations show the run, and the ids of its tool calls
+        that have not returned: a window reads again only what a move
+        changed in the conversation it shows."""
+        from .projections.activity_calls import active_tool_calls
+
+        shown: dict[str, Any] = {"conversations": sessions}
+        try:
+            shown["open_calls"] = [call["id"] for call in active_tool_calls(self.store, [execution])]
+        except Exception:  # noqa: BLE001 - the window reads the calls instead
+            _log.debug("open calls of %s unreadable", execution.execution_id, exc_info=True)
+        return shown
+
+    def _announce_owned_state(self, execution: ExecutionRecord) -> list[str]:
         """What a run's state decides changed with it: the resources list of
         the conversations above it (a page's control, a run's membership)
-        and their open system-access waits. Every run's lifecycle passes
-        here, also one written by an agentic subprocess."""
+        and their open system-access waits. A step of a run that keeps running,
+        or the lease of a queued one, moves only its version, which neither list
+        holds, and is not told; the waits of a paused run name its version. Every
+        run's lifecycle passes here, also one written by an agentic subprocess.
+        Returns those conversations, the run's own first; none when they cannot
+        be read."""
         try:
             from openprogram.host._platform import changes
             from openprogram.host.resources import conversation_changes
@@ -890,10 +1023,18 @@ class ExecutionEventEffects(EndingProjection):
             from .waits import SYSTEM_ACCESS_WAITS_TOPIC
 
             sessions = sessions_above_execution(self.store, execution)
-            conversation_changes.changed(*sessions, stored=False)
-            changes.signal(SYSTEM_ACCESS_WAITS_TOPIC, *sessions)
+            state = (execution.status, execution.reason_code,
+                     None if execution.status.value in {"queued", "running"} else execution.status_version)
+            if self._announced.get(execution.execution_id) != state:
+                conversation_changes.changed(*sessions, stored=False)
+                changes.signal(SYSTEM_ACCESS_WAITS_TOPIC, *sessions)
+                self._announced[execution.execution_id] = state
+            if _has_ended(execution):
+                self._announced.pop(execution.execution_id, None)
+            return sessions
         except Exception:  # noqa: BLE001 - windows read again when next shown
             _log.debug("run change not announced", exc_info=True)
+            return []
 
     @staticmethod
     def _publish_steer_outcome(event: ExecutionEvent) -> None:

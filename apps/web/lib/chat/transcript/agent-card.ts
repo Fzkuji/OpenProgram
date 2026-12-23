@@ -4,7 +4,7 @@
  * so a reload, a live update and a test read the same thing.
  */
 import type { ChatMsg } from "../../session-store/types";
-import { isAgentFinished, isAgentRunning } from "./row-status.ts";
+import { isAgentFinished, isAgentRunning } from "./model/row-status.ts";
 
 type Attach = NonNullable<ChatMsg["attach"]>;
 

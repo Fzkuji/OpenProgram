@@ -1,14 +1,18 @@
 """Torn journals, torn folds and damaged pages. Every place in the long form, a sample in the short one."""
 from __future__ import annotations
 
+import mmap
 import os
 import random
 import sqlite3
+import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
 
-from openprogram.state.store.record import Damaged, Record, open_record, repair, salvage
+from openprogram.state.store.record import Damaged, Record, copy, database, open_record, put_in_place, repair, salvage
 from tests.support.conversation_record import build, content, reply, summary, texts, user
 from tests.support.record_damage import PAGE, Journal, damage, salvage_runs, tear_fold, tear_journal, whole_record
 
@@ -112,3 +116,43 @@ def test_a_repair_keeps_the_conversation_connected(record: Record, where: str) -
     assert texts(record) == ["S", *(f"text {i}" for i in range(1, 200))]
     user(record, "after", "goes on")
     assert sum("damaged" in name for name in os.listdir(record.folder)) == 1
+
+
+def test_a_replacement_that_is_refused_keeps_what_was_written_since(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows refuses to replace a file another program has open. The last writes are only in its journal then."""
+    record = Record(tmp_path / "one", create=True)
+    with record.write() as w:
+        w.put("field", "title", "first")
+    copy(record, tmp_path / "backup.sqlite")
+    with record.write() as w:
+        w.put("field", "title", "second")
+    record.close()
+    replace = database.replace_file
+
+    def refused(source: str, target: str) -> None:
+        if target == record.path:
+            raise PermissionError("another program has it open")
+        replace(source, target)
+    monkeypatch.setattr(database, "replace_file", refused)
+    with pytest.raises(PermissionError):
+        put_in_place(tmp_path / "backup.sqlite", record.path)
+    monkeypatch.undo()
+    assert record.item("field", "title") == "second"
+    record.close()
+    put_in_place(tmp_path / "backup.sqlite", record.path)
+    assert Record(record.folder).item("field", "title") == "first"
+    assert not [path for path in Path(record.folder).iterdir() if path.suffix == ".old"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps a file from being cut while it is mapped")
+def test_a_record_opens_while_the_process_that_was_killed_over_it_is_ending(tmp_path: Path) -> None:
+    code = ("import os, sys; from openprogram.state.store.record import Record\n"
+            "with Record(sys.argv[1], create=True).write() as w: w.put('field', 'title', 'kept')\nos._exit(1)")
+    folder = tmp_path / "one"
+    subprocess.run([sys.executable, "-c", code, str(folder)], env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[4])}, check=False)
+    with open(folder / "record.sqlite-shm", "r+b") as handle:
+        view = mmap.mmap(handle.fileno(), 0)    # as the memory of a process that ends goes after its locks
+    ends = threading.Timer(0.3, view.close)
+    ends.start()
+    assert Record(folder).item("field", "title") == "kept"
+    ends.join()

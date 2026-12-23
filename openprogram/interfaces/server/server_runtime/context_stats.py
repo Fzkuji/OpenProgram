@@ -15,11 +15,10 @@ def _append_msg(conv: dict, msg: dict, *, strict: bool = False) -> None:
          ``conv["head_id"]`` so existing readers see it immediately.
       2. SessionDB.append_message persists for cross-process readers.
       3. SessionDB.set_head bumps the active leaf — without this,
-         a fresh ``_get_messages`` cache miss would walk back to the
-         old head and miss the just-appended row.
-      4. Cache invalidation is last so step 3 is visible.
+         the next read would walk back from the old head and miss the
+         just-appended row.
 
-    Failures in steps 2-4 are logged but non-fatal; the in-memory
+    Failures in steps 2-3 are logged but non-fatal; the in-memory
     mirror stays consistent for display. The store is the source of
     truth — mirror rows never sync back (context/compaction.md §5).
 
@@ -129,13 +128,14 @@ def _append_msg(conv: dict, msg: dict, *, strict: bool = False) -> None:
         if strict:
             conv["messages"] = _prior_messages
             conv["head_id"] = _prior_head
-            state._invalidate_messages(cid)
             raise
-    state._invalidate_messages(cid)
 
 
 def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, exec_runtime=None):
-    """Broadcast chat & exec token usage stats to frontend.
+    """Broadcast chat & exec token usage stats to frontend: the numbers of the ring.
+
+    What the count is made of stays here (``_last_context_breakdown``); the
+    panel reads it (``GET /api/sessions/{id}/context``).
 
     Chat usage: use the provider's latest reported value directly.
       - CLI providers report usage that already reflects the full session context.
@@ -224,9 +224,6 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
         **occupancy,
         "_context_rev": int(conv.get("_context_rev") or 0),
     }
-    breakdown = conv.get("_last_context_breakdown")
-    if breakdown:
-        stats["breakdown"] = breakdown
     conv["_last_context_stats"] = stats
     state._broadcast_chat_response(session_id, msg_id, stats)
 
@@ -586,9 +583,6 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         stats["chat"] = {**chat, "context_tokens": 0}
         if isinstance(conv.get("_chat_usage"), dict):
             conv["_chat_usage"] = {**conv["_chat_usage"], "context_tokens": 0}
-    breakdown = conv.get("_last_context_breakdown")
-    if breakdown:
-        stats["breakdown"] = breakdown
     conv["_last_context_stats"] = stats
     state._broadcast_chat_response(session_id, msg_id or "", stats)
 

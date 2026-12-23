@@ -29,7 +29,7 @@ registerHooks({
     if (specifier === "@/lib/runtime-bridge/session/session-load") return { url: "data:text/javascript,export const sendRuntimeCommand = (p) => { (globalThis.sentCommands ||= []).push(p); }; export const followCheckout = () => {}; export const requestSessionLoad = () => {}", shortCircuit: true };
     // Each switch is one checkout; its answer writes the read (tests/chat/session/branch-switch.test.mjs).
     if (specifier === "@/lib/runtime-bridge/session/checkout") return { url: "data:text/javascript,const checkout = (session_id, head_msg_id, branch_id) => { (globalThis.sentCommands ||= []).push({ action: 'checkout_branch', session_id, head_msg_id, branch_id }); return true; }; export const switchBranch = async (...a) => checkout(...a); export const checkoutBranch = async (...a) => ({ ok: checkout(...a) })", shortCircuit: true };
-    if (specifier === "@/lib/runtime-bridge/state") return { url: "data:text/javascript,export const getSocket = () => globalThis.approvalSocket; export const runtimeState = globalThis.runtimeStateStub ||= { _branchesByConv: {}, _branchLaneColorMap: {} }", shortCircuit: true };
+    if (specifier === "@/lib/net/ws/socket") return { url: "data:text/javascript,export const getSocket = () => globalThis.approvalSocket", shortCircuit: true };
     if (specifier.endsWith(".module.css")) {
       return { url: "data:text/javascript,export default {}", shortCircuit: true };
     }
@@ -81,6 +81,7 @@ window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventL
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { RunningPanel } = await import("../../../components/right-sidebar/running/running-panel.tsx");
+const { setBranchRows } = await import("../../../lib/chat/branch-lists.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { openExecutions } = await import("./fixtures/open-executions.mjs");
 const { forgetActivityReads } = await import("../../../lib/execution/activity-reads.ts");
@@ -812,20 +813,19 @@ test("the keyboard moves among rows with one Tab stop and opens with right, clos
 });
 
 test("the chart draws the reader's branches, each main agent with its glyph; runtime-opened ones are none", async () => {
-  const state = globalThis.runtimeStateStub ||= { _branchesByConv: {}, _branchLaneColorMap: {} };
   const runtime = Array.from({ length: 12 }, (_, index) => ({ head_msg_id: `goal_${index}`, branch_id: `auto_${index}`, name: "Survey check", updated_at: now - 600 * index, runtime_started: true }));
   const byHead = { tip: [activityRun("mine", now - 100), activityRun("shared", now - 900)], old: [activityRun("theirs", now - 500), activityRun("shared", now - 900)], older: [activityRun("shared", now - 900)] };
   try {
     // A Goal conversation saved while each runtime turn was recorded as a branch: one agent, no fork.
-    state._branchesByConv.session = [{ head_msg_id: "tip", branch_id: "current", name: "Survey check", active: true, updated_at: now, runtime_started: true }, ...runtime];
+    setBranchRows("session", [{ head_msg_id: "tip", branch_id: "current", name: "Survey check", active: true, updated_at: now, runtime_started: true }, ...runtime], "tip");
     await mounted([], async host => {
       await settle();
       assert.match(host.textContent, /^Main agent/);
       assert.doesNotMatch(host.textContent, /Survey check|other branch/);
     });
     // Branches the reader made: each that has a message of its own wears its glyph on the newest one.
-    state._branchesByConv.session = [{ head_msg_id: "tip", branch_id: "current", name: "Rewrite", active: true, updated_at: now },
-      { head_msg_id: "old", branch_id: "first", name: "First try", updated_at: now - 900 }, { head_msg_id: "older", branch_id: "second", name: "Second try", updated_at: now - 1800 }, ...runtime];
+    setBranchRows("session", [{ head_msg_id: "tip", branch_id: "current", name: "Rewrite", active: true, updated_at: now },
+      { head_msg_id: "old", branch_id: "first", name: "First try", updated_at: now - 900 }, { head_msg_id: "older", branch_id: "second", name: "Second try", updated_at: now - 1800 }, ...runtime], "tip");
     globalThis.activityRuns = async (session, query) => ({ runs: byHead[query.head ?? "tip"] ?? [], offset: 0, total: 2 });
     await mounted([], async host => {
       await settle();
@@ -835,5 +835,5 @@ test("the chart draws the reader's branches, each main agent with its glyph; run
       assert.doesNotMatch(host.textContent, /Survey check|other branch/);
       assert.equal(host.querySelector('[data-chart-column="1"]').querySelectorAll("[data-chart-id]").length, 3);
     });
-  } finally { delete state._branchesByConv.session; }
+  } finally { setBranchRows("session", [], null); }
 });

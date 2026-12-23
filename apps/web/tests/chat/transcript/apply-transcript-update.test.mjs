@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyLocalChange, applyTextFrame, applyTranscriptChanges, drawnRow, viewHoldsTurn } from "../../../lib/chat/transcript/apply-transcript-update.ts";
+import { applyLocalChange, applyTextFrame, applyTranscriptChanges, drawnRow, viewHoldsTurn } from "../../../lib/chat/transcript/model/apply-transcript-update.ts";
 
 const row = (id, fields = {}) => ({ id, role: "assistant", content: id, status: "done", ...fields });
 const view = (...rows) => ({ order: rows.map((r) => r.id), rows: Object.fromEntries(rows.map((r) => [r.id, r])) });
@@ -285,4 +285,18 @@ test("a turn that follows one the view does not hold is not drawn as the newest"
   assert.deepEqual(out.order, ["cut"]);
   assert.equal(out.addedTurns.length, 0);
   assert.equal(out.turnsPastWindow, 0);
+});
+
+test("one more call of a running reply takes its place in the list and its body from the block", () => {
+  const block = (id, fields = {}) => ({ type: "tool", tool: "lookup", tool_call_id: id, id, input: "{}", ...fields });
+  const start = view(row("r", { status: "running", blocks: [block("a", { result: "one" })], tools: [{ id: "a", tool: "lookup", input: "{}", result: "one" }] }));
+  const place = (list, item, index) => ({ kind: "item_upsert", turnId: "t", rowId: "r", list, item, index });
+  const begun = applyTranscriptChanges(start, [
+    place("blocks", block("b"), 1), place("tools", { id: "b", tool: "lookup", status: "running" }, 1)], context(["t"]));
+  assert.deepEqual(begun.rows.r.tools.map((tool) => [tool.id, tool.input, tool.result]), [["a", "{}", "one"], ["b", "{}", undefined]]);
+  const ended = applyTranscriptChanges(begun, [
+    place("blocks", block("b", { result: "two" }), 1), place("tools", { id: "b", tool: "lookup", status: "done" }, 1)], context(["t"]));
+  assert.deepEqual(ended.rows.r.tools.map((tool) => [tool.id, tool.status, tool.result]), [["a", undefined, "one"], ["b", "done", "two"]]);
+  const missed = applyTranscriptChanges(start, [place("tools", { id: "c", tool: "lookup" }, 2)], context(["t"]));
+  assert.deepEqual(missed.effects, [{ kind: "read_turn", turnId: "t" }]);
 });

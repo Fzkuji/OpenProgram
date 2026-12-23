@@ -11,15 +11,14 @@ from openprogram.interfaces.cli.print_mode import print_events, print_turn
 
 
 class _Store:
-    def __init__(self, messages, journal=()):
+    def __init__(self, messages):
         self.messages = messages
-        self.journal = list(journal)
 
     def get_messages(self, session_id):
         return self.messages
 
-    def read_turn_records(self, session_id, execution_id, record_type=None):
-        return self.journal
+    def read_turn(self, session_id, read):
+        return []
 
 
 def _request(ts, execution_id, call_kind="chat"):

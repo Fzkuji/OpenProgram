@@ -39,7 +39,6 @@ def store(tmp_path, monkeypatch):
 def srv(monkeypatch):
     from openprogram.interfaces.server import server as _s
     monkeypatch.setattr(_s, "_sessions", {})
-    monkeypatch.setattr(_s, "_msg_cache", type(_s._msg_cache)())
     return _s
 
 
@@ -123,15 +122,14 @@ def test_concurrent_branch_actions_finish(store, srv):
     def rewind_plan():
         plan_rewind(sid, "u0")
 
-    def drop_cache():
-        # A cache miss makes the next open rebuild and run rewind recovery.
-        store.invalidate_session_cache(sid) if hasattr(store, "invalidate_session_cache") \
-            else store._sessions.pop(sid, None)
+    def open_anew():
+        # Every open looks for a rewind to take back.
+        store._open(sid)
 
     actions = [lambda: turn(0), lambda: turn(1), rename, rename, set_model,
                delete_branch, checkout, checkout, checkout, checkout,
                rewind_plan, checkout, load_settings, load_settings, admission,
-               drop_cache]
+               open_anew]
 
     done: list[int] = []
     refused: list[str] = []

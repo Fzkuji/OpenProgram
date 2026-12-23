@@ -71,6 +71,24 @@ def _probe_pdf_tools() -> None:
             raise RuntimeError("built-in read PDF support is unavailable")
 
 
+def _probe_images() -> None:
+    """The runtime scales a large image and reads the formats every platform's library is built with
+    (AVIF is not in the one for Windows arm64)."""
+    from PIL import Image, features
+
+    from openprogram.models.providers.shared import image_scaling
+
+    missing = [name for name in ("jpg", "zlib", "webp", "libtiff") if not features.check(name)]
+    if missing:
+        raise RuntimeError("the image library was built without " + ", ".join(missing))
+    for format in ("PNG", "JPEG"):
+        original = io.BytesIO()
+        Image.new("RGB", (9000, 60), "white").save(original, format)
+        image = image_scaling.fit(original.getvalue())
+        if not image.scaled or not image_scaling.fits(image.data):
+            raise RuntimeError(f"a large {format} image was not scaled")
+
+
 _FORBIDDEN_RUNTIME_DISTS = frozenset(
     {
         "easyocr",
@@ -241,11 +259,13 @@ def _probe(
         "discord",
         "slack_sdk",
         "pypdf",
+        "PIL",
         "rich",
     ):
         importlib.import_module(module)
 
     _probe_pdf_tools()
+    _probe_images()
     _probe_rich_terminal()
     _probe_ink_terminal(root, tui)
 

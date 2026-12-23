@@ -7,12 +7,12 @@
 <table class="stack" id="proposed-and-built">
 <thead><tr><th scope="col"></th><th scope="col">Proposed</th><th scope="col">Built today</th></tr></thead>
 <tbody>
-<tr><th scope="row">Session record</th><td>One Git repository per conversation, one commit per turn</td><td>No repository. <code translate="no">&lt;state&gt;/projects/&lt;project-id&gt;/chats/&lt;session-id&gt;/main.jsonl</code>; every write is durable as it is made.</td></tr>
-<tr><th scope="row">Valid session</th><td><code translate="no">meta.json</code> exists and parses</td><td><code translate="no">main.jsonl</code> or <code translate="no">agents/</code> exists</td></tr>
-<tr><th scope="row">Location index</th><td><code translate="no">locations.json</code></td><td><code translate="no">.chats-locations.json</code> at the store root, beside <code translate="no">.chats-index.json</code></td></tr>
+<tr><th scope="row">Session record</th><td>One Git repository per conversation, one commit per turn</td><td>No repository. One SQLite file, <code translate="no">&lt;state&gt;/conversations/&lt;session-id&gt;/record.sqlite</code> (<a href="../runtime/session/conversation-record.html">conversation record</a>)</td></tr>
+<tr><th scope="row">Valid session</th><td><code translate="no">meta.json</code> exists and parses</td><td><code translate="no">record.sqlite</code> exists and is not marked as removed</td></tr>
+<tr><th scope="row">Location index</th><td><code translate="no">locations.json</code></td><td>None: every conversation lies in <code translate="no">&lt;state&gt;/conversations/</code>, and <code translate="no">catalog.sqlite</code> is their list</td></tr>
 <tr><th scope="row">Agent file history</th><td>Commits in the user's repository</td><td>Shadow Git at <code translate="no">~/.openprogram/shadow-git/&lt;project-hash&gt;/</code>, leaving the user's <code translate="no">.git</code> alone. Project-Git auto-commit exists but is deprecated and off by default.</td></tr>
 <tr><th scope="row">Dirty tree</th><td>Skip when the tree was not clean before the agent</td><td>Baseline of dirty paths at turn start; refuse with a <code translate="no">project_commit_skipped</code> notice if those changes remain</td></tr>
-<tr><th scope="row">Project registry, panel, chat indicator</th><td>As below</td><td>Built: <code translate="no">projects.json</code>, WS <code translate="no">list_projects</code> and <code translate="no">create_project</code>, Projects in the sidebar</td></tr>
+<tr><th scope="row">Project registry, panel, chat indicator</th><td>As below</td><td>Built: one <code translate="no">project.json</code> for each project, WS <code translate="no">list_projects</code> and <code translate="no">create_project</code>, Projects in the sidebar</td></tr>
 <tr><th scope="row">Replay UI, session Git WS actions, backfill</th><td>As below</td><td>Not built</td></tr>
 </tbody>
 </table>
@@ -27,10 +27,9 @@
 │   │   │   ├── 000001-u-&lt;id&gt;.json     user message
 │   │   │   ├── 000002-a-&lt;id&gt;.json     assistant message
 │   │   │   └── 000003-t-&lt;id&gt;.json     tool result, called_by = assistant
-│   │   ├── context/commits/&lt;commit_id&gt;.json   per-turn LLM context view
 │   │   └── workdir/                   temporary working directory
 │   └── locations.json                 in-project session to real path
-├── projects/projects.json             project registry
+├── projects/&lt;id&gt;/project.json        one project
 └── memory/                            abstract memory
 
 &lt;user working directory&gt;/
@@ -48,7 +47,7 @@
 <tr><th scope="row">Read</th><td><code translate="no">get_branch(session_id, head_id)</code> walks <code translate="no">parent_id</code> to a message list; <code translate="no">get_nodes</code> returns raw <code translate="no">Call</code> objects; <code translate="no">session_commits</code> returns the turn-level log.</td></tr>
 <tr><th scope="row">Branch, retry</th><td>DAG retry is git branch <code translate="no">retry-&lt;assistant_id&gt;</code>; switching DAG head is git checkout.</td></tr>
 <tr><th scope="row">Metadata, binding</th><td><code translate="no">update_session(session_id, title=..., project_id=...)</code> writes <code translate="no">meta.json</code> and the index. <code translate="no">project_id</code> holds the binding.</td></tr>
-<tr><th scope="row">Cache</th><td>In-memory LRU of <code translate="no">SessionLog</code> and <code translate="no">SessionMemoryIndex</code>, cap 256 (<code translate="no">OPENPROGRAM_SESSION_CACHE_CAP</code>), rebuilt from disk after eviction; per-session lock plus store lock.</td></tr>
+<tr><th scope="row">Cache</th><td>None of a conversation: each question goes to its record, by an index of the file. SQLite keeps a few pages.</td></tr>
 <tr><th scope="row">Delete</th><td><code translate="no">delete_session</code>: drop from cache, close the runtime, remove the directory including <code translate="no">.git/</code> and any location entry. Sidebar menu; Chats page right-click not yet. Provenance pointers dangle and are skipped on query, so the virtual layer needs no cleanup.</td></tr>
 <tr><th scope="row">Garbage collection</th><td>Without <code translate="no">meta.json</code>: skipped. Empty with a default title: listed. Long-inactive: never deleted automatically; any space policy belongs to user configuration, not the store.</td></tr>
 </tbody>
@@ -82,7 +81,7 @@ tools: read, grep × 3, list
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Stage</th><th scope="col">Proposal</th></tr></thead>
 <tbody>
-<tr><th scope="row">Create</th><td><code translate="no">resolve_project(path, name)</code> when a directory is bound: reuse <code translate="no">.git/</code> or <code translate="no">git init</code>, register in <code translate="no">projects.json</code>.</td></tr>
+<tr><th scope="row">Create</th><td><code translate="no">resolve_project(path, name)</code> when a directory is bound: reuse <code translate="no">.git/</code> or <code translate="no">git init</code>, write its <code translate="no">project.json</code>.</td></tr>
 <tr><th scope="row">Auto-commit</th><td>At turn end for a bound session whose agent changed files, committed under an agent <code translate="no">user.name</code> so it differs from the user's commits. A clean start alone does not prove ownership when the user edits concurrently, so agent-owned changes must be identified.</td></tr>
 <tr><th scope="row">Read</th><td><code translate="no">ProjectGit.log(limit)</code>; <code translate="no">project_commits(project_id)</code> for the provenance layer.</td></tr>
 <tr><th scope="row">Unbind</th><td>Removes the registration only. The user's <code translate="no">.git/</code> stays; the session's <code translate="no">project_id</code> stays as a historical pointer; the session repository stays in the project.</td></tr>
@@ -126,14 +125,14 @@ tools: read, grep × 3, list
 <li>Abstract memory builds on entity memory, never the reverse.</li>
 </ul>
 <h3 id="project-registry">Project registry safety (built)</h3>
-<p>The worker, CLI and agent subprocesses all write <code translate="no">projects.json</code>.</p>
+<p>The worker, CLI and agent subprocesses all write projects, one <code translate="no">projects/&lt;id&gt;/project.json</code> each. A conversation names its project in its own record.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Handling</th></tr></thead>
 <tbody>
 <tr><th scope="row">Read-modify-write</th><td>Held under the cross-process lock <code translate="no">&lt;state&gt;/projects/.locks/.projects-registry.lock</code></td></tr>
 <tr><th scope="row">Publish</th><td>Unique temporary file, then rename; readers see the old or new file whole</td></tr>
-<tr><th scope="row">Read error</th><td>Raises, because an empty result would be written back and erase every binding</td></tr>
-<tr><th scope="row">Not a JSON object</th><td>Moved aside as <code translate="no">projects.json.unreadable-&lt;time&gt;-&lt;id&gt;</code>; the registry restarts empty</td></tr>
+<tr><th scope="row">Read error</th><td>Raises, because an empty result would be written back over the project</td></tr>
+<tr><th scope="row">Not a JSON object</th><td>Moved aside as <code translate="no">project.json.unreadable-&lt;time&gt;-&lt;id&gt;</code>; only this project is missing</td></tr>
 </tbody>
 </table>
 
@@ -152,7 +151,7 @@ tools: read, grep × 3, list
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">With</th><th scope="col">Relationship</th></tr></thead>
 <tbody>
-<tr><th scope="row">Commit chain</th><td>No conflict. DAG nodes mirror to Git commits, the history that happened. The ContextCommit chain, what the LLM saw, stays out of Git as derived and recomputable; a commit may be exported on request.</td></tr>
+<tr><th scope="row">Commit chain</th><td>No conflict. DAG nodes mirror to Git commits, the history that happened. What the LLM saw stays out of Git: it is put together from the conversation's record when it is asked for.</td></tr>
 <tr><th scope="row">Abstract memory</th><td>Entity memory is its single source. Distillation reads Session-Git nodes and Project-Git commits into the timeline and graph. Each memory carries a <code translate="no">Provenance</code> pointer back; see <a href="virtual-memory.html">Virtual memory</a>.</td></tr>
 <tr><th scope="row">External tools</th><td>This proposal exposes Git log and diff history. Any feature comparison with another tool must be verified before it informs implementation.</td></tr>
 </tbody>

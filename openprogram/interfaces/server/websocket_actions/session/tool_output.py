@@ -113,6 +113,11 @@ def _truncate_tool_record(
     return truncated
 
 
+def bounded_block(block: dict, message_id: str) -> dict:
+    """A reply's block within the wire cap; the block itself when it is within, or no tool's."""
+    return _truncate_tool_record(block, message_id=message_id) if block.get("type") == "tool" else block
+
+
 def _bounded_record(record: dict, result, message_id: str, node_id, seen: dict | None) -> dict:
     cut = seen.get(result) if seen is not None and isinstance(result, str) else None
     if cut is None:
@@ -304,6 +309,18 @@ def _whole_output(row: dict):
     return row.get("content", "")
 
 
+def _call_row(db, session_id: str, message_id: str, name: str) -> dict | None:
+    """The row of the call a block of reply ``message_id`` names. Reads what this one call holds."""
+    # An ordinary tool's row is named after the provider's call id and its reply.
+    for row in db.get_messages_by_id(session_id, [name, f"{message_id}_t_{name}"]):
+        if row.get("role") == "tool" and row.get("caller") == message_id:
+            return row
+    # A Program's row has an id of its own.
+    called = (row["id"] for row in db.transcript_children(session_id, message_id, texts=False)
+              if row.get("role") == "tool" and call_id_of(row) == name)
+    return next(iter(db.get_messages_by_id(session_id, list(called)[:1])), None)
+
+
 async def handle_get_full_tool_output(ws, cmd: dict) -> None:
     """Return one persisted tool node's untruncated output."""
     from openprogram.runtime.context.session_database import default_db
@@ -322,20 +339,8 @@ async def handle_get_full_tool_output(ws, cmd: dict) -> None:
     if all(isinstance(value, str) and value for value in (
         session_id, message_id, node_id,
     )):
-        # A block names the provider's call id. An ordinary tool's row is named
-        # after it and its reply; a Program's row has an id of its own.
-        row_ids = {node_id, f"{message_id}_t_{node_id}"}
         # The rows are read under the conversation's lock: off the loop.
-        messages = await run_for_conversation(session_id, default_db().get_messages, session_id)
-        row = next(
-            (
-                message for message in messages
-                if message.get("role") == "tool"
-                and message.get("caller") == message_id
-                and (message.get("id") in row_ids or call_id_of(message) == node_id)
-            ),
-            None,
-        )
+        row = await run_for_conversation(session_id, _call_row, default_db(), session_id, message_id, node_id)
     if row is None:
         data["error"] = "tool output not found"
     else:

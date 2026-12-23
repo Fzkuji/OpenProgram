@@ -740,27 +740,15 @@ def _scan_locked(
         if inspected > 0 and inter_session_pause > 0:
             time.sleep(inter_session_pause)
         inspected += 1
-        active_store = None
-        with contextlib.suppress(Exception):
-            from openprogram.state.store.current import current_store as _cur_store
-
-            cand = _cur_store()
-            if cand is not db and hasattr(cand, "passing_through"):
-                active_store = cand
-        with contextlib.ExitStack() as pass_stack:
-            if hasattr(db, "passing_through"):
-                pass_stack.enter_context(db.passing_through(sid))
-            if active_store is not None:
-                pass_stack.enter_context(active_store.passing_through(sid))
-            try:
-                messages = _collect_eligible_messages(db, sid)
-            except Exception:
-                continue
-            if not messages:
-                processed[sid] = updated_at
-                _save_state(state)
-                continue
-            left = _process_session(sid, messages, target=target)
+        try:
+            messages = _collect_eligible_messages(db, sid)
+        except Exception:
+            continue
+        if not messages:
+            processed[sid] = updated_at
+            _save_state(state)
+            continue
+        left = _process_session(sid, messages, target=target)
         code = str(getattr(left, "reason_code", "") or "") if left else ""
         scope = _scope(code) if left is not None else ""
         retry = None

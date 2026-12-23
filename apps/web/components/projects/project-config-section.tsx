@@ -10,7 +10,7 @@ import { useTranslation } from "@/lib/i18n";
 import { SimpleSelect } from "@/components/ui/select";
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
 import { wsRequest } from "@/lib/net/ws/ws-request";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 
 type Config = {
   permission_mode?: string;

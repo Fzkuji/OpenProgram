@@ -100,7 +100,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">问题</th><th scope="col">答案</th></tr></thead>
 <tbody>
-<tr><th scope="row">工具算 token 吗？</th><td><code translate="no">ContextCommit.total_tokens</code> 不含数组（<code translate="no">state/store/session/context_commit/types.py</code>），但供应商计费。压缩预算看不到，输入成本看得到。</td></tr>
+<tr><th scope="row">工具算 token 吗？</th><td>上下文面板给一次请求显示的 token 数不含数组（<code translate="no">runtime/context/past_requests.py</code>）；供应商会计费，请求的预算也计入它。</td></tr>
 <tr><th scope="row">缓存？</th><td>任何增删或重排都会错过整个提示缓存。</td></tr>
 <tr><th scope="row">历史里有、当前数组没有的调用？</th><td>能正常回放，只是模型本轮不能再发起。</td></tr>
 <tr><th scope="row">Commit 回放？</th><td>不受影响：commit 不存工具数组。</td></tr>
@@ -127,7 +127,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">文件</th><th scope="col">承载</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">runtime/conversation/session_settings/session_config.py</code></th><td><code translate="no">SessionRunConfig</code> 的 <code translate="no">web_search</code> 和 <code translate="no">tools_override</code>，保存在 git 会话 meta（无 schema 变更）</td></tr>
+<tr><th scope="row"><code translate="no">runtime/conversation/session_settings/session_config.py</code></th><td><code translate="no">SessionRunConfig</code> 的 <code translate="no">web_search</code> 和 <code translate="no">tools_override</code>，保存为对话的字段（无 schema 变更）</td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/websocket_actions/chat/turn.py</code></th><td><code translate="no">tools_flag</code> 初始为 <code translate="no">None</code>；<code translate="no">/skill</code> 设置它；新 Agent 对话清空两者。这里不展开任何东西。</td></tr>
 <tr><th scope="row"><code translate="no">runtime/conversation/model_tools.py</code></th><td><code translate="no">resolve_tools</code> dict 分支的 <code translate="no">_overlay_web_search</code>（web_search 不在 <code translate="no">DEFAULT_TOOLS</code>）</td></tr>
 <tr><th scope="row"><code translate="no">programs/_host/tool_search.py</code></th><td>上述延迟机制、<code translate="no">tool_search</code>、<code translate="no">deferred_catalog_text</code></td></tr>

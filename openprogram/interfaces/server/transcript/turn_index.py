@@ -1,20 +1,26 @@
 """Which rows make up which turn of a branch; the view holds ids, never bodies."""
 from __future__ import annotations
 
+import hashlib
 import itertools
 import threading
 import weakref
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from openprogram.host import runtime_facts
+from openprogram.state.store.session.reading.one_look import one_reading
 from openprogram.state.store.session.reading.parts import caller_of, parsed_once
 
 from .legacy import branch_row_ids, resolve_folded_head
 
 MAX_VIEWS = 16
 SUB_AGENT_KEY = "#sub-agent:"
+
+#: A stamp no write has: asking what changed since then gives only where the conversation stands.
+_NOTHING_LATER = 1 << 62
 
 _revisions = itertools.count(1)
 _registry_lock = threading.Lock()
@@ -238,7 +244,9 @@ class TranscriptView:
     """One branch's turn index. Bodies are read fresh from the store."""
 
     session_id: str
-    fingerprint: tuple
+    #: What the index is from: the record, and its last change the index has. A later one is still to be followed.
+    token: str
+    stamp: int
     revision: int
     head_id: str | None
     turns: list[TurnEntry]
@@ -250,9 +258,38 @@ class TranscriptView:
     goal_executions: dict[str, str]
     spawned_from: dict[str, dict]
     spawned_branch: dict | None
+    #: Stored row id → its number, for every row of a turn: its place among them.
+    numbers: dict[str, int]
+    #: Row id → what the index was made from of it (``shape_of``), for every row that is no plain call of a turn.
+    shapes: dict[str, int]
+    #: The number of the newest node the index knows of, and the head the conversation had then.
+    last: int = 0
+    stored_head: str | None = None
+    #: Rows this branch does not have that a call was written under.
+    elsewhere: set[str] = field(default_factory=set)
     lock: threading.RLock = field(default_factory=threading.RLock)
     # For a sub-agent view: the head its tip is followed from; None on a main view.
     tip_from: str | None = None
+
+
+def record_of(view: TranscriptView) -> str:
+    """Names the record a view is of, and not where it lies."""
+    return hashlib.blake2s(view.token.encode(), digest_size=6).hexdigest()
+
+
+def stamp_of(view: TranscriptView, until: int | None = None) -> str:
+    """What a client that has the view as it is, or its changes ``until`` then, comes back with (``resume.py``)."""
+    return f"{record_of(view)}:{view.stamp if until is None else min(view.stamp, until)}"
+
+
+def shape_of(row: dict) -> int:
+    """A value that differs when a row differs in what an index is made from."""
+    return hash((
+        row.get("role"), row.get("predecessor") or "", row.get("caller") or "", row.get("function"), row.get("kind"),
+        row.get("display") == "runtime", row.get("type") == "status", bool(row.get("execution_control")),
+        bool(row.get("steering")), row.get("trigger") == "restart", row.get("source") == "agent_spawn",
+        dict.get(row, "covers_ids") is not None,
+    ))
 
 
 def _add_calls(found: dict[str, None], reply_id: str, calls: dict[str, list[str]],
@@ -334,13 +371,12 @@ def positions_of(entries: list[TurnEntry], first: int) -> dict[str, int]:
 
 
 @parsed_once()
-def build_view(
-    db: Any, session_id: str, state: tuple | None, conv_head: str | None, tip_from: str | None = None,
-) -> TranscriptView:
+@one_reading()
+def build_view(db: Any, session_id: str, conv_head: str | None, tip_from: str | None = None) -> TranscriptView:
     """Index a branch from the store. Runs on a worker thread.
 
     The rows are the store's outline: which turn a row belongs to follows from
-    its edges, its role and its marks. Their texts stay in the log, but for the
+    its edges, its role and its marks. Their texts are not read, but for the
     few a spawned branch's name is taken from.
 
     With ``tip_from`` the branch is a sub-agent's: its own prompts and replies
@@ -362,12 +398,13 @@ def build_view(
     from .navigation import SINGLE, sibling_table
 
     revision = next_revision()
+    now = db.transcript_since(session_id, _NOTHING_LATER)   # before the rows: what they miss is followed later
     outline = db.transcript_shape(session_id)
     raw_rows = visible_rows(outline.rows)
     goal_executions = verification_executions(session_id, {row.get("id") for row in raw_rows})
     all_rows = rows_beside_calls(raw_rows)
     if tip_from is None:
-        head = state[3] if state and state[3] else head_or_tip({"head_id": conv_head}, all_rows)
+        head = now.head_id if now is not None and now.head_id else head_or_tip({"head_id": conv_head}, all_rows)
         if head in outline.order and (called := db.get_node(session_id, head)) is not None:
             # A call the outline keeps as an id only belongs to its reply.
             head = called.caller if head in outline.calls.get(called.caller, ()) else head
@@ -406,69 +443,64 @@ def build_view(
     turns = turn_entries(display, raw_rows, card_ids, calls=outline.calls, order=outline.order)
     positions = positions_of(turns, 0)
     return TranscriptView(
-        session_id=session_id, fingerprint=state or (), revision=revision, head_id=head, turns=turns,
+        session_id=session_id, token=now.token if now is not None else "", stamp=now.stamp if now is not None else 0, revision=revision, head_id=head, turns=turns,
         positions=positions, navigation=navigation, synthetic=synthetic, covered_by=covered_by,
         card_ids=frozenset(card_ids), goal_executions=goal_executions, spawned_from=spawned_from,
         spawned_branch=None if tip_from is not None else _spawned_branch(
             head, raw_rows, calls_of=lambda caller: db.transcript_children(session_id, caller)),
+        numbers={row_id: outline.order[row_id] for entry in turns for row_id in entry.raw_ids},
+        shapes={row["id"]: shape_of(row) for row in outline.rows},
+        last=now.last if now is not None else 0, stored_head=now.head_id if now is not None else None,
         tip_from=tip_from,
     )
 
 
 def get_view(db: Any, session_id: str, conv_head: str | None = None) -> TranscriptView:
-    """The session's view, extended when only new rows arrived and rebuilt otherwise."""
-    from .view_extension import extend_view
-
-    state = db.transcript_state(session_id)
-    with _registry_lock:
-        view = _views.get(session_id)
-        if view is not None and state is not None and view.fingerprint == state:
-            _views.move_to_end(session_id)
-            return view
-        build_lock = _build_locks.get(session_id)
-        if build_lock is None:
-            build_lock = threading.Lock()
-            _build_locks[session_id] = build_lock
-    with build_lock:
-        state = db.transcript_state(session_id)
-        with _registry_lock:
-            view = _views.get(session_id)
-            if view is not None and state is not None and view.fingerprint == state:
-                return view
-        if view is not None and state is not None and extend_view(db, view, state):
-            with _registry_lock:
-                if _views.get(session_id) is view:
-                    _views.move_to_end(session_id)
-            return view
-        previous_view = view
-        view = build_view(db, session_id, state, conv_head)
-        if previous_view is not None and not previous_view.turns:
-            # An empty chat's first rows change no position anyone holds.
-            view.revision = previous_view.revision
-        if state is not None:
-            with _registry_lock:
-                _views[session_id] = view
-                _views.move_to_end(session_id)
-                _evict_views()
-        return view
+    """The session's view as the conversation stands now: what changed is followed, or the index built again."""
+    return _followed(db, session_id, session_id, lambda: build_view(db, session_id, conv_head))
 
 
 def get_sub_agent_view(db: Any, session_id: str, agent_key: str, head_id: str) -> TranscriptView:
     """One sub-agent's branch under its own view key; a read never moves HEAD."""
-    key = sub_agent_view_key(session_id, agent_key)
-    state = db.transcript_state(session_id)
-    with _registry_lock:
-        view = _views.get(key)
-        if view is not None and state is not None and view.fingerprint == state and view.tip_from == head_id:
+    return _followed(db, session_id, sub_agent_view_key(session_id, agent_key),
+                     lambda: build_view(db, session_id, None, tip_from=head_id), tip_from=head_id)
+
+
+def _followed(db: Any, session_id: str, key: str, build: Callable[[], TranscriptView], tip_from: str | None = None) -> TranscriptView:
+    from .view_extension import follow_view
+
+    def held(state: tuple[str, int] | None) -> TranscriptView | None:
+        with _registry_lock:
+            view = _views.get(key)
+            if view is None or view.tip_from != tip_from or (view.token, view.stamp) != state:
+                return None
             _views.move_to_end(key)
             return view
-    view = build_view(db, session_id, state, None, tip_from=head_id)
-    if state is not None:
+
+    if (view := held(db.read_index(session_id, lambda conversation: (conversation.token, conversation.stamp())))) is not None:
+        return view
+    with _registry_lock:
+        build_lock = _build_locks.get(key)
+        if build_lock is None:
+            build_lock = _build_locks[key] = threading.Lock()
+    with build_lock:
         with _registry_lock:
-            _views[key] = view
-            _views.move_to_end(key)
-            _evict_views()
-    return view
+            view = _views.get(key)
+        if view is not None and view.tip_from == tip_from and follow_view(db, view):
+            with _registry_lock:
+                if _views.get(key) is view:
+                    _views.move_to_end(key)
+            return view
+        previous_view, view = view, build()
+        if previous_view is not None and not previous_view.turns and tip_from is None:
+            # An empty chat's first rows change no position anyone holds.
+            view.revision = previous_view.revision
+        if view.stamp:
+            with _registry_lock:
+                _views[key] = view
+                _views.move_to_end(key)
+                _evict_views()
+        return view
 
 
 def _evict_views() -> None:

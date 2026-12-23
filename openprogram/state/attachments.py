@@ -1,8 +1,9 @@
 """Chat attachments: one path policy, both directions.
 
-Every file that travels through a chat message is referenced by an
-absolute path in one marker, written and read by
-:mod:`openprogram.state.messages.attachment_markers`.
+Every file that travels through a chat message is named in one marker, written
+and read by :mod:`openprogram.state.messages.attachment_markers`. An attachment
+the conversation keeps lies in its ``files/``; who writes or reads the message
+has its absolute path, and the record stores it without the folder.
 
 The path policy lives here, because "which directories may a chat
 attachment come from" is one question asked in two directions:
@@ -29,7 +30,7 @@ use (hermes ``validate_media_delivery_path``, weclaw's allowed root).
 """
 from __future__ import annotations
 
-import json
+import functools
 import os
 import re
 import stat
@@ -74,18 +75,9 @@ def project_root() -> Path:
 
 
 def _session_project(session_id: str):
-    """The project record this session belongs to, or ``None``.
-
-    The registry's session list is a best-effort reverse index and can
-    miss a session; the session's own log is the record of which project
-    it belongs to.
-    """
+    """The project the conversation's record names, or ``None``."""
     from openprogram.state.store.project import project_store as _projects
-    proj = _projects.project_for_session(session_id)
-    if proj is None:
-        project_id = _session_meta(session_id).get("project_id")
-        proj = _projects.get_project(project_id) if isinstance(project_id, str) and project_id else None
-    return proj
+    return _projects.project_for_session(session_id)
 
 
 def _bound_project_dir(session_id: str | None) -> list[Path]:
@@ -170,7 +162,7 @@ def _conversation_workdir(session_id: str | None) -> list[Path]:
     (``openprogram.runtime.conversation.session_settings.workdir.apply_default_workdir``),
     so a deck the agent built there can be opened and attached.
     """
-    if not session_id or not _session_repo_candidates(session_id):
+    if not session_id or not _session_meta(session_id):
         return []
     try:
         proj = _session_project(session_id)
@@ -255,41 +247,27 @@ def _is_link(info: os.stat_result) -> bool:
 
 
 def _chats_roots(state: Path | None) -> list[Path]:
-    """Every project's ``chats/`` folder: where conversations keep files."""
+    """The folder of all conversations, where each keeps its files."""
     if state is None:
         return []
-    found: list[Path] = []
+    from openprogram.state.store.session.files.placement import conversations_of
+    folder = conversations_of(state / "projects")
     try:
-        # Resolved once for all projects; below it only a link can lead away.
-        root = str((state / "projects").resolve())
-        for name in sorted(os.listdir(root)):
-            if name.startswith("."):
-                continue
-            project = os.path.join(root, name)
-            chats = os.path.join(project, "chats")
-            try:
-                info = os.lstat(chats)
-                linked = _is_link(info) or _is_link(os.lstat(project))
-            except OSError:
-                continue
-            if linked:
-                if os.path.isdir(chats):
-                    found.append(Path(chats).resolve())
-            elif stat.S_ISDIR(info.st_mode):
-                found.append(Path(chats))
+        return [folder.resolve()] if folder.is_dir() else []
     except OSError:
         return []
-    return found
 
 
 def _session_meta(session_id: str) -> dict:
-    """The session log's meta, read from disk without opening a
-    SessionStore (see :func:`_session_repo_candidates`)."""
-    from openprogram.state.store.session.files.session_log import SessionLog
-    for repo in _session_repo_candidates(session_id):
-        meta = SessionLog(repo).read_meta()
-        if isinstance(meta, dict):
-            return meta
+    """The fields of the conversation, read from its record alone."""
+    from openprogram.state.store.record.database import StoreError
+    from openprogram.state.store.record.record import record_at
+    from openprogram.state.store.session.conversation import Conversation
+    for folder in _session_repo_candidates(session_id):
+        try:
+            return Conversation(record_at(folder), session_id, read_only=True).read_meta()
+        except (FileNotFoundError, StoreError):
+            continue
     return {}
 
 
@@ -308,77 +286,92 @@ def readable_roots(session_id: str | None = None) -> list[Path]:
 
 
 def _session_repo_candidates(session_id: str) -> list[Path]:
-    """Return the unambiguous current repo for a session id.
+    """The folder of a conversation that exists, as a list of one.
 
-    This is deliberately filesystem-only. Resolving an attachment for a
-    read-only HTTP request must not instantiate ``SessionStore`` (whose
-    startup maintenance can rewrite its registry). The durable location map
-    is preferred, then every project's ``chats/`` folder is considered.
+    A look at its path alone: an attachment for a read-only HTTP request must
+    not need a ``SessionStore``.
     """
-    if not session_id or "/" in session_id or "\\" in session_id:
-        return []
     state = _state_dir()
-    if state is None:
+    if state is None or not session_id or "/" in session_id or "\\" in session_id:
         return []
-    from openprogram.state.store.session.files.placement import LOCATIONS_FILE
-
-    root = (state / "projects").resolve()
-    if (root / ".deleted" / session_id).is_file():
-        return []
-    candidates: list[Path] = []
+    from openprogram.state.store.record.record import folder_name
+    from openprogram.state.store.session.files.placement import conversations_of, session_looks_present
+    root = conversations_of(state / "projects")
     try:
-        locations = json.loads((root / LOCATIONS_FILE).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        locations = {}
-    recorded = locations.get(session_id) if isinstance(locations, dict) else None
-    if isinstance(recorded, str):
-        candidates.append(Path(recorded).expanduser())
-    try:
-        projects = sorted(name for name in os.listdir(root) if not name.startswith("."))
-    except OSError:
-        projects = []
-    # A plain look in each: only a folder that is there has to be resolved.
-    kept = (os.path.join(root, name, "chats", session_id) for name in projects)
-    candidates.extend(Path(path) for path in kept if os.path.exists(path))
-    valid: list[Path] = []
-    seen: set[Path] = set()
-    for candidate in candidates:
-        try:
-            resolved = candidate.resolve()
-            if not resolved.is_relative_to(root):
-                continue
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            if (resolved / "main.jsonl").is_file() or (resolved / "agents").is_dir():
-                valid.append(resolved)
-        except (OSError, ValueError):
-            continue
-    # A stale location and a newly discovered nested repo may coexist. Do not
-    # guess if more than one current repo can claim the same session id.
-    return valid if len(valid) == 1 else []
-
-
-def _kept_media(raw: Path, session_id: str) -> Optional[Path]:
-    """A picture a conversation keeps (``chats/<id>/media/<sha>.<ext>``, the path its
-    marker was written with) in the conversation's folder now: it moves with the
-    conversation to another project."""
-    parts = raw.parts
-    if len(parts) < 4 or parts[-4:-1] != ("chats", session_id, "media") or parts[-1] in {".", ".."}:
-        return None
-    repos = _session_repo_candidates(session_id)
-    if len(repos) != 1:
-        return None
-    if renamed_by_windows(parts[-1]):
-        return None
-    candidate = repos[0] / "media" / parts[-1]
-    try:
-        resolved = candidate.resolve()
-        if resolved.parent != (repos[0] / "media").resolve() or not resolved.is_file():
-            return None
+        folder = (root / folder_name(session_id)).resolve()
+        return [folder] if folder.is_relative_to(root.resolve()) and session_looks_present(folder) else []
     except (OSError, ValueError):
+        return []
+
+
+def _moved(raw: Path, session_id: str) -> Optional[Path]:
+    """Where a file a conversation keeps is now, by the path a text named it with.
+
+    The state directory may have moved, the record may name it without its
+    folder (``files/<name>``), and a conversation of an earlier version had its
+    files elsewhere: its record says which of ``files/`` each of them became.
+    Only a path into this very conversation is followed, and only to a file
+    inside its folder.
+    """
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.store.record.files import HOME, is_stored_name
+    from openprogram.state.store.record.record import id_of
+    parts = raw.parts
+    if any(parts[i:i + 2] == (".openprogram", "sessions") and parts[i + 2] != session_id for i in range(len(parts) - 2)):
+        raise PermissionError(raw)      # the folder of another conversation, in the form before the last
+    if any(part in {".", ".."} for part in parts):
         return None
-    return resolved
+    if len(parts) == 2 and parts[0] == "files" and is_stored_name(parts[1]):
+        rest = parts
+    elif parts and parts[0].startswith(HOME):
+        rest = parts[1:]
+    else:
+        at = next((i for i in range(1, len(parts) - 1) if (parts[i] == session_id and parts[i - 1] in {"chats", "sessions"})
+                   or (parts[i - 1] == "conversations" and id_of(parts[i]) == session_id)), None)
+        if at is None or str(Path(*parts[:at])) in _places_now(str(get_state_dir())):
+            return None     # it names the present place
+        rest = parts[at + 1:]
+    for folder in _session_repo_candidates(session_id):
+        for converted in (True, False):
+            try:
+                if not converted and renamed_by_windows(os.path.join(*rest)):
+                    return None
+                candidate = _was(folder, raw, rest) if converted else folder.joinpath(*rest)
+                found = None if candidate is None else candidate.resolve()
+                if found is not None and found.is_file():
+                    if not found.is_relative_to(folder):
+                        raise PermissionError(found)
+                    return found
+            except PermissionError:
+                raise
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+@functools.lru_cache(maxsize=4)
+def _places_now(state: str) -> tuple[str, ...]:
+    """The folder of all conversations, as it is written and without symbolic links."""
+    from openprogram.state.store.session.files.placement import conversations_of
+    folder = str(conversations_of(Path(state) / "projects"))
+    return folder, os.path.realpath(folder)
+
+
+def _was(folder: Path, raw: Path, rest: tuple[str, ...]) -> Optional[Path]:
+    """The file in ``files/`` that stood at this path before the conversation was converted."""
+    from openprogram.state.store.record.database import StoreError
+    from openprogram.state.store.record.record import record_at
+    record = record_at(folder)
+    try:
+        cells = record.read(lambda db: db.execute(
+            "SELECT p.attrs FROM file f JOIN part p ON p.node=f.node AND p.type='file' WHERE f.name=?", (raw.name,)).fetchall())
+    except (FileNotFoundError, StoreError):
+        return None
+    known = {about["file"]: tuple(Path(str(about.get("path"))).parts) for cell, in cells
+             if (about := record.files.facts(cell)) and isinstance(about.get("file"), str)}
+    same = {stored for stored, was in known.items() if was == raw.parts} or {
+        stored for stored, was in known.items() if was[-len(rest):] == rest}
+    return record.files.path(same.pop()) if len(same) == 1 else None
 
 
 def resolve_session_attachment(
@@ -388,80 +381,26 @@ def resolve_session_attachment(
     *,
     allow_missing: bool = False,
 ) -> Optional[Path]:
-    """Resolve an attachment path, including one legacy session alias.
+    """``path`` resolved, when it lies in one of ``roots``; None otherwise.
 
-    Historical markers may contain ``<project>/.openprogram/sessions/<id>/
-    workdir/attachments/<relative>``. Only that exact shape, with the
-    caller's session id, can be rebased. The canonical session repo must be
-    unique, live, application-owned, and contain the same relative suffix.
-
-    A legacy path is rebased before the old path is considered. This matters
-    when migration left both copies reachable: the canonical session copy is
-    the durable attachment, while the old source may be stale or unavailable.
+    A path to where an earlier version kept a file of conversation
+    ``session_id``, or one that names it without the folder, leads to where the
+    conversation keeps that file now (:func:`_moved`), also while something
+    lies at the old place.
     """
     path = drive_path(path)
     roots = tuple(roots)
-    raw: Path | None = None
-    marker_start: int | None = None
-    legacy_start: int | None = None
-    try:
-        raw = Path(os.path.expanduser(str(path)))
-        parts = raw.parts
-        marker_start = next(
-            (i for i in range(len(parts) - 4)
-             if parts[i:i + 2] == (".openprogram", "sessions")
-             and parts[i + 3:i + 5] == ("workdir", "attachments")),
-            None,
-        )
-        if (marker_start is not None and session_id
-                and parts[marker_start + 2] != session_id):
-            return None
-        if raw.is_absolute() and not any(part in {".", ".."} for part in parts):
-            legacy_start = marker_start
-        if (legacy_start is not None and session_id
-                and parts[legacy_start + 2] != session_id):
-            return None
-    except (OSError, ValueError):
-        raw = None
-    target = resolve_within(path, roots)
-    if (target is None or not target.is_file()) and session_id and raw is not None:
-        moved = _kept_media(raw, session_id)
-        if moved is not None:
+    if session_id:
+        try:
+            moved = _moved(Path(os.path.expanduser(str(path))), session_id)
+        except PermissionError:
+            return None     # it leads out of the conversation
+        except (OSError, ValueError):
+            moved = None
+        if moved is not None and resolve_within(moved, roots) == moved:
             return moved
-    if legacy_start is None or not session_id:
-        if target is not None and target.is_file():
-            return target
-        return target if allow_missing else None
-    relative = Path(*parts[legacy_start + 5:])
-    if not relative.parts or any(part in {".", ".."} for part in relative.parts):
-        return target if allow_missing else None
-    repos = _session_repo_candidates(session_id)
-    if len(repos) != 1:
-        if target is not None and target.is_file():
-            return target
-        return target if allow_missing else None
-    repo_root = repos[0].resolve()
-    attachment_root = (repo_root / "workdir" / "attachments").resolve()
-    try:
-        if not attachment_root.is_relative_to(repo_root):
-            return None
-    except ValueError:
-        return None
-    if renamed_by_windows(relative):
-        return None
-    candidate = (attachment_root / relative).resolve()
-    try:
-        if not candidate.is_relative_to(attachment_root):
-            return None
-    except ValueError:
-        return None
-    if resolve_within(candidate, roots) != candidate:
-        return None
-    if candidate.is_file():
-        return candidate
-    if target is not None and target.is_file():
-        return target
-    return target if allow_missing else None
+    target = resolve_within(path, roots)
+    return target if target is not None and (allow_missing or target.is_file()) else None
 
 
 def sendable_roots(session_id: str | None = None) -> list[Path]:

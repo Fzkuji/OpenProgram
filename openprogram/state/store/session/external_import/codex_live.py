@@ -1,4 +1,4 @@
-"""What each Codex thread is doing now, from the end of its rollout.
+"""Codex threads as they are written: what was appended, and what each is doing now.
 
 Codex marks a turn in its rollout: ``task_started`` opens it, and
 ``task_complete`` or ``turn_aborted`` closes it; a ``function_call`` or
@@ -22,7 +22,8 @@ from openprogram.state.store.appended_lines import FileMark, read_new
 from . import _fast_json
 from .followed_files import FollowedFiles
 from .model import Activity
-from .codex import _tool_block
+from .codex import Fold, _tool_block
+from .shown import News, grown
 from .timeparse import parse_timestamp
 
 #: An open turn counts as running this long after the rollout's last write: a Codex that
@@ -40,9 +41,13 @@ class _Rollout:
     since: Optional[float] = None
     tools: dict[str, str] = field(default_factory=dict)
     written: float = 0.0
+    #: What was said, once somebody asked for it (``LiveRollouts.read``).
+    fold: Optional[Fold] = None
 
     def feed(self, record: dict[str, Any]) -> None:
         payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        if self.fold is not None:
+            self.fold.feed(record)
         kind = payload.get("type")
         if record.get("type") == "event_msg":
             if kind == "task_started":
@@ -66,32 +71,53 @@ class LiveRollouts:
         self._followed: FollowedFiles[_Rollout] = FollowedFiles()
         self._lock = threading.Lock()
 
+    def _follow(self, path: Path, *, said: bool) -> _Rollout:
+        """What the rollout says by now; ``said``: with its turns."""
+        key = str(path)
+        rollout = self._followed.take(key) or _Rollout()
+        if said and rollout.fold is None:
+            rollout = _Rollout(fold=Fold(path))
+        read = read_new(key, rollout.mark)
+        if read is not None:
+            if read.restarted:
+                rollout = _Rollout(fold=Fold(path) if rollout.fold is not None else None)
+            for i, raw in enumerate(read.lines, 1):
+                if (i & 255) == 0:
+                    time.sleep(0)
+                try:
+                    record = _fast_json.loads(raw)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(record, dict):
+                    rollout.feed(record)
+            rollout.mark = read.mark
+            try:
+                rollout.written = path.stat().st_mtime
+            except OSError:
+                pass
+        self._followed.keep(key, rollout)
+        return rollout
+
+    def read(self, path: Path, position: dict[str, Any], *, title: str = "", cwd: Optional[str] = None) -> Optional[News]:
+        """What the thread has beside ``position`` (``shown.since``); None when it has to be read whole."""
+        if path.suffix == ".zst":
+            return None
+        with self._lock:
+            fold = self._follow(path, said=True).fold
+            assert fold is not None
+            session = fold.view({fold.session.source_id: title} if title else None)
+            session.cwd = session.cwd or cwd
+            news = grown(session, fold.session, position)
+            if news is None:
+                self._followed.take(str(path))
+            return news
+
     def activity(self, path: Path) -> Optional[Activity]:
         """What the thread at ``path`` is doing now, None when no turn is open."""
         if path.suffix == ".zst":
             return None  # an archived rollout is never written again
-        key = str(path)
         with self._lock:
-            rollout = self._followed.take(key) or _Rollout()
-            read = read_new(key, rollout.mark)
-            if read is not None:
-                if read.restarted:
-                    rollout = _Rollout()
-                for i, raw in enumerate(read.lines, 1):
-                    if (i & 255) == 0:
-                        time.sleep(0)
-                    try:
-                        record = _fast_json.loads(raw)
-                    except (ValueError, UnicodeDecodeError):
-                        continue
-                    if isinstance(record, dict):
-                        rollout.feed(record)
-                rollout.mark = read.mark
-                try:
-                    rollout.written = path.stat().st_mtime
-                except OSError:
-                    pass
-            self._followed.keep(key, rollout)
+            rollout = self._follow(path, said=False)
         if not rollout.open or time.time() - rollout.written > QUIET_SECONDS:
             return None
         if rollout.tools:

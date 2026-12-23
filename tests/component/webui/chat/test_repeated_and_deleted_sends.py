@@ -301,7 +301,7 @@ def test_a_repeat_admitted_while_it_was_being_prepared_is_refused(real_agent_cha
     assert (_user_texts(h), h.provider.call_count) == (["do it"], 1)
 
 
-def test_a_repeat_of_a_send_whose_message_was_not_written_keeps_the_text(real_agent_chat, monkeypatch):  # noqa: F811
+def test_a_send_whose_message_could_not_be_written_can_be_sent_again(real_agent_chat, monkeypatch):  # noqa: F811
     h = real_agent_chat
 
     def full(*_args, **_kwargs):
@@ -311,8 +311,10 @@ def test_a_repeat_of_a_send_whose_message_was_not_written_keeps_the_text(real_ag
         patch.setattr(h.server, "_append_msg", full)
         with pytest.raises(OSError):
             _send(h, "do it", "req-1")
-    assert _send(h, "do it", "req-1")["data"]["code"] == "send_not_saved"
-    assert _user_texts(h) == []
+    assert (_user_texts(h), h.store.list_inputs_for_session(h.session_id)) == ([], [])
+    h.provider.add_response(ScriptedText("done"))
+    _send(h, "do it", "req-1")
+    assert (_user_texts(h), h.provider.call_count) == (["do it"], 1)
 
 
 def test_a_repeat_of_a_failed_turn_that_a_retry_replaced_is_that_send(real_agent_chat, monkeypatch):  # noqa: F811
@@ -340,13 +342,9 @@ class _ProcessStopped(BaseException):
     """Stands for the end of the process: nothing after it runs."""
 
 
-def _stop_before_the_message(h, monkeypatch, send) -> str:
-    """Run ``send`` in a process that stops after the admission and before the
-    message is written, then open the stores as the next Worker does.
-    Returns the admitted execution's id."""
+def _stop_at_the_message(h, monkeypatch, send) -> None:
+    """Run ``send`` in a process that stops where the message is written."""
     from openprogram.interfaces.server.websocket_actions.chat import turn
-    from openprogram.runtime.conversation.production_driver import AgentProductionDriver
-    from openprogram.runtime.execution import process_owner
 
     stopped = []
 
@@ -355,110 +353,49 @@ def _stop_before_the_message(h, monkeypatch, send) -> str:
         raise _ProcessStopped
 
     with monkeypatch.context() as patch:
-        patch.setattr(turn, "_commit_user_message", stop)
+        patch.setattr(turn, "_append_side_branch_message", stop)
         patch.setattr(h.server, "_append_msg", stop)
-        # What the stopped process would still have written on its way out.
-        patch.setattr(AgentProductionDriver, "fail_admission", lambda *_a, **_k: False)
         with contextlib.suppress(_ProcessStopped):
             send()
     assert stopped
-    with h.server._running_tasks_lock:
-        for key in [key for key in h.server._run_slots if key[0] == h.session_id]:
-            h.server._run_slots.pop(key)
-    monkeypatch.setattr(process_owner, "_instance", None)
-    h.sessions.close()
-    h.sessions = SessionStore(h.sessions.root_path)
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: h.sessions)
-    monkeypatch.setattr(session_store.shared, "_default_store", h.sessions)
-    store = ExecutionStore(h.store.path)
-    control = RuntimeControlService(store, AttemptStore(store), DriverRegistry())
-    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)
-    monkeypatch.setattr("openprogram.runtime.execution.default_control_service", lambda: control)
-
-    async def activate(attempt, activation):
-        driver = AgentProductionDriver(store, control_service=control, question_registry=h.registry)
-        return await driver.activate(attempt, activation)
-
-    control.activator = activate
-    h.store, h.control = store, control
-    (execution,) = store.list_nonterminal(session_id=h.session_id)
-    return execution.execution_id
+    assert h.store.list_nonterminal(session_id=h.session_id) == []
 
 
-def _restart(h, execution_id: str) -> None:
-    from openprogram.runtime.execution.recovery.restart import reconcile
+def test_a_send_cut_off_at_its_message_was_not_admitted_and_is_sent_again(real_agent_chat, monkeypatch):  # noqa: F811
+    h = real_agent_chat
+    _stop_at_the_message(h, monkeypatch, lambda: asyncio.run(_handle(h, "do it", "req-1")))
+    assert (_user_texts(h), h.store.list_inputs_for_session(h.session_id)) == ([], [])
+    h.provider.add_response(ScriptedText("done"))
+    _send(h, "do it", "req-1")
+    assert (_user_texts(h), h.provider.call_count) == (["do it"], 1)
 
-    h.control.recover_startup()
-    reconcile(SimpleNamespace(_execution_store=h.store, _execution_control=h.control))
-    _wait(lambda: h.store.get_execution(execution_id).status is ExecutionStatus.COMPLETED,
-          detail=lambda: str(h.store.get_execution(execution_id)))
+
+def test_a_send_to_an_unselected_branch_cut_off_at_its_message_leaves_the_branch(real_agent_chat, monkeypatch):  # noqa: F811
+    h = real_agent_chat
+    first, selected = _another_branch(h)
+    before = h.sessions.get_session(h.session_id)["branch_refs"]
+    _stop_at_the_message(h, monkeypatch, lambda: asyncio.run(_handle(h, "do it", "req-1", branch_id=first)))
+    row = h.sessions.get_session(h.session_id)
+    assert (row["active_branch_id"], row["branch_refs"]) == (selected, before)
 
 
-def test_a_message_lost_with_the_process_is_written_when_its_turn_restarts(real_agent_chat, monkeypatch):  # noqa: F811
+def test_an_edit_cut_off_at_its_message_leaves_the_message_it_edits(real_agent_chat, monkeypatch):  # noqa: F811
+    from openprogram.interfaces.server.routes import chat_branches
+
     h = real_agent_chat
     h.provider.add_response(ScriptedText("earlier reply"))
     _send(h, "earlier", "req-0")
-    h.provider.add_response(ScriptedText("done"))
-    execution_id = _stop_before_the_message(
-        h, monkeypatch, lambda: asyncio.run(_handle(h, "do it", "req-1")))
-    assert _user_texts(h) == ["earlier"]
-
-    # Before the restart is decided, and while the turn waits for it.
-    first = {"data": {"execution_id": execution_id}}
-    assert _is_repeat_of(asyncio.run(_handle(h, "do it", "req-1")), first)
-    h.control.recover_startup()
-    assert h.store.get_execution(execution_id).status is ExecutionStatus.PAUSED
-    assert _is_repeat_of(asyncio.run(_handle(h, "do it", "req-1")), first)
-    assert (_user_texts(h), h.provider.call_count) == (["earlier"], 1)
-
-    _restart(h, execution_id)
-    assert _is_repeat_of(asyncio.run(_handle(h, "do it", "req-1")), first)
-    assert (_user_texts(h), h.provider.call_count) == (["earlier", "do it"], 2)
-    saved = h.store.get_execution_input(execution_id)
-    rows = h.sessions.get_branch(h.session_id)
-    assert [row["id"] for row in rows[-2:]] == [saved.user_message_id, saved.assistant_message_id]
-    assert (rows[-2]["client_request_id"], rows[-2]["origin"]) == ("req-1", "person")
-    # One execution per send.
-    assert len(h.store.list_inputs_for_session(h.session_id)) == 2
+    (original,) = [m for m in h.sessions.get_messages(h.session_id) if m["role"] == "user"]
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    _stop_at_the_message(h, monkeypatch, lambda: _refusal_or_result(
+        chat_branches.post_chat_edit, h, msg_id=original["id"], content="edited"))
+    assert _user_texts(h) == ["earlier"] and len(h.store.list_inputs_for_session(h.session_id)) == 1
 
 
 _PICTURE = [{
     "type": "image", "media_type": "image/png", "filename": "a.png",
     "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
 }]
-
-
-def test_a_lost_message_keeps_its_picture_and_is_announced_with_its_request(real_agent_chat, monkeypatch):  # noqa: F811
-    """The request id is on the row from its first write: a process that
-    stops right after the write leaves nothing to add."""
-    from openprogram.runtime.conversation import production_driver
-    from openprogram.state.store.session.session_store import SessionStore as Store
-
-    h = real_agent_chat
-    execution_id = _stop_before_the_message(
-        h, monkeypatch, lambda: asyncio.run(_handle(h, "look", "req-1", attachments=_PICTURE)))
-    frames, driver_type = [], production_driver.AgentProductionDriver
-
-    async def activate(attempt, activation):
-        driver = driver_type(h.store, control_service=h.control, question_registry=h.registry,
-                             event_sink=frames.append)
-        return await driver.activate(attempt, activation)
-
-    h.control.activator = activate
-    patched = []
-    monkeypatch.setattr(Store, "merge_node_metadata", lambda _self, _sid, _node, patch: patched.append(patch))
-    from openprogram.runtime.execution.recovery.restart import reconcile
-    h.control.recover_startup()
-    reconcile(SimpleNamespace(_execution_store=h.store, _execution_control=h.control))
-    # The scripted model reads no images, so the turn itself fails.
-    _wait(lambda: h.store.get_execution(execution_id).status is ExecutionStatus.FAILED)
-    (row,) = [m for m in h.sessions.get_messages(h.session_id) if m["role"] == "user"]
-    assert row["client_request_id"] == "req-1"
-    assert [record["mime"] for record in row["media"]] == ["image/png"]
-    assert not any("client_request_id" in patch for patch in patched)
-    announced = [frame["data"] for frame in frames
-                 if frame["type"] == "chat_ack" or frame["data"].get("type") == "user_message"]
-    assert [data["client_request_id"] for data in announced] == ["req-1", "req-1"]
 
 
 def _another_branch(h) -> tuple[str, str]:
@@ -476,68 +413,6 @@ def _another_branch(h) -> tuple[str, str]:
                  if ref.get("head_id") == "r1" and key != row["active_branch_id"])
     assert branch_identity(sid, "u2") == row["active_branch_id"]
     return first, row["active_branch_id"]
-
-
-def test_a_lost_message_to_an_unselected_branch_is_written_on_it(real_agent_chat, monkeypatch):  # noqa: F811
-    h = real_agent_chat
-    first, selected = _another_branch(h)
-    h.provider.add_response(ScriptedText("done"))
-    execution_id = _stop_before_the_message(
-        h, monkeypatch, lambda: asyncio.run(_handle(h, "do it", "req-1", branch_id=first)))
-    _restart(h, execution_id)
-    saved = h.store.get_execution_input(execution_id)
-    row = h.sessions.get_session(h.session_id)
-    assert (row["active_branch_id"], row["head_id"]) == (selected, "r2")
-    assert row["branch_refs"][first]["head_id"] == saved.assistant_message_id
-    assert [item["id"] for item in h.sessions.get_branch(h.session_id, saved.assistant_message_id)] == [
-        "u1", "r1", saved.user_message_id, saved.assistant_message_id]
-
-
-def test_a_lost_edit_is_written_as_the_edit_it_was(real_agent_chat, monkeypatch):  # noqa: F811
-    from openprogram.interfaces.server.routes import chat_branches
-
-    h = real_agent_chat
-    h.provider.add_response(ScriptedText("earlier reply"))
-    _send(h, "earlier", "req-0")
-    (original,) = [m for m in h.sessions.get_messages(h.session_id) if m["role"] == "user"]
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
-    h.provider.add_response(ScriptedText("done"))
-    execution_id = _stop_before_the_message(h, monkeypatch, lambda: _refusal_or_result(
-        chat_branches.post_chat_edit, h, msg_id=original["id"], content="edited"))
-    _restart(h, execution_id)
-    saved = h.store.get_execution_input(execution_id)
-    rows = h.sessions.get_branch(h.session_id)
-    assert [(row["id"], row["content"]) for row in rows] == [
-        (saved.user_message_id, "edited"), (saved.assistant_message_id, "done")]
-    assert sorted(_user_texts(h)) == ["earlier", "edited"]
-
-
-def test_a_lost_skill_message_is_written_with_the_text_the_model_reads(real_agent_chat, monkeypatch):  # noqa: F811
-    """The admission input holds the expanded text only."""
-    from openprogram.interfaces.server.websocket_actions.chat import turn
-
-    h = real_agent_chat
-
-    def expand(req):
-        req.skill_name, req.skill_activation = "notes", "Skill body. "
-
-    monkeypatch.setattr(turn, "_expand_skill_command", expand)
-    h.provider.add_response(ScriptedText("done"))
-    execution_id = _stop_before_the_message(
-        h, monkeypatch, lambda: asyncio.run(_handle(h, "/skill notes tidy up", "req-1")))
-    _restart(h, execution_id)
-    assert (_user_texts(h), h.provider.call_count) == (["Skill body. tidy up"], 1)
-
-
-def test_a_lost_message_of_a_deleted_conversation_is_not_written(real_agent_chat, monkeypatch):  # noqa: F811
-    from openprogram.runtime.agent.turns.request import TurnRequest
-    from openprogram.runtime.conversation import turn_runtime
-
-    h = real_agent_chat
-    req = TurnRequest(h.session_id, "do it", "main", "web", user_msg_id="u1", user_already_persisted=True)
-    assert turn_runtime._user_message_lost(h.sessions, req, "u1")
-    h.sessions.delete_session(h.session_id)
-    assert not turn_runtime._user_message_lost(h.sessions, req, "u1")
 
 
 def _refusal_or_result(route, h, **body) -> dict:
@@ -648,25 +523,6 @@ def test_a_function_run_repeated_over_http_is_that_run(real_agent_chat, monkeypa
     assert started == [first["execution_id"]]
     # The refused repeat left no card of its own.
     assert len([row for row in h.sessions.get_nodes(h.session_id) if row.name == "demo"]) == 1
-
-
-def test_a_lost_message_whose_turn_is_stopped_is_sent_again(real_agent_chat, monkeypatch):  # noqa: F811
-    """Its execution can no longer run and the message is nowhere else."""
-    h = real_agent_chat
-    execution_id = _stop_before_the_message(
-        h, monkeypatch, lambda: asyncio.run(_handle(h, "do it", "req-1")))
-    h.control.recover_startup()
-    asyncio.run(h.control.request_cancel(
-        command_id="stop-1", execution_id=execution_id, actor={"surface": "web"},
-        reason_code="cancel.user"))
-    assert h.store.get_execution(execution_id).status is ExecutionStatus.CANCELLED
-    refusal = _send(h, "do it", "req-1")["data"]
-    assert refusal["code"] == "send_not_saved" and refusal["execution_id"] == execution_id
-    assert refusal["status"] == "cancelled" and refusal["status_version"] > 0
-    assert "retry_query" not in refusal
-    h.provider.add_response(ScriptedText("done"))
-    assert _send(h, "do it", "req-2")["type"] == "chat_ack"
-    assert (_user_texts(h), h.provider.call_count) == (["do it"], 1)
 
 
 def _refused_as_deleted(h, frame: dict) -> None:
@@ -785,7 +641,7 @@ def test_an_edit_of_a_conversation_deleted_meanwhile_starts_nothing(real_agent_c
     assert not h.sessions._session_dir(h.session_id).exists()
 
 
-@pytest.mark.parametrize("phase", ["_reserve_run", "_admit_turn"])
+@pytest.mark.parametrize("phase", ["_reserve_run", "_surface_fields", "_admit_turn"])
 def test_a_deletion_during_the_send_starts_no_turn(real_agent_chat, monkeypatch, phase):  # noqa: F811
     from openprogram.interfaces.server.websocket_actions.chat import turn
 
@@ -797,6 +653,10 @@ def test_a_deletion_during_the_send_starts_no_turn(real_agent_chat, monkeypatch,
             result = await original(*args)
             h.sessions.delete_session(h.session_id)
             return result
+    elif phase == "_surface_fields":  # The last thing read before the admission.
+        def then_delete(*args):
+            h.sessions.delete_session(h.session_id)
+            return original(*args)
     else:
         def then_delete(*args):
             result = original(*args)

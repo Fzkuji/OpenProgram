@@ -1,6 +1,6 @@
 /** Small pure helpers shared by the timeline subcomponents. */
 
-import type { CommitMeta } from "./types";
+import type { CommitItem, CommitMeta } from "./types";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 
 export function fmtRelTime(ts: number, text?: (en: string, zh: string) => string): string {
@@ -29,8 +29,15 @@ export function wsSend(obj: unknown): boolean {
   return sendRuntimeCommand(obj);
 }
 
-/** Bucket commits sharing a turn_group_id into one row. Preserves
- *  the order commits arrive in (newest-first per backend); attempts
+/** How many items are in each state. */
+export function countStates(items: CommitItem[]): Map<CommitItem["state"], number> {
+  const counts = new Map<CommitItem["state"], number>();
+  for (const item of items) counts.set(item.state, (counts.get(item.state) ?? 0) + 1);
+  return counts;
+}
+
+/** Bucket requests sharing a turn_group_id into one row. Preserves
+ *  the order requests arrive in (newest-first per backend); attempts
  *  inside a group are sorted oldest→newest so the switcher numbers
  *  ascend chronologically. */
 export function groupCommits(

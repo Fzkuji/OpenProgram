@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from types import SimpleNamespace
 
@@ -16,10 +15,11 @@ from openprogram.runtime.conversation.turn_runtime.stream_tap import (
     utf16_length,
 )
 from openprogram.state.store import SessionNodeWriter
-from openprogram.state.store.session.files.session_log import SessionLog
-from openprogram.state.store.session.memory_index import SessionMemoryIndex
+from openprogram.state.store.record.record import Record
+from openprogram.state.store.record.write import Write
 from openprogram.state.store.session.nodes import Call
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.conversations import bytes_written
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def store(tmp_path, monkeypatch, request):
     sessions.create_session("s", "main")
     writer = SessionNodeWriter(sessions, "s")
     writer.append(Call(id="u", role="user", output="hi"))
-    writer.append(Call(id="u_reply", role="llm", output="", predecessor="u"))
+    writer.append(Call(id="u_reply", role="llm", output="", predecessor="u", metadata={"status": "running"}))
     return sessions
 
 
@@ -122,23 +122,6 @@ def test_render_context_ignores_a_running_sync_placeholder(store):
     store.append_message("s", _attach_row(delivery="tool_result"), advance_head=False)
 
     assert rendered() == before
-
-
-# ---- index -----------------------------------------------------------
-
-def test_a_rebuild_never_shows_a_reader_a_part_filled_index():
-    index = SessionMemoryIndex()
-    payloads = [{"id": f"n{i}", "seq": i, "role": "user", "output": ""} for i in range(3)]
-    index.rebuild(payloads, {}, lambda _p: None, lambda _p: None)
-    seen: list[int] = []
-
-    def observe(_payload):
-        seen.append(len(index.nodes_by_seq))
-
-    index.rebuild(payloads + [{"id": "n3", "seq": 3, "role": "user", "output": ""}], {}, observe, lambda _p: None)
-
-    assert seen == [3, 3, 3, 3]
-    assert len(index.nodes_by_seq) == 4
 
 
 # ---- stream ----------------------------------------------------------
@@ -279,19 +262,17 @@ def test_a_failed_write_still_emits(store, monkeypatch):
 
 
 def test_text_is_written_without_fsync_and_tools_with_it(store, monkeypatch):
-    # The tap writes in the caller's thread; a thread an earlier test left
-    # running may sync a file of its own meanwhile.
-    calls = []
-    real = os.fsync
-    writer = threading.get_ident()
-    monkeypatch.setattr(os, "fsync", lambda fd: (
-        calls.append(fd) if threading.get_ident() == writer else None, real(fd)))
+    # The tap writes in the caller's thread, and SQLite waits for the disk where the write asks for it.
+    waited = []
+    write, writer = Record.write, threading.get_ident()
+    monkeypatch.setattr(Record, "write", lambda self, durable=True, **kwargs: (
+        waited.append(durable) if threading.get_ident() == writer else None, write(self, durable, **kwargs))[1])
     tap = _tap(store, lambda _env: None)
 
     tap(_frame({"type": "text", "text": "x"}))
-    assert calls == []
+    assert waited == [False]
     tap(_frame({"type": "tool_use", "tool": "read", "tool_call_id": "t1", "input": {}}))
-    assert calls
+    assert waited[-1] is True
 
 
 def test_item_ids_follow_runs():
@@ -491,11 +472,12 @@ def _reopened_reply(store):
         reread.close()
 
 
-def test_a_long_reply_writes_what_it_added_not_its_whole_trace_again(store):
+def test_a_long_reply_writes_what_it_added_not_its_whole_trace_again(store, monkeypatch):
     """Each write used to repeat the reply's whole trace, so a reply with
     many deltas and large tool results wrote hundreds of times its size."""
     import random
     noise = random.Random(7)
+    written = bytes_written(monkeypatch)
     tap = _tap(store, lambda _env: None)
     for call in range(40):
         for piece in range(30):
@@ -508,10 +490,8 @@ def test_a_long_reply_writes_what_it_added_not_its_whole_trace_again(store):
 
     live = next(n for n in store.get_nodes("s") if n.id == "u_reply")
     trace = len(live.metadata["extra"])
-    log = store._session_dir("s") / "main.jsonl"
-    # The tool nodes hold each result again; the trace itself is written
-    # about once, not once per delta.
-    assert log.stat().st_size < 4 * trace
+    # Each piece of text is written when it comes and once more when its text is finished.
+    assert sum(written.values()) < 4 * trace, written
     reopened = _reopened_reply(store)
     assert (reopened.output, reopened.metadata["extra"]) == (live.output, live.metadata["extra"])
 
@@ -546,8 +526,8 @@ def test_every_kind_of_change_reads_back_as_the_reply_held_it(store):
     assert kinds[:3] == ["thinking", "text", "tool"] and "steering" in kinds
 
 
-def test_a_reply_cut_off_keeps_each_finished_passage_on_one_log_line(store):
-    """Cross-conversation search greps the log. A reply that never got its
+def test_a_reply_cut_off_is_found_by_each_finished_passage(store):
+    """A reply that never got its
     closing write (the worker died) must still be found by words that
     arrived in different deltas."""
     tap = _tap(store, lambda _env: None)
@@ -555,8 +535,7 @@ def test_a_reply_cut_off_keeps_each_finished_passage_on_one_log_line(store):
         tap(_frame({"type": "text", "text": piece}))
     tap(_frame({"type": "tool_use", "tool": "read", "tool_call_id": "a", "input": {}}))
 
-    log = (store._session_dir("s") / "main.jsonl").read_text(encoding="utf-8")
-    assert "the quarterly report is ready" in log
+    assert [hit["id"] for hit in store.search_messages("the quarterly report is ready")] == ["u_reply"]
     live = next(n for n in store.get_nodes("s") if n.id == "u_reply")
     reopened = _reopened_reply(store)
     assert (reopened.output, json.loads(reopened.metadata["extra"])) == (
@@ -605,7 +584,8 @@ def test_the_reply_in_memory_is_the_one_in_the_log_after_every_event(store):
         live, stored = store.get_node("s", "u_reply"), _as_reloaded(store)
         assert live.output == stored.output
         assert json.loads(live.metadata["extra"]) == json.loads(stored.metadata["extra"])
-        assert json.loads(live.metadata["extra"])["blocks"] == json.loads(json.dumps(tap.blocks))
+        assert json.loads(live.metadata["extra"])["blocks"] == [
+            {key: value for key, value in block.items() if value is not None or key == "result"} for block in json.loads(json.dumps(tap.blocks))]
 
 
 def test_a_piece_of_text_after_a_whole_write_of_the_trace_follows_it(store):
@@ -621,10 +601,9 @@ def test_a_piece_of_text_after_a_whole_write_of_the_trace_follows_it(store):
 def test_a_piece_that_could_not_be_written_is_added_once(store, monkeypatch):
     tap = _tap(store, lambda _env: None)
     tap(_frame({"type": "text", "text": "one"}))
-    append = SessionLog.append_records
-    monkeypatch.setattr(SessionLog, "append_records", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk")))
-    tap(_frame({"type": "text", "text": " two"}))
-    monkeypatch.setattr(SessionLog, "append_records", append)
+    with monkeypatch.context() as full:
+        full.setattr(Write, "add_text", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk")))
+        tap(_frame({"type": "text", "text": " two"}))
     tap(_frame({"type": "text", "text": " three"}))
     assert _stored_blocks(store)[-1]["text"] == "one two three"
     assert _as_reloaded(store).output == "one two three"

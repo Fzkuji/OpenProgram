@@ -128,7 +128,7 @@
 <tr><th scope="row"><code translate="no">/healthz</code> 和第一个页面</th><td>第一次请求加载 HTTP 客户端库和网关 Agent，占用事件循环 0.3 秒</td><td>应答时不加载它们</td></tr>
 </tbody>
 </table>
-<p>除了这些请求，每次启动还要读取每个对话的记录，查找 Job、通知和变过的注册表行。现在，每个对话有哪些状态文件、每个注册表行由什么生成，都<a href="../session/storage.html">保存在注册表旁边</a>，并与日志比较。已结束 Job 的运行行只读一次，不再读两次。</p>
+<p>除了这些请求，每次启动还要读取每个对话，查找 Job、通知和变过的列表行。现在由<a href="../session/conversation-catalog.zh.html">目录</a>指出哪些对话有未结束的运行、未完成的 Job 或未发送的通知，以及哪些对话被某个进程打开后没有关闭。启动时只打开这些对话。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">测量，8 对的中位数</th><th scope="col">以前</th><th scope="col">现在</th></tr></thead>
 <tbody>
@@ -139,18 +139,6 @@
 </tbody>
 </table>
 <p class="note">在 14 核 Mac 上交替运行试验 Worker，用真实页面打开，负载 7 到 52：500 个合成对话，其中 125 个有 Job，另有导入的对话。以前的版本在十秒后往往还有工作没做完，所以第一行的旧值偏低。这不是空闲电脑上的用时。</p>
-<p class="note">新版本第一次启动时重新生成保存的回答和行，只有一次，约 2 秒处理器时间，大部分在首个页面之后。</p>
-
-<h2 id="copied">复制来的档案</h2>
-<p>对话的检查点记着它的日志读到了哪里。</p>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
-<tbody>
-<tr><th scope="row">以前</th><td>只要日志的文件号变了就作废。复制、恢复或同步来的档案，每个日志都有新的文件号，于是第一次启动要把每个日志从头读一遍，读完端口才应答</td></tr>
-<tr><th scope="row">现在</th><td>只要检查点位置之前的 32 字节没变，它就有效（<code translate="no">session_log._restored_positions</code>）：改写过的日志在已读部分的结尾会不同，复制的不会</td></tr>
-<tr><th scope="row">测量</th><td>在一份真实档案的复制品上读每个对话的文档，402 个对话：以前 13.7 秒，现在 0.3 秒</td></tr>
-</tbody>
-</table>
 
 <h2 id="stopping">停止</h2>
 <p>进程退出前，Python 会等每个线程池线程（<code translate="no">asyncio.to_thread</code>）结束。导入其他应用对话的每一轮就跑在这样的线程里，大档案的第一轮要几分钟：收到 SIGTERM 的 Worker 做完自己的停止步骤后，一直等这一轮，直到发停止的一方把它杀掉。</p>
@@ -158,10 +146,10 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">宣布停止</th><td>停止做的第一件事（<code translate="no">runner._announce_stop</code>）：<code translate="no">host/_platform/stopping</code> 标记进程正在停止；失败的 Goal 轮次还在等延迟的续跑线程被停掉（<code translate="no">stop_waiting_continuations</code>，只在 Goal 模块已加载时）</td></tr>
-<tr><th scope="row">逐项处理的一轮</th><td>Claude Code、Antigravity 等应用的一轮（<code translate="no">app_sync.sync</code>）和 Codex 的一轮（<code translate="no">codex_sync.sync</code>）在每个对话之前检查，在那里结束；下次启动按导入账本接着做</td></tr>
-<tr><th scope="row">一项是完整的</th><td>一个对话要创建、写入，并记进导入账本，账本在这一轮结束时保存。每一轮都标出它正在处理的对话（<code translate="no">stopping.working_on</code>），直到账本保存</td></tr>
+<tr><th scope="row">逐项处理的一轮</th><td>处理其他应用的对话的一轮（<code translate="no">bring.sync</code>）在每个对话之前检查，在那里结束；下次启动按各对话自己的记录接着做</td></tr>
+<tr><th scope="row">一项是完整的</th><td>一个对话（或它新增的部分）和来源写到了哪里，在同一个事务里写入。这一轮标出它正在处理的对话（<code translate="no">stopping.working_on</code>）</td></tr>
 <tr><th scope="row">兜底</th><td>Worker 存好一切并释放锁之后，Python 还会等的线程有 2 秒，仍在处理某个对话的一轮再等 1 秒（被截断的由下一轮补完），然后进程结束（<code translate="no">runner._bound_exit</code>）。日志写出每个线程的名字和它在做什么</td></tr>
-<tr><th scope="row">被外部杀掉</th><td>被 SIGKILL 结束的一轮保留它记下的每个账本条目（账本的日志）；已创建、还没记账的对话会以同一个 id 再创建一次，这个 id 由来源生成（<a href="../session/external-import.zh.html">导入其他 agent 的会话</a>）</td></tr>
+<tr><th scope="row">被外部杀掉</th><td>被 SIGKILL 结束的一轮留下的都是完整的对话；正在处理的那个什么也不留，会以同一个 id 再创建一次，这个 id 由来源生成（<a href="../session/external-import.zh.html">导入其他 agent 的会话</a>）</td></tr>
 </tbody>
 </table>
 <p class="note">在这台 Mac 上，3,000 个合成对话，启动 120 秒后发 SIGTERM：之前 15 秒后 Worker 还在运行，被杀掉；之后它在 “stopping...” 之后 3.4 秒结束。</p>
@@ -177,5 +165,5 @@
 </table>
 
 <h2 id="status">实现状态</h2>
-<p>第二个 launchd 任务只用 <code translate="no">launchctl</code> 的替身测试过，两个真实任务之间的接替还没有观察到。调度器启动前仍要读取所有运行过 Job 的对话的日志，用时随这些对话的数量增长。没有 Worker 在运行时的启动和以前一样久。</p>
+<p>第二个 launchd 任务只用 <code translate="no">launchctl</code> 的替身测试过，两个真实任务之间的接替还没有观察到。没有 Worker 在运行时的启动和以前一样久。</p>
 <p>未改动：开发检出里 Worker 启动时还会运行 <code translate="no">git rev-parse</code> 取版本，并扫描文档目录找最新文件；安装后的运行时两者都不做。TUI 内 Node 和 Ink 的启动没有做剖析。</p>

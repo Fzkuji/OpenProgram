@@ -26,8 +26,9 @@ globalThis.WebSocket ??= { OPEN: 1 };
 globalThis.WebSocket.OPEN ??= 1;
 
 const { createElement: h } = await import("react");
-const { runtimeState, setSocket } = await import("../../lib/runtime-bridge/state.ts");
-const { handleExecutionCommandUpdated } = await import("../../lib/runtime-bridge/session/chat-handlers.ts");
+const { setSocket } = await import("../../lib/net/ws/socket.ts");
+const { executionStops } = await import("../../lib/chat/run/stop-records.ts");
+const { handleExecutionCommandUpdated } = await import("../../lib/net/ws/frames/executions.ts");
 const { SubAgentStep } = await import("../../components/chat/messages/execution/execution-strip.tsx");
 const { useExecutionDebugger } = await import("../../lib/execution/use-execution-debugger.ts");
 const cancelModule = await import("../../lib/execution/cancel-execution.ts");
@@ -120,7 +121,7 @@ describe("a repeated stop", () => {
     useSessionStore.setState({ applyLocalChange: (session, change) => { changes.push(change); return apply(session, change); } });
     try {
       store.setRunningTaskFor(sid, { session_id: sid, msg_id: "m", execution_id: "exec-r", status_version: 3 });
-      runtimeState._optimisticCancels["second"] = {
+      executionStops["second"] = {
         sessionId: sid, task: { session_id: sid, msg_id: "m", execution_id: "exec-r", status_version: 3 },
       };
       const before = toasts().filter((text) => text.includes("Stopped.")).length;
@@ -137,16 +138,16 @@ describe("a repeated stop", () => {
       } });
       assert.equal(toasts().filter((text) => text.includes("Stopped.")).length, before);
       assert.equal(changes.filter((change) => change.kind === "overlay_command_rejected").length, 0);
-      assert.ok(runtimeState._optimisticCancels["second"], "the stop waits for the execution to end");
+      assert.ok(executionStops["second"], "the stop waits for the execution to end");
     } finally {
       useSessionStore.setState({ applyLocalChange: apply });
-      delete runtimeState._optimisticCancels["second"];
+      delete executionStops["second"];
     }
   });
 
   test("a stop of an execution that already ended is not a failure", () => {
     const sid = "s-ended";
-    runtimeState._optimisticCancels["late"] = {
+    executionStops["late"] = {
       sessionId: sid, task: { session_id: sid, msg_id: "m", execution_id: "exec-e", status_version: 3 },
     };
     const before = toasts().filter((text) => text.includes("failed")).length;
@@ -155,6 +156,6 @@ describe("a repeated stop", () => {
       latest_snapshot: { execution_id: "exec-e", session_id: sid, status: "cancelled", status_version: 5 },
     } });
     assert.equal(toasts().filter((text) => text.includes("failed")).length, before);
-    assert.equal(runtimeState._optimisticCancels["late"], undefined);
+    assert.equal(executionStops["late"], undefined);
   });
 });

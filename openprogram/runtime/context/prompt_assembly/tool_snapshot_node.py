@@ -9,10 +9,8 @@ from typing import Any, NamedTuple, Optional
 
 from openprogram.runtime.context.prompt_assembly.system_prompt_node import (
     _active_head_id,
-    _branch_anchor_ids,
     _id_of,
-    _legacy_snapshot_anchors,
-    _snapshot_on_branch,
+    _latest_on_branch,
 )
 
 NODE_NAME = "context/tool_snapshot"
@@ -49,28 +47,14 @@ def latest_recorded_tool_snapshot(
 
 def _latest_record(store: Any, session_id: str, head_id: str | None) -> Optional[tuple[str, dict]]:
     """The id and the value of the branch's last readable record."""
+    node = _latest_on_branch(store, session_id, NODE_NAME, head_id)
+    if node is None:
+        return None
     try:
-        nodes = store.get_nodes(session_id) or []
-    except Exception:
+        value = json.loads(_output_of(node))
+    except (TypeError, ValueError):
         return None
-    branch_anchors = _branch_anchor_ids(store, session_id, head_id)
-    if branch_anchors == set():
-        return None
-    legacy_anchors = _legacy_snapshot_anchors(nodes)
-    for node in reversed(nodes):
-        if (_name_of(node) != NODE_NAME
-                or not _snapshot_on_branch(
-                    node,
-                    branch_anchors,
-                    legacy_anchor=legacy_anchors.get(_id_of(node)),
-                )):
-            continue
-        try:
-            value = json.loads(_output_of(node))
-        except (TypeError, ValueError):
-            return None
-        return (_id_of(node), value) if isinstance(value, dict) else None
-    return None
+    return (_id_of(node), value) if isinstance(value, dict) else None
 
 
 def record_tool_snapshot(

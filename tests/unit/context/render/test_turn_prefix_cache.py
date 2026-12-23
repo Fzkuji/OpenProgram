@@ -237,12 +237,13 @@ def test_a_message_stored_before_its_turn_keeps_what_was_sent_with_it(bench, mon
     _assert_next_turn_extends(bench)
 
 
-def test_a_turn_resumed_from_its_journal_renders_as_it_was_sent(bench):
-    """A resumed turn stores the cards its journal folds back. They carry the
+def test_a_turn_resumed_from_its_record_renders_as_it_was_sent(bench):
+    """A resumed turn stores the cards its record gives back. They carry the
     mark where each provider response began, as the live turn's cards do, so
     the next turn renders those responses as they were sent and its first
     request still starts with the last request of the resumed turn."""
-    from openprogram.runtime.execution.agent_journal import DECISION, TOOL_RESULT, JournalState, apply_journal_record
+    from openprogram.runtime.execution.turn_record import TurnRecord
+    from tests.support.turn_records import TURN, conversation
 
     model = bench.model
     replies = [
@@ -252,24 +253,21 @@ def test_a_turn_resumed_from_its_journal_renders_as_it_was_sent(bench):
               ToolCall(id="call_2|fc_2", name="lookup", arguments={"key": "b"}), stop="toolUse"),
         reply(model, TextContent(text="a and b are 42")),
     ]
-    journal = JournalState(execution_id="run-1")
+    folder = conversation("c1")
+    record = TurnRecord("c1", "run-1", sessions=folder)
     for n, answer in enumerate(replies, 1):
-        apply_journal_record(journal, {"type": DECISION, "data": {
-            "position": 2 * n - 1, "action_id": f"a{n}", "message": answer.model_dump(mode="json"), "turn": {}}})
+        record.record_decision(answer.model_dump(mode="json"), action_id=f"a{n}", turn=TURN)
         for block in answer.content:
             if isinstance(block, ToolCall):
-                apply_journal_record(journal, {"type": TOOL_RESULT, "data": {
-                    "position": 2 * n, "tool_call_id": block.id, "is_error": False,
-                    "result": ToolResultMessage(
-                        tool_call_id=block.id, tool_name=block.name, timestamp=answer.timestamp,
-                        content=[TextContent(text=f"value of {block.arguments['key']} is 42")],
-                    ).model_dump(mode="json"),
-                }})
-    display = journal.display_blocks()
+                record.record_tool_result(block.id, ToolResultMessage(
+                    tool_call_id=block.id, tool_name=block.name, timestamp=answer.timestamp,
+                    content=[TextContent(text=f"value of {block.arguments['key']} is 42")],
+                ).model_dump(mode="json"), is_error=False, outcome="completed", repeat_failures={})
+    display = record.state.display_blocks()
     assert [bool(block.get("round_start")) for block in display] == [True, False, True, False, True]
 
     first = bench.turn("look up a and b", *replies)
-    # Store the reply as a turn resumed from this journal stores it.
+    # Store the reply as a turn resumed from this record stores it.
     node = bench.db.get_messages_by_id("c1", [first.assistant_msg_id])[0]
     extra = json.loads(node["extra"]) if isinstance(node.get("extra"), str) else dict(node.get("extra") or {})
     extra["blocks"] = display
@@ -374,6 +372,11 @@ SCENARIOS = {
         None, None),
     "memory_changed": (lambda mp: _registered(
         mp, "memory", "<memory>dog: Pip</memory>", "<memory>dog: Pip; cat: Tom</memory>"),
+        None, None),
+    # An always loaded MCP server connects: its instructions go beside the message.
+    "mcp_server_connected": (lambda mp: _between_turns(
+        mp, "openprogram.runtime.context.prompt_assembly.server_instructions.block",
+        "", "<mcp_instructions>Ask for the project first.</mcp_instructions>"),
         None, None),
 }
 
@@ -678,15 +681,13 @@ def test_a_forked_sub_agent_shares_its_callers_cached_prefix(bench, tmp_path):
 
 @pytest.mark.parametrize("receipt", [{}, {"tool_call_id": "other"}])
 def test_a_replayed_tool_receipt_must_identify_the_same_call(receipt):
-    from openprogram.runtime.execution.agent_journal import DECISION, TOOL_RESULT, JournalState, apply_journal_record
+    from openprogram.runtime.execution.turn_record import TurnRecord
+    from tests.support.turn_records import TURN, conversation
 
-    journal = JournalState(execution_id="run-1")
+    record = TurnRecord("c1", "run-1", sessions=conversation("c1"))
     call_block = ToolCall(id="requested", name="lookup", arguments={"key": "a"})
-    apply_journal_record(journal, {"type": DECISION, "data": {
-        "position": 1, "action_id": "a1", "message": {"content": [call_block.model_dump(mode="json")]},
-    }})
+    record.record_decision({"content": [call_block.model_dump(mode="json")]}, action_id="a1", turn=TURN)
+    position = record.position
     with pytest.raises(ValueError, match="tool receipt does not match the call"):
-        apply_journal_record(journal, {"type": TOOL_RESULT, "data": {
-            "position": 2, "tool_call_id": "requested", "result": {**receipt, "content": []},
-        }})
-    assert journal.position == 1 and journal.tool_results() == []
+        record.record_tool_result("requested", {**receipt, "content": []}, is_error=False, outcome="completed", repeat_failures={})
+    assert record.position == position and record.state.tool_results() == []

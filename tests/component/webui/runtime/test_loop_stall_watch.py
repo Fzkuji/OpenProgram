@@ -104,14 +104,16 @@ def test_a_thread_named_after_a_conversation_is_named_without_it():
 
 
 def test_helpers_asleep_at_one_line_do_not_crowd_out_the_thread_at_work():
+    import select
+    import socket
     import threading
-    import time
 
     done = []
+    quiet, other_end = socket.socketpair()  # Windows selects sockets and nothing less
 
     def doze():
         while not done:
-            time.sleep(0.2)
+            select.select([quiet], [], [], 0.2)  # time.sleep of a test waits in a file of its own
 
     def fold():
         while not done:
@@ -127,5 +129,7 @@ def test_helpers_asleep_at_one_line_do_not_crowd_out_the_thread_at_work():
         done.append(True)
         for thread in threads:
             thread.join()
+        quiet.close()
+        other_end.close()
     assert "zz-at-work in test_loop_stall_watch.py" in seen
     assert f"asleep-0 and {loop_stall._PLACES} more in test_loop_stall_watch.py" in seen

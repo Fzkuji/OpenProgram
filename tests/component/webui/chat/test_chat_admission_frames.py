@@ -90,12 +90,11 @@ def test_unusable_skill_is_a_local_reply_not_a_model_turn(
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.extensions.skills.loader as loader
 
-    def _resolve(name):
+    def _resolve(name, project=None, skills=None):
         if found == "ambiguous":
             raise loader.AmbiguousSkillError(name, ["a/x", "b/x"])
         return None
 
-    monkeypatch.setattr(loader, "get_skill", lambda name: None)
     monkeypatch.setattr(loader, "resolve", _resolve)
     session_id = f"skill-{code}"
     _clear_slot(session_id)

@@ -33,7 +33,7 @@ def store(monkeypatch, tmp_path):
 
 def _build_two_turns(store: SessionStore, sid: str) -> None:
     """ROOT → u1 → u1_reply → u2 → u2_reply, head at u2_reply."""
-    git, idx = store._open(sid, create_if_missing=True)
+    conversation = store._open(sid, create_if_missing=True)[0]
 
     def add(nid, role, *, pred="", display=None, head=None):
         meta = {}
@@ -43,8 +43,8 @@ def _build_two_turns(store: SessionStore, sid: str) -> None:
         # (dag/overview.md) — exactly what append_message writes.
         node = Call(id=nid, role=role, output=nid,
                     predecessor=pred or None, metadata=meta)
-        seq = idx.append(node, predecessor=pred, caller="")
-        git.write_history(seq, node.role, node.id, node.to_dict())
+        with conversation.writing():
+            conversation.add(node)
         if head is not None:
             store.set_head("s1", head)
 

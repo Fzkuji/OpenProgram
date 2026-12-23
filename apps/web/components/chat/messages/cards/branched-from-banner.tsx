@@ -15,71 +15,19 @@
  * Styling is the sub-agent banner's (agent-branch-banner.css).
  */
 
-import { useEffect, useState } from "react";
-
+import { useConversationDetails } from "@/lib/chat/conversation-details";
 import { displayTitle } from "@/components/sidebar/sessions/helpers";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { openSession } from "@/lib/tabs/navigation/open-session";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
-
-export interface BranchedFrom {
-  session_id: string;
-  /** Set for a fork from an earlier message; null for a whole copy. */
-  msg_id?: string | null;
-  /** The source's title when the session was loaded. */
-  title?: string | null;
-  /** False once the source conversation was deleted. */
-  exists?: boolean;
-  /** A fork's prompt in the source; null once it is gone. */
-  at_msg_id?: string | null;
-  /** The start of that prompt's text. */
-  msg_preview?: string | null;
-}
-
-/** The lineage the last load of ``sessionId`` reported, if any. */
-export function branchedFromOf(sessionId: string | null): BranchedFrom | null {
-  if (!sessionId) return null;
-  const conv = runtimeState.conversations[sessionId] as
-    | { branched_from?: BranchedFrom | null }
-    | undefined;
-  const lineage = conv?.branched_from;
-  if (!lineage || typeof lineage.session_id !== "string" || !lineage.session_id) return null;
-  return lineage;
-}
-
-function sameLineage(a: BranchedFrom | null, b: BranchedFrom | null): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.session_id === b.session_id
-    && (a.msg_id ?? null) === (b.msg_id ?? null)
-    && (a.title ?? null) === (b.title ?? null)
-    && a.exists === b.exists
-    && (a.at_msg_id ?? null) === (b.at_msg_id ?? null)
-    && (a.msg_preview ?? null) === (b.msg_preview ?? null);
-}
 
 export function BranchedFromBanner({ sessionId: explicitSessionId }: { sessionId?: string | null } = {}) {
   const { text } = useTranslation();
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
   const sessionId = explicitSessionId === undefined ? currentSessionId : explicitSessionId;
-  const [lineage, setLineage] = useState<BranchedFrom | null>(null);
-  useEffect(() => {
-    const refresh = () => {
-      const next = branchedFromOf(sessionId);
-      setLineage((prev) => (sameLineage(prev, next) ? prev : next));
-    };
-    refresh();
-    window.addEventListener("branches-updated", refresh);
-    const offStore = useSessionStore.subscribe((state, prev) => {
-      if (state.transcriptLoadingId !== prev.transcriptLoadingId) refresh();
-    });
-    return () => {
-      window.removeEventListener("branches-updated", refresh);
-      offStore();
-    };
-  }, [sessionId]);
+  const from = useConversationDetails((s) => (sessionId ? s.details[sessionId]?.branched_from : undefined));
+  const lineage = typeof from?.session_id === "string" && from.session_id ? from : null;
   // The live session list wins, so a rename of the source shows here.
   const source = useSessionStore((s) =>
     lineage ? s.conversations[lineage.session_id] : undefined);

@@ -382,7 +382,7 @@ def _session_meta(agent: str, sid: str) -> dict[str, Any]:
     return out
 
 
-def delete(agent: str, ids: Iterable[str], *, store=None, ledger_root: Optional[Path] = None) -> dict[str, Any]:
+def delete(agent: str, ids: Iterable[str], *, store=None) -> dict[str, Any]:
     """Move each session to the trash; ``{"moved": [entries], "refused": [{id, reason}]}``.
     A session that can't be moved now (:class:`Found` ``reason``) is refused and left whole."""
     moved: list[dict[str, Any]] = []
@@ -390,7 +390,7 @@ def delete(agent: str, ids: Iterable[str], *, store=None, ledger_root: Optional[
     finder = Finder()
     for sid in dict.fromkeys(str(i) for i in ids):
         try:
-            entry = _delete_one(finder, agent, sid, store, ledger_root)
+            entry = _delete_one(finder, agent, sid, store)
         except Exception as exc:  # noqa: BLE001 - one session's failure leaves the rest
             _log.warning("%s session %s not moved to the trash", agent, sid, exc_info=True)
             refused.append({"id": sid, "reason": "failed", "error": str(exc)})
@@ -402,7 +402,7 @@ def delete(agent: str, ids: Iterable[str], *, store=None, ledger_root: Optional[
     return {"moved": moved, "refused": refused}
 
 
-def _delete_one(finder: Finder, agent: str, sid: str, store, ledger_root) -> Union[dict[str, Any], str]:
+def _delete_one(finder: Finder, agent: str, sid: str, store) -> Union[dict[str, Any], str]:
     found = finder.find(agent, sid)
     if found.reason is not None:
         return found.reason
@@ -413,13 +413,13 @@ def _delete_one(finder: Finder, agent: str, sid: str, store, ledger_root) -> Uni
         from openprogram.state.store.session.external_import.codex_portable import Held, take_thread
         try:
             with take_thread(found.home, sid.lower(), create=True):
-                return _move_to_trash(agent, sid, found, store, ledger_root)
+                return _move_to_trash(agent, sid, found, store)
         except Held:
             return OPEN
-    return _move_to_trash(agent, sid, found, store, ledger_root)
+    return _move_to_trash(agent, sid, found, store)
 
 
-def _move_to_trash(agent: str, sid: str, found: Found, store, ledger_root) -> dict[str, Any]:
+def _move_to_trash(agent: str, sid: str, found: Found, store) -> dict[str, Any]:
     now = time.time()
     name = time.strftime(_STAMP, time.gmtime(now)) + f".{int(now % 1 * 1e6):06d}-{sid}"
     folder = trash_dir() / agent / name
@@ -459,7 +459,7 @@ def _move_to_trash(agent: str, sid: str, found: Found, store, ledger_root) -> di
             note["codex_catalog"] = forget_codex_catalog(found.home, found.ids)
         except Exception:  # noqa: BLE001 - the app keeps listing it; the files are in the trash
             _log.warning("Codex app catalog rows of %s not taken out", sid, exc_info=True)
-    note["conversation"] = _archive_conversation(agent, sid, store, ledger_root)
+    note["conversation"] = _archive_conversation(agent, sid, store)
     _write_manifest(folder, note)
     return _listed(note, folder)
 
@@ -527,7 +527,7 @@ def trashed() -> set[tuple[str, str]]:
     return out
 
 
-def restore(key: str, *, store=None, ledger_root: Optional[Path] = None) -> dict[str, Any]:
+def restore(key: str, *, store=None) -> dict[str, Any]:
     """Move a trashed session's files back where they were. Nothing moves when any of those
     places is taken again."""
     folder = _folder(key)
@@ -583,15 +583,15 @@ def purge(key: Optional[str] = None) -> int:
 
 # -- OpenProgram's own conversation of it ---------------------------------------------
 
-def _archive_conversation(agent: str, sid: str, store, ledger_root) -> Optional[dict[str, Any]]:
+def _archive_conversation(agent: str, sid: str, store) -> Optional[dict[str, Any]]:
     """Archive the conversation synced from the session, as ``app_removals`` does for one its
     app deleted; what was done, for the restore to undo."""
     from openprogram.state.store.session.external_import import app_removals
-    from openprogram.state.store.session.external_import.ledger import Ledger
+    from openprogram.state.store.session.external_import.followed import Followed
     try:
-        entry = Ledger(ledger_root).load().get(app_removals.TRASHED_AGENTS[agent], sid) or {}
+        entry = Followed(store).listed(app_removals.TRASHED_AGENTS[agent], sid)
         session_id = entry.get("session_id")
-        if not session_id:
+        if not session_id or entry.get("deleted"):
             return None
         if store is None:
             from openprogram.state.store.session.external_import.service import _default_store

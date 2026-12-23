@@ -8,11 +8,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from openprogram.state.store.session.reading.parts import fact_of
-from openprogram.state.store.session.rewind_recovery import (
-    cas_for_intent as _cas_for_intent,
-    head as _head,
-    recover_session_rewinds,
-)
+from openprogram.state.store.session.rewind_recovery import recover_session_rewinds
 from openprogram.state.store.snapshot.checkpoint.garbage_collection import (
     MAX_TURNS,
     evicted_turns,
@@ -47,7 +43,8 @@ ARCHIVED_MESSAGE = "An archived conversation can't be rewound."
 _WRITE_TOOLS = {"write", "edit", "apply_patch", "notebook_edit"}
 
 
-def _active_chain(index) -> list:
+def _active_chain(index, down_to: str | None = None) -> list:
+    """The messages that lead to the head, newest first; no further than ``down_to``."""
     from openprogram.state.store.session.session_store import _node_conv_predecessor
 
     chain = []
@@ -56,7 +53,7 @@ def _active_chain(index) -> list:
     while node is not None and node.id not in seen:
         seen.add(node.id)
         chain.append(node)
-        predecessor = _node_conv_predecessor(node)
+        predecessor = _node_conv_predecessor(node) if node.id != down_to else None
         node = index.nodes_by_id.get(predecessor) if predecessor else None
     return chain
 
@@ -94,11 +91,8 @@ def _node_text(node) -> str:
 
 def _write_tool_turns(index, turn_ids: list[str]) -> set[str]:
     """Turns with a file-writing tool call, read from the conversation itself."""
-    wanted = set(turn_ids)
-    return {
-        node.caller for node in index.all_nodes()
-        if node.caller in wanted and node.name in _WRITE_TOOLS
-    }
+    return {node.caller for node in index.calls_named(
+        _WRITE_TOOLS, [node.seq for node in index.by_ids(turn_ids).values()])}
 
 
 def _legacy_gap(journal, index, session_dir, turn_ids: list[str], branched: bool) -> str | None:
@@ -230,7 +224,7 @@ def _build_plan(
         return _err(session_id, target_msg_id, f"node {target_msg_id!r} not found")
     if target.role != "user" or (target.metadata or {}).get("display") == "root":
         return _err(session_id, target_msg_id, "target must be a non-root user turn")
-    chain = _active_chain(index)
+    chain = _active_chain(index, target_msg_id)
     target_position = next(
         (position for position, node in enumerate(chain) if node.id == target_msg_id),
         None,
@@ -377,9 +371,10 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         if branched and states and "turn_mutations" not in provenance:
             return None, {}, "journal_gap", "prompt"
         origin = provenance.get("turn_mutations") or {}
+        recorded = set(journal.with_history(turn_ids))
         records = [(turn, row) for turn in reversed(turn_ids)
-                   for row in one_row_per_file(
-                       [with_provenance(row) for row in journal.list_file_history(turn) or origin.get(turn, [])])]
+                   for row in one_row_per_file([with_provenance(row) for row in (
+                       (journal.list_file_history(turn) if turn in recorded else None) or origin.get(turn, []))])]
         records.sort(key=lambda item: item[1].get("mutation_sequence") or 0)
         # A file whose name changed only in case between turns has one path here.
         spelled = first_spelling(row["path"] for _, row in records if row.get("path"))
@@ -409,9 +404,7 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         # same files: go back only as far as their work, and leave a file
         # alone when their write sits on top of this range's own edits.
         others: dict[str, int] = {}
-        for path, sequence in writes_by_other_prompts(
-            journal, user_ids, turn_ids, set(index.meta.get("rewind_hidden_nodes") or []),
-        ).items():
+        for path, sequence in writes_by_other_prompts(journal, user_ids, turn_ids, index.hidden).items():
             path = spelled(path)
             if path in latest:
                 others[path] = max(others.get(path, 0), sequence)
@@ -482,6 +475,7 @@ def _before_first_write(journal, action: dict) -> int:
 
 
 def _operation_response(
+    store,
     session_id: str,
     target_msg_id: str,
     result: dict,
@@ -491,10 +485,12 @@ def _operation_response(
     committed = result.get("status") == "committed"
     error = result.get("error")
     turn_ids = result.get("turn_ids") or []
+    # Read from the message, which stays until it is purged: a copy of its text would outlive that.
+    target = store.get_node(session_id, target_msg_id)
     return {
         "session_id": session_id,
         "target_msg_id": target_msg_id,
-        "user_text": result.get("user_text", ""),
+        "user_text": _node_text(target) if target is not None else "",
         "source_head_id": result.get("source_head_id"),
         "turns_reverted": len(turn_ids) if committed else 0,
         "nodes_rewound": nodes_rewound if committed else 0,
@@ -560,29 +556,11 @@ def _rewind_to_locked(
     Returns the journal result (``None`` when nothing was applied) and the
     response.
     """
-    if idempotency_key:
-        existing = journal.read_rewind_intent(idempotency_key)
-        if existing is not None:
-            with store._rewind_recovery_scope(session_id):
-                result = journal.apply_rewind_operation(
-                    existing.get("turn_ids") or [],
-                    expected_head_id=existing.get("expected_head_id"),
-                    target_head_id=existing.get("target_head_id"),
-                    get_head=lambda: _head(store, session_id),
-                    compare_and_set_head=lambda expected, target, rollback=False: _cas_for_intent(
-                        store, session_id, existing, expected, target, rollback=rollback,
-                    ),
-                    idempotency_key=idempotency_key,
-                    target_msg_id=target_msg_id,
-                    user_text=existing.get("user_text", ""),
-                    source_branch_id=existing.get("source_branch_id"),
-                    target_branch_id=existing.get("target_branch_id"),
-                    expected_plan_hash=expected_plan_hash,
-                )
-            return result, _operation_response(
-                session_id, target_msg_id, result,
-                nodes_rewound=len(existing.get("turn_ids") or []) * 2,
-            )
+    if idempotency_key and (first := journal.operations.read(idempotency_key)) is not None:
+        with store._rewind_recovery_scope(session_id):
+            result = journal._answer_again(idempotency_key, first, target_msg_id, expected_plan_hash)
+        return result, _operation_response(
+            store, session_id, target_msg_id, result, nodes_rewound=int(first.get("nodes_rewound") or 0))
 
     plan = _build_plan(
         session_id, target_msg_id, mode, recover=True, capture_current=True,
@@ -610,65 +588,63 @@ def _rewind_to_locked(
         actions = fresh.pop("_actions", [])
         if fresh.get("plan_hash") != plan["plan_hash"]:
             return {"status": "aborted", "error": "stale_plan"}
-        if mode == CONVERSATION:
-            actions = []
         return fresh if fresh.get("status") != "ready" else actions
 
     key = idempotency_key or uuid.uuid4().hex
     moves_head = mode != CODE
     target_branch_id = plan["source_branch_id"] if moves_head else None
     source_branch_id = plan["source_branch_id"]
-    forward, rollback = rewind_meta_updates(
+    forward = rewind_meta_updates(
         store.get_session(session_id) or {},
         plan,
         mode=mode,
         target_branch_id=target_branch_id,
     )
-    if moves_head:
-        from openprogram.state.store.session.rewind_view import BRANCH_RECORD_MOVES, view_update
-        visibility = view_update(store, session_id, plan["source_head_id"], plan["target_head_id"])
-        previous = store.get_session(session_id) or {}
-        rollback.update({key: previous.get(key, []) for key in visibility if key != BRANCH_RECORD_MOVES})
-        # Undo moves the branch's name record back to the tip it left.
-        rollback[BRANCH_RECORD_MOVES] = [[to, frm] for frm, to in reversed(visibility[BRANCH_RECORD_MOVES])]
-        forward.update(visibility)
-    intent_context = {
-        "expected_active_branch_id": plan["expected_active_branch_id"],
-        "expected_head_id": plan["source_head_id"],
-        "target_head_id": plan["target_head_id"],
-        "source_branch_id": source_branch_id,
-        "target_branch_id": target_branch_id,
-        "forward_meta_update": forward,
-        "rollback_meta_update": rollback,
-    }
     skipped = plan["skipped"] if mode != CONVERSATION else []
-    # The caller's conversation write lock covers the intent to its outcome,
-    # taken before the journal's own locks (one order: conversation, then
-    # journal and workspace), so recovery never replays a live rewind.
+
+    def commit(end) -> bool:
+        """The head, what is withdrawn, the branch, the mark and the note, and that the rewind is done: one write."""
+        with store._opened_for_write(session_id) as pair:
+            if pair is None or not store.compare_and_set_head(
+                session_id, plan["source_head_id"], plan["target_head_id"],
+                expected_meta={"active_branch_id": plan["expected_active_branch_id"]},
+                branch_update={
+                    "source_branch_id": source_branch_id,
+                    "target_branch_id": target_branch_id,
+                    "active_branch_id": target_branch_id,
+                    "target_status": "active",
+                } if target_branch_id else None,
+                meta_update=forward,
+                withdraw=moves_head,
+            ):
+                return False
+            end()
+        return True
+
+    # The caller's conversation write lock covers the operation from its beginning to its end,
+    # taken before the lock of the workspace (one order: conversation, then workspace), so nobody
+    # takes back a live rewind.
     with store._rewind_recovery_scope(session_id):
         result = journal.apply_rewind_operation(
             plan["turn_ids"],
             expected_head_id=plan["source_head_id"],
             target_head_id=plan["target_head_id"],
-            get_head=lambda: _head(store, session_id),
-            compare_and_set_head=lambda expected, target, rollback=False: _cas_for_intent(
-                store, session_id, intent_context, expected, target, rollback=rollback,
-            ),
+            get_head=lambda: (store.get_session(session_id) or {}).get("head_id"),
+            commit=commit,
             idempotency_key=key,
             target_msg_id=target_msg_id,
-            user_text=plan["user_text"],
             source_branch_id=source_branch_id,
             target_branch_id=target_branch_id,
             expected_plan_hash=plan["plan_hash"],
-            forward_meta_update=forward,
-            rollback_meta_update=rollback,
+            custom_actions=plan["_actions"] if mode != CONVERSATION else [],
             action_planner=current_actions,
-            intent_extra={"mode": mode, "skipped": skipped, "observed": plan["observed"], "expected_active_branch_id": plan["expected_active_branch_id"]},
+            intent_extra={"mode": mode, "skipped": skipped, "observed": plan["observed"],
+                          "nodes_rewound": plan["nodes_rewound"] if moves_head else 0},
         )
     if result.get("status") == "blocked" and result.get("conflicts"):
         result = {**result, "status": "aborted", "error": "stale_plan"}
     return result, _operation_response(
-        session_id, target_msg_id, result,
+        store, session_id, target_msg_id, result,
         nodes_rewound=plan["nodes_rewound"] if moves_head else 0,
     )
 

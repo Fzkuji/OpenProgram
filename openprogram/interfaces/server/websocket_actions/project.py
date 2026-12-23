@@ -56,10 +56,12 @@ from openprogram.state.store.session.conversation_work import run_for_conversati
 _log = logging.getLogger(__name__)
 
 
-def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None = None) -> dict:
-    # session_ids/session_count 只含**存活**会话，不裸信可能含孤立引用的
-    # p.session_ids。count 与 ids 同源；count 保留是老前端兼容。
-    sids = list(p.session_ids or [])
+def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None = None,
+                  sids: list[str] | None = None) -> dict:
+    """``sids``: the project's conversations, when the caller has read those of every project."""
+    if sids is None:
+        from openprogram.state.store.project.project_store import conversation_ids
+        sids = conversation_ids(p.id)
     if alive is not None:
         sids = [s for s in sids if s in alive]
     visible = [sid for sid in sids if unarchived is None or sid in unarchived]
@@ -90,7 +92,6 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
         "path_replaced": location_state == "replaced",
         "location_state": location_state,
         "location_revision": int(getattr(p, "location_revision", 0) or 0),
-        "migration_error": getattr(p, "migration_error", "") or "",
         "session_count": len(sids),
         "unarchived_session_count": len(visible),
         "session_ids": sids,
@@ -143,10 +144,10 @@ def _session_meta(session_id: str) -> dict:
 
 
 def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> dict:
-    """The registry as it stands, read only and from memory: the parsed
-    registry file and the conversation index. Nothing per project touches
-    the disk (no folder check, no marker read), no scans, no writes, no
-    registry lock.
+    """The projects as they stand, read only: the parsed file of each and
+    the catalog of the conversations. Beside a look at that file nothing per
+    project touches the disk (no folder check, no marker read), no scans,
+    no writes, no lock.
 
     Each file-system call gives up the interpreter lock, and getting it back
     takes a full switch interval whenever another thread is computing, so a
@@ -165,12 +166,8 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
             except Exception:
                 unarchived = alive
         registered = _projects.list_projects()
-        projects = [_project_dict(p, alive, unarchived) for p in registered]
-        # A conversation no project names is the home folder's, as every list shows it.
-        loose = unarchived.difference(*(p.session_ids or () for p in registered))
-        for row in projects:
-            if row["is_default"]:
-                row["unarchived_session_count"] += len(loose)
+        owned = _projects.conversations_by_project()
+        projects = [_project_dict(p, alive, unarchived, owned.get(p.id, [])) for p in registered]
         current_project_id = None
         if session_id:
             cur = _projects.project_for_session(session_id)
@@ -200,8 +197,7 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
 
 
 #: Listing projects is an access, so it also reconciles them (finds a moved
-#: or deleted folder, drops references to deleted conversations). That work
-#: reads every project's folder and may wait on a session migration, so it
+#: or deleted folder). That work reads every project's folder, so it
 #: runs after the reply, one at a time, at most this often. A listing inside
 #: the interval is followed by one run at the interval's end, so what a
 #: listing showed is always checked against the folders afterwards.
@@ -248,16 +244,13 @@ def _visible_locations() -> dict:
 
 
 def _reconcile_projects() -> None:
-    """Prune dead session references and refresh project locations; tell
-    every client to list again when what a listing shows changed: a folder
-    found moved, deleted or back, or a migration that settled (migrating →
-    available)."""
+    """Refresh project locations; tell every client to list again when what
+    a listing shows changed: a folder found moved, deleted or back."""
     global _reconcile_running
     try:
         from openprogram.state.store.project import project_store as _projects
         from openprogram.state.store.project.location import reconcile_registered_projects
         before = _visible_locations()
-        _projects.prune_sessions(_alive_session_ids())
         reconcile_registered_projects()
         if _visible_locations() != before:
             _projects_changed()
@@ -311,7 +304,7 @@ async def handle_create_project(ws, cmd: dict):
         try:
             # A folder on another machine is checked there, over its shell: off the loop.
             proj = await asyncio.to_thread(_projects.resolve_project, path, name=name, machine_id=machine_id)
-            proj_dict = _project_dict(proj)
+            proj_dict = await asyncio.to_thread(_project_dict, proj)
             ok = True
         except _projects.ProjectStoreError as e:
             error = str(e)
@@ -450,7 +443,7 @@ async def handle_set_session_project(ws, cmd: dict):
         # a caller that hangs up does not take their notice with it.
         _projects_changed(project_id)
         from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-        broadcast_session_upsert(session_id)
+        await asyncio.to_thread(broadcast_session_upsert, session_id)
     await ws.send_text(json.dumps({
         "type": "session_project_set",
         "data": {"ok": ok, "session_id": session_id, "project_id": project_id, "error": error},
@@ -495,8 +488,7 @@ def _move_session_to_project(session_id: str, project_id: str):
 async def handle_move_session_to_project(ws, cmd: dict):
     """Move a conversation into another project, turns and all.
 
-    The one way to change a frozen session's project: its repository moves
-    to the project's ``chats/`` folder, later turns run in the project's
+    The one way to change a frozen session's project: later turns run in the project's
     folder and write the project's memory, and the move is recorded as a
     ``project/move`` node on ``caller=ROOT`` (head stays where it was). A
     running conversation is refused, since its turn is working in the old
@@ -512,7 +504,7 @@ async def handle_move_session_to_project(ws, cmd: dict):
     if ok:
         _projects_changed(project_id)
         from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-        broadcast_session_upsert(session_id)
+        await asyncio.to_thread(broadcast_session_upsert, session_id)
     await ws.send_text(json.dumps({
         "type": "session_moved",
         "data": {**request_reference(cmd, "move_session_to_project"), "ok": ok, "session_id": session_id, "from_project_id": from_project_id,
@@ -805,7 +797,7 @@ async def handle_list_project_sessions(ws, cmd: dict):
         db = default_db()
         rows = {r.get("id"): r
                 for r in db.list_sessions(limit=100_000, include_archived=True)}
-        for sid in (proj.session_ids if proj else []):
+        for sid in (_projects.conversation_ids(proj.id) if proj else []):
             row = rows.get(sid)
             if not row:
                 continue  # 孤立引用，跳过
@@ -834,7 +826,7 @@ async def handle_update_project(ws, cmd: dict):
     try:
         project = await asyncio.to_thread(
             projects.update_project, cmd.get("project_id"), cmd.get("patch"))
-        result = {"ok": True, "project": _project_dict(project)}
+        result = {"ok": True, "project": await asyncio.to_thread(_project_dict, project)}
     except (projects.ProjectStoreError, ValueError, OSError) as exc:
         result = {"ok": False, "error": str(exc)}
     if result["ok"] and project is not None:
@@ -879,11 +871,11 @@ async def handle_project_operation(ws, cmd: dict):
     project_id = cmd.get("project_id")
     result = {"ok": False, "project_id": project_id}
     try:
-        if not isinstance(project_id, str) or not projects.get_project(project_id):
+        if not isinstance(project_id, str) or not await asyncio.to_thread(projects.get_project, project_id):
             raise ValueError("unknown project")
         if action in ("remove_project", "restore_project"):
-            project = projects.set_project_hidden(project_id, action == "remove_project")
-            result.update(ok=True, project=_project_dict(project))
+            project = await asyncio.to_thread(projects.set_project_hidden, project_id, action == "remove_project")
+            result.update(ok=True, project=await asyncio.to_thread(_project_dict, project))
         elif action == "create_project_worktree":
             import threading
             loop = asyncio.get_running_loop()
@@ -904,7 +896,7 @@ async def handle_project_operation(ws, cmd: dict):
                 raise
             finally:
                 _worktree_cancels.pop(project_id, None)
-            result.update(ok=True, project=_project_dict(project))
+            result.update(ok=True, project=await asyncio.to_thread(_project_dict, project))
         elif action == "archive_project_chats":
             import time as _time
             from openprogram.interfaces.server.websocket_actions.session.batch import (
@@ -914,20 +906,16 @@ async def handle_project_operation(ws, cmd: dict):
             from openprogram.runtime.context.session_database import default_db
 
             db = default_db()
-            project = projects.get_project(project_id)
-            session_ids = list(project.session_ids)
-            if project.is_default:
-                claimed = {sid for p in projects.list_projects() for sid in p.session_ids}
-                session_ids.extend(row["id"] for row in db.list_sessions(limit=100_000, include_archived=True)
-                                   if row.get("id") and row["id"] not in claimed)
+            session_ids = await asyncio.to_thread(projects.conversation_ids, project_id)
 
             older_than_days = cmd.get("older_than_days")
             if older_than_days is not None:
                 days = max(1, int(older_than_days))
                 cutoff_ts = _time.time() - days * 86400.0
+                scope = set(session_ids)
                 scoped_rows = [
-                    r for r in db.list_sessions(limit=100_000, include_archived=False)
-                    if r.get("id") in set(session_ids)
+                    r for r in await asyncio.to_thread(db.list_sessions, limit=100_000, include_archived=False)
+                    if r.get("id") in scope
                 ]
                 with server._running_tasks_lock:
                     running_ids = {sid for sid in server._running_tasks if sid}

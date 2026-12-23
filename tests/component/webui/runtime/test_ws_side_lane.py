@@ -382,6 +382,9 @@ def test_a_newer_query_of_one_search_field_replaces_the_one_still_waiting(monkey
             def get_session(self, session_id):
                 return None
 
+            def listed_session(self, session_id):
+                return None
+
             def search_messages(self, query, **kwargs):
                 loop.call_soon_threadsafe(first_started.set)
                 # The first query is still running when the others arrive.

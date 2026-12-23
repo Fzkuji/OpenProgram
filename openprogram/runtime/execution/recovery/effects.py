@@ -306,26 +306,26 @@ class EffectStore:
         )
 
     def _function_step(self, effect_id: str):
-        """The function log and step behind a ``function-step:`` effect id."""
+        """The steps of a function and the one behind a ``function-step:`` effect id."""
         execution_id, action_id = effect_id[len(FUNCTION_STEP_PREFIX):].rsplit(":", 1)
-        log = self.executions.function_log(execution_id)
-        return execution_id, log, (log.step(action_id) if log is not None else None)
+        steps = self.executions.function_steps(execution_id)
+        return execution_id, steps, (steps.step(action_id) if steps is not None else None)
 
     def _resolve_function_step(
         self, effect_id: str, *, expected_status: EffectStatus, outcome: EffectStatus,
         receipt: Mapping[str, Any],
     ) -> EffectRecord:
-        execution_id, log, step = self._function_step(effect_id)
+        execution_id, steps, step = self._function_step(effect_id)
         if step is None:
             raise EffectConflict("not_found", f"effect not found: {effect_id}")
         if step.status != expected_status.value:
             raise EffectConflict("status_conflict", "function step changed before it was resolved")
-        log.resolve_step(step.action_id, outcome.value, receipt)
-        return _function_step_record(execution_id, log.step(step.action_id))
+        steps.resolve_step(step.action_id, outcome.value, receipt)
+        return _function_step_record(execution_id, steps.step(step.action_id))
 
     def get(self, effect_id: str) -> EffectRecord | None:
         if effect_id.startswith(FUNCTION_STEP_PREFIX):
-            execution_id, _log, step = self._function_step(effect_id)
+            execution_id, _steps, step = self._function_step(effect_id)
             return None if step is None else _function_step_record(execution_id, step)
         with closing(self.executions._connect()) as connection:
             row = connection.get("effects", effect_id)
@@ -406,9 +406,9 @@ class EffectStore:
                 "effects", order=("created_at", "effect_id"), execution_id=execution_id, status=values,
             )
             recorded = [self._record(row) for row in rows]
-        log = self.executions.function_log(execution_id)
-        steps = log.unresolved() if log is not None else ()
-        return [*recorded, *(_function_step_record(execution_id, step) for step in steps)]
+        steps = self.executions.function_steps(execution_id)
+        unresolved = steps.unresolved() if steps is not None else ()
+        return [*recorded, *(_function_step_record(execution_id, step) for step in unresolved)]
 
     def _transition(
         self,

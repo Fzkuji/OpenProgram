@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { KEYS, renderWithKeys } from '../keyHarness.js';
+import { TranscriptServer } from './transcriptServer.js';
 import { REPL } from '../../src/screens/REPL.js';
 import type { BackendClient, ConnectionState, WsEnvelope, WsListener, WsRequest } from '../../src/ws/client.js';
 
@@ -24,13 +25,16 @@ export function temporaryState(): void {
   });
 }
 
-export function interactive(session: string | null = 'selected', { loaded = true } = {}) {
+export function interactive(session: string | null = 'selected', { loaded = true, altScreen = false } = {}) {
   const frames: Array<Record<string, unknown>> = [];
+  const rows = new TranscriptServer();
   const listeners = new Set<WsListener>();
   const states = new Set<(state: ConnectionState) => void>();
   let state: ConnectionState = 'connected';
   let read: Extract<WsRequest, { action: 'load_session' }> | undefined;
   const send = (frame: WsRequest) => {
+    if (frame.action === 'close_view') { rows.leave(frame.session_id); return; }
+    if (frame.action === 'chat') rows.received(frame);
     if (frame.action === 'load_session') read = frame;
     frames.push(structuredClone(frame));
   };
@@ -48,7 +52,7 @@ export function interactive(session: string | null = 'selected', { loaded = true
       states.add(callback); callback(state); return () => states.delete(callback);
     },
   } as unknown as BackendClient;
-  const view = renderWithKeys(<REPL client={client} initialConversation={session ?? undefined} altScreen={false} />);
+  const view = renderWithKeys(<REPL client={client} initialConversation={session ?? undefined} altScreen={altScreen} />);
   const messages = (action: string) => frames.filter(frame => frame.action === action);
   const chats = () => messages('chat');
   const sendText = async (text: string) => { await view.type(text); await view.type(KEYS.enter); };
@@ -67,7 +71,7 @@ export function interactive(session: string | null = 'selected', { loaded = true
     if (read && 'data' in frame && (frame.data as { request_id?: string })?.request_id === read.request_id) {
       read = undefined;
     }
-    for (const listener of listeners) listener(frame as WsEnvelope);
+    for (const whole of rows.frames(frame)) for (const listener of listeners) listener(whole as WsEnvelope);
   };
   const reply = (data: object) => emit({ type: 'chat_response', data: { session_id: session, ...data } });
   const ack = (id: unknown, execution: string, version = 3) => emit({ type: 'chat_ack', data: {

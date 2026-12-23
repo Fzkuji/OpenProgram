@@ -123,7 +123,7 @@ class Derived(Database):
                 folded_since = self._folds() != folds
                 self._count_fold()
                 try:
-                    self._remove()
+                    self._remove_files()
                 except OSError as error:
                     if not is_sharing_violation(error) or not os.path.exists(self.path):
                         raise
@@ -134,7 +134,7 @@ class Derived(Database):
             self._writer()
         self._used()
 
-    def _remove(self) -> None:
+    def _remove_files(self) -> None:
         for path in (self.path, self._journal, self.path + "-shm"):
             try:
                 retry_sharing_violation(partial(os.unlink, path))

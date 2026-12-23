@@ -2,7 +2,7 @@
 
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useEffect, useRef, useState } from "react";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { QrCode } from "@/components/ui/qr-code";
 
 import styles from "./channels.module.css";

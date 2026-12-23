@@ -27,9 +27,8 @@ export const IMAGE_TYPES: Record<string, string> = {
 };
 export const PDF_TYPE = 'application/pdf';
 
-/** What a model accepts per image; the web composer resizes above it. */
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-/** The server's own cap for a stored attachment (attachments.MAX_ATTACH_MB). */
+/** The server's own cap for a stored attachment (attachments.MAX_ATTACH_MB);
+ *  it scales an image to what the model sees. */
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
 
 export interface PendingAttachment {
@@ -184,9 +183,6 @@ export function attachmentFromPath(
   } catch {
     return { error: `${filename}: cannot be read` };
   }
-  if (kind === 'image' && size > MAX_IMAGE_BYTES) {
-    return { error: `${filename}: too large to attach (images up to 5 MB)` };
-  }
   if (size > MAX_FILE_BYTES) return { error: `${filename}: too large to attach (up to 32 MB)` };
   const base: PendingAttachment = {
     label: labelFor(kind, number),
@@ -206,7 +202,7 @@ export function attachmentFromPath(
 
 /** An image taken from the clipboard (no source path). */
 export function attachmentFromBytes(bytes: Buffer, number: number): PendingAttachment | { error: string } {
-  if (bytes.length > MAX_IMAGE_BYTES) return { error: 'clipboard image is too large to attach (up to 5 MB)' };
+  if (bytes.length > MAX_FILE_BYTES) return { error: 'clipboard image is too large to attach (up to 32 MB)' };
   return {
     label: labelFor('image', number),
     kind: 'image',

@@ -107,5 +107,5 @@ def test_every_path_has_budgets_with_reasons_in_the_one_file() -> None:
     assert set(work["budgets"]) == {*WORKER_PATHS, *PAGE_PATHS}
     assert work_check.raised(work, {}) == []
     unlisted = {metric for held in work["budgets"].values() for metric in held} - set(work["tolerance"])
-    assert unlisted <= {"commits", "components", "requests", "socket_messages", "records_folded", "git_processes",
+    assert unlisted <= {"commits", "components", "requests", "socket_messages", "nodes_read", "git_processes",
                         "other_processes", "network"}, "these are held exactly; a count that moves needs a tolerance"

@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 def register(app):
     @app.get("/api/questions")
-    async def api_list_questions(request: Request, session_id: str | None = None):
+    def api_list_questions(request: Request, session_id: str | None = None):
         """Pending questions, optionally filtered by webui session. Lets a
         reconnecting client recover questions whose live frame it missed."""
         from openprogram.runtime.execution import default_store

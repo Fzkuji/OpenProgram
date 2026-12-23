@@ -1,11 +1,12 @@
 """The idle memory pass leaves out a conversation whose stored facts show no waiting turn."""
 from __future__ import annotations
 
-import atexit
 import json
 from types import SimpleNamespace
 
 import pytest
+
+from tests.support.conversations import conversations_read
 
 SID = "idle"
 
@@ -19,7 +20,6 @@ def env(tmp_path, monkeypatch):
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import session_watcher, set_backend, store, writing
     from openprogram.state.store.project import project_store
-    from openprogram.state.store.session.files.session_log import SessionLog
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     settings: dict = {"memory": {}}
@@ -34,15 +34,12 @@ def env(tmp_path, monkeypatch):
     written: list[str] = []
     monkeypatch.setattr(writing, "_counter", lambda: len)
     monkeypatch.setattr(writing, "write_session", lambda sid, _rows, **_kw: written.append(sid) and False)
-    read: list[str] = []
-    list_history = SessionLog.list_history
-    monkeypatch.setattr(SessionLog, "list_history", lambda log: read.append(log.path.name) or list_history(log))
+    read = conversations_read(monkeypatch)
     store.ensure()
     set_backend(None)
 
     def scan() -> tuple[list[str], list[str]]:
         """(the conversations read, those the writer was given) by one pass."""
-        db.release_idle(0)
         read.clear()
         written.clear()
         session_watcher._scan_locked(db, idle_minutes=0, inter_session_pause=0)
@@ -51,8 +48,6 @@ def env(tmp_path, monkeypatch):
     yield SimpleNamespace(db=db, scout=scout, settings=settings, projects=projects, scan=scan,
                           repo=tmp_path / "repo", watcher=session_watcher)
     set_backend(None)
-    db._flush_index()
-    atexit.unregister(db._flush_index)
 
 
 def _turns(env, *turns: dict, sid: str = SID) -> None:

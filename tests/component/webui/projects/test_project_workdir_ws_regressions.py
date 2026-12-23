@@ -101,7 +101,7 @@ def test_binding_is_frozen_fails_closed_when_db_raises(monkeypatch: pytest.Monke
     assert ws_project._binding_is_frozen("s1", "any-project") is True
 
 
-def test_concurrent_move_session_serializes_project_history(env: SessionDB, tmp_path: Path):
+def test_of_two_moves_at_the_same_time_one_moves(env: SessionDB, tmp_path: Path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     (tmp_path / "c").mkdir()
@@ -117,8 +117,8 @@ def test_concurrent_move_session_serializes_project_history(env: SessionDB, tmp_
         r1, r2 = f1.result(timeout=15), f2.result(timeout=15)
 
     assert sorted([r1["moved"], r2["moved"]]) == [False, True]
-    assert env.get_session("s1")["project_history"] == [a.id]
+    assert env.get_session("s1")["project_id"] == b.id
 
     r3 = env.move_session("s1", c.id)
     assert r3 == {"from_project_id": b.id, "project_id": c.id, "moved": True}
-    assert env.get_session("s1")["project_history"] == [a.id, b.id]
+    assert env.get_session("s1")["project_id"] == c.id

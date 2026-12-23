@@ -1,4 +1,5 @@
 /** Sends written to the socket that have no `chat_ack` yet. */
+import { sendStops } from "@/lib/chat/run/stop-records";
 import {
   clearPendingFirstAck,
   rejectPendingUserText,
@@ -14,7 +15,6 @@ import { forgetQueuedSends } from "@/lib/chat/send/send-queue";
 import { staleHistoryRead } from "@/lib/chat/history/session-history";
 import { flushSessionDraftState } from "@/lib/chat/send/session-draft-persistence";
 import { selectRow, useSessionStore } from "@/lib/session-store";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 
 /** Both ACK consumers check ownership before touching a draft, including
  * its pending Agent, channel, first-read rows and optimistic Stop. */
@@ -25,7 +25,7 @@ export function conflictsWithPendingAck(
     admitted_branch_id?: string; first_read?: { window?: unknown };
   },
 ): boolean {
-  const stopped = runtimeState._optimisticStops?.[sid];
+  const stopped = sendStops[sid];
   const pending = getPendingUserRequestId(sid);
   const state = useSessionStore.getState();
   // Replaying an obsolete ACK must not consume a later draft or change
@@ -88,10 +88,10 @@ export function rejectUnadmittedSend(sid: string, reason?: string): void {
 export function unconfirmedSend(sid: string, requestId: string): void {
   if (requestId !== getPendingUserRequestId(sid)) return;
   markSendNotSent(sid, getPendingUserMessageId(sid), "unconfirmed");
-  rejectPendingUserText(sid, { unanswered: runtimeState._optimisticStops[sid]?.clientRequestId !== requestId });
+  rejectPendingUserText(sid, { unanswered: sendStops[sid]?.clientRequestId !== requestId });
   clearPendingFirstAck(sid);
-  if (runtimeState._optimisticStops[sid]?.clientRequestId === requestId) {
-    delete runtimeState._optimisticStops[sid];
+  if (sendStops[sid]?.clientRequestId === requestId) {
+    delete sendStops[sid];
   }
   const store = useSessionStore.getState();
   const owner = store.runningTasks[sid];
@@ -118,11 +118,11 @@ export function settleSendsOnDisconnect(): void {
     // unrun lost them, with a "Not sent" bubble that cannot retry files.
     // Sending it again unchanged repeats its id, except after a Stop: the
     // Worker keeps that Stop for the id, and the user asks for a new run.
-    rejectPendingUserText(sid, { unanswered: !runtimeState._optimisticStops[sid] });
+    rejectPendingUserText(sid, { unanswered: !sendStops[sid] });
     clearPendingFirstAck(sid);
     // A Stop pressed on that send waits for its ack, which now never comes:
     // left behind, it would stop the next message's turn instead.
-    delete runtimeState._optimisticStops[sid];
+    delete sendStops[sid];
     // A placeholder that names no turn belongs to that unsent message:
     // "Thinking…" and Stop do not stay under "Not sent". If the backend did
     // take the send, the load after reconnecting puts the run back.
@@ -140,7 +140,7 @@ export function settleSendsOnDisconnect(): void {
  *  next queued message to a socket that is about to close. */
 export function returnSendsOnPageHide(): void {
   for (const sid of pendingUserSessions()) {
-    rejectPendingUserText(sid, { unanswered: !runtimeState._optimisticStops[sid], leaving: true });
+    rejectPendingUserText(sid, { unanswered: !sendStops[sid], leaving: true });
   }
   flushSessionDraftState();
 }

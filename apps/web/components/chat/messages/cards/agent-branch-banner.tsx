@@ -12,35 +12,17 @@
  * the agent was spawned from.
  */
 
-import { useSyncExternalStore } from "react";
-
+import { useConversationDetails, type SpawnedBranch } from "@/lib/chat/conversation-details";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { hasPrimaryModifier } from "@/lib/shortcut-keys";
-import { runtimeState } from "@/lib/runtime-bridge/state";
+import { rowToShow } from "@/lib/chat/history/row-to-show";
 import { openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
 
-interface SpawnedBranch {
-  root_id?: string;
-  caller_id: string;
-  caller_head_id?: string | null;
-  caller_session_id?: string | null;
-  back_target?: string | null;
-  first_reply?: string | null;
-  label?: string | null;
-}
-
-// The session load installs an immutable branch descriptor before publishing
-// its rows through applyReadToView. That commit also covers split views and
-// unchanged branch listings. A branches-updated event can precede the read.
 export function useSpawnedBranch(sessionId: string | null): SpawnedBranch | null {
-  return useSyncExternalStore(useSessionStore.subscribe, () => {
-    if (!sessionId) return null;
-    const conv = runtimeState.conversations[sessionId] as { spawned_branch?: SpawnedBranch | null } | undefined;
-    const branch = conv?.spawned_branch;
-    return branch && branch.caller_id !== "ROOT" ? branch : null;
-  }, () => null);
+  const branch = useConversationDetails((s) => (sessionId ? s.details[sessionId]?.spawned_branch : undefined));
+  return branch && branch.caller_id !== "ROOT" ? branch : null;
 }
 
 export function AgentBranchBanner({ sessionId: explicitSessionId }: { sessionId?: string | null } = {}) {
@@ -57,7 +39,7 @@ export function AgentBranchBanner({ sessionId: explicitSessionId }: { sessionId?
   const goBack = (e: React.MouseEvent) => {
     // Reopen and highlight the original sub-agent timeline row after reload.
     if (!callerSessionId && branch.first_reply) {
-      runtimeState._pendingExpandAttach = {
+      rowToShow.subAgent = {
         head: branch.first_reply,
         anchor: branch.caller_id,
       };

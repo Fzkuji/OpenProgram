@@ -1,15 +1,4 @@
-"""Webui's active-branch messages cache + SessionDB hydration.
-
-The webui used to mirror chat messages in an in-memory ``_sessions``
-dict, with SessionDB writes happening as a separate side-effect. Plan B
-makes SessionDB the truth source: ``_get_messages(conv_id)`` walks the
-branch from the session's head_id, with an LRU cache so we don't pay
-the SQL walk on every WS frame.
-
-These tests cover the cache layer in isolation; the integration with
-the webui's WS handlers is tested by the existing
-``tests/integration/test_persistence.py`` and ``test_ws_reconnect.py``.
-"""
+"""The chat server's ``_sessions`` rows follow SessionDB, which holds the messages."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -24,9 +13,8 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Fresh SessionDB + isolated webui module state.
 
     We import server fresh per test so its module-level
-    ``_sessions`` and ``_msg_cache`` start clean. We also point
-    SessionDB.default_db at a per-test sqlite file so the cache
-    actually has somewhere to read from.
+    ``_sessions`` starts clean, and point SessionDB.default_db at a
+    store of its own.
     """
     db = SessionDB(tmp_path / "sessions.sqlite")
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
@@ -41,79 +29,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # in-process structures so each test sees a clean slate.
     from openprogram.interfaces.server import server as srv
     srv._sessions.clear()
-    srv._msg_cache.clear()
     return srv, db
-
-
-def test_get_messages_reads_from_db_on_cache_miss(server) -> None:
-    srv, db = server
-    db.create_session("c1", "main", title="t")
-    db.append_message("c1", {"id": "m1", "role": "user",
-                              "content": "hi", "timestamp": 1.0,
-                              "predecessor": None})
-    db.set_head("c1", "m1")
-
-    msgs = srv._get_messages("c1")
-    assert [m["id"] for m in msgs] == ["m1"]
-
-
-def test_get_messages_uses_cache_on_warm_read(server) -> None:
-    srv, db = server
-    db.create_session("c1", "main")
-    db.append_message("c1", {"id": "m1", "role": "user", "content": "x",
-                              "timestamp": 1.0, "predecessor": None})
-    db.set_head("c1", "m1")
-
-    # First read populates cache.
-    first = srv._get_messages("c1")
-    assert first
-
-    # Mutate the DB without invalidating cache → second read should
-    # still see the cached version (proves the cache is actually used).
-    db.append_message("c1", {"id": "m2", "role": "assistant", "content": "y",
-                              "timestamp": 2.0, "predecessor": "m1"})
-    db.set_head("c1", "m2")
-
-    second = srv._get_messages("c1")
-    assert [m["id"] for m in second] == ["m1"]   # cached, stale on purpose
-
-
-def test_invalidate_clears_cache(server) -> None:
-    srv, db = server
-    db.create_session("c1", "main")
-    db.append_message("c1", {"id": "m1", "role": "user", "content": "x",
-                              "timestamp": 1.0, "predecessor": None})
-    db.set_head("c1", "m1")
-
-    srv._get_messages("c1")  # warm cache
-    db.append_message("c1", {"id": "m2", "role": "assistant", "content": "y",
-                              "timestamp": 2.0, "predecessor": "m1"})
-    db.set_head("c1", "m2")
-    srv._invalidate_messages("c1")
-
-    fresh = srv._get_messages("c1")
-    assert [m["id"] for m in fresh] == ["m1", "m2"]
-
-
-def test_get_messages_unknown_conv_returns_empty(server) -> None:
-    srv, _db = server
-    assert srv._get_messages("does-not-exist") == []
-
-
-def test_lru_cap_evicts_oldest(server, monkeypatch: pytest.MonkeyPatch) -> None:
-    srv, db = server
-    monkeypatch.setattr(srv, "_MSG_CACHE_CAP", 3)
-    for i in range(5):
-        cid = f"c{i}"
-        db.create_session(cid, "main")
-        db.append_message(cid, {"id": f"m{i}", "role": "user",
-                                 "content": "x", "timestamp": 1.0,
-                                 "predecessor": None})
-        db.set_head(cid, f"m{i}")
-        srv._get_messages(cid)   # warm
-    # Cache should hold the 3 most-recent (c2, c3, c4).
-    cached_keys = list(srv._msg_cache.keys())
-    assert cached_keys == ["c2", "c3", "c4"]
 
 
 def test_get_or_create_conversation_hydrates_from_db(server) -> None:
@@ -142,7 +58,6 @@ def test_append_msg_dual_writes_memory_and_db(server) -> None:
       - mutate conv["messages"] (so existing readers see it immediately)
       - write to SessionDB.messages (so dispatcher/TUI/channels read fresh)
       - bump SessionDB.sessions.head_id (so get_branch follows the new leaf)
-      - invalidate the cache (so the next _get_messages re-reads)
     """
     srv, db = server
     conv = srv._get_or_create_session("c1", agent_id="main")
@@ -160,9 +75,6 @@ def test_append_msg_dual_writes_memory_and_db(server) -> None:
     assert [m["id"] for m in db_msgs] == ["m1"]
     sess = db.get_session("c1")
     assert sess["head_id"] == "m1"
-
-    # Cache reflects the new branch
-    assert [m["id"] for m in srv._get_messages("c1")] == ["m1"]
 
 
 def test_append_msg_strict_raises_and_restores_mirror(server, monkeypatch) -> None:
@@ -189,29 +101,11 @@ def test_append_msg_strict_raises_and_restores_mirror(server, monkeypatch) -> No
     assert conv["head_id"] == "m3"
 
 
-def test_append_msg_invalidates_existing_cache(server) -> None:
-    """Cache must drop after _append_msg so the next reader sees the
-    new row. This is the regression-prone case where the old code wrote
-    to the dict but stale cache served readers."""
-    srv, db = server
-    conv = srv._get_or_create_session("c1", agent_id="main")
-    srv._append_msg(conv, {"id": "m1", "role": "user", "content": "x",
-                            "timestamp": 1.0})
-    # Warm the cache by reading
-    assert [m["id"] for m in srv._get_messages("c1")] == ["m1"]
-
-    srv._append_msg(conv, {"id": "m2", "role": "assistant", "content": "y",
-                            "timestamp": 2.0})
-    # Next reader sees both, not just the cached m1
-    assert [m["id"] for m in srv._get_messages("c1")] == ["m1", "m2"]
-
-
 @pytest.mark.parametrize("last_used", [False, True], ids=["fresh", "last_used_model"])
-def test_set_active_head_syncs_db_memory_and_cache(server, last_used) -> None:
+def test_set_active_head_syncs_db_and_memory(server, last_used) -> None:
     """_set_active_head is the unified branch-switch primitive used by
-    retry / edit / sibling-checkout. It must update SessionDB,
-    in-memory conv["head_id"], and invalidate the cache atomically
-    enough that the next reader sees a coherent view.
+    retry / edit / sibling-checkout. It must update SessionDB and the
+    in-memory conv["head_id"].
 
     With a last used model recorded (any install that has sent a message),
     the new conversation still pins no model (it follows its Agent); the
@@ -225,7 +119,6 @@ def test_set_active_head_syncs_db_memory_and_cache(server, last_used) -> None:
                             "timestamp": 1.0})
     srv._append_msg(conv, {"id": "m2", "role": "assistant", "content": "y",
                             "timestamp": 2.0})
-    srv._get_messages("c1")  # warm cache
 
     assert srv._set_active_head("c1", "m1") is True    # rewind to m1
 
@@ -236,8 +129,7 @@ def test_set_active_head_syncs_db_memory_and_cache(server, last_used) -> None:
     assert db.get_session("c1")["head_id"] == "m1"
     # In-memory mirror
     assert conv["head_id"] == "m1"
-    # Cache fresh + branch correct
-    assert [m["id"] for m in srv._get_messages("c1")] == ["m1"]
+    assert [m["id"] for m in conv["messages"]] == ["m1"]
 
 
 def test_set_active_head_on_a_record_without_agent(server) -> None:
@@ -301,29 +193,3 @@ def test_agent_method_result_persists_via_append_msg(server) -> None:
 
     by_role = {m["role"] for m in fresh_msgs}
     assert by_role == {"assistant"}
-
-
-def test_hydrate_returns_branch_after_set_head_change(server) -> None:
-    """When the head moves (retry / edit), _hydrate_messages_from_db
-    forces a fresh load. Tests the seam used by retry / edit handlers."""
-    srv, db = server
-    db.create_session("c1", "main")
-    db.append_message("c1", {"id": "u1", "role": "user", "content": "first",
-                              "timestamp": 1.0, "predecessor": None})
-    db.append_message("c1", {"id": "a1", "role": "assistant", "content": "old",
-                              "timestamp": 2.0, "predecessor": "u1"})
-    db.set_head("c1", "a1")
-    srv._get_messages("c1")  # warm
-
-    # User retries → new branch from u1's parent (None)
-    db.append_message("c1", {"id": "u1prime", "role": "user",
-                              "content": "retry", "timestamp": 3.0,
-                              "predecessor": "ROOT"})
-    db.append_message("c1", {"id": "a1prime", "role": "assistant",
-                              "content": "new", "timestamp": 4.0,
-                              "predecessor": "u1prime"})
-    db.set_head("c1", "a1prime")
-
-    # _hydrate forces re-read; branch now follows the new fork.
-    fresh = srv._hydrate_messages_from_db("c1")
-    assert [m["id"] for m in fresh] == ["u1prime", "a1prime"]

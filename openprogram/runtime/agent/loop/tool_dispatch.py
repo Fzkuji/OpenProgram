@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
 from openprogram.host.cancellation import Cancelled
+from openprogram.models.providers.shared import image_scaling
 from openprogram.models.providers.types import (
     AgentTool,
     AgentToolResult,
@@ -46,6 +47,7 @@ from openprogram.runtime.agent.loop.lifecycle import (
     _job_operation_timeout,
     _record_job_activity,
 )
+from openprogram.runtime.agent.loop.tool_images import fit_images
 from openprogram.runtime.agent.loop.tool_loop_guard import result_digest
 from openprogram.runtime.execution.tool_identity import validate_call_ids
 from openprogram.runtime.permissions import refusal
@@ -524,6 +526,7 @@ async def _execute_tool_calls(*args: Any, context_window: int | None = None,
                               tool_output_weight: int | None = None,
                               history: Any = None,
                               occupancy_ratio: float | None = None,
+                              model_id: str | None = None,
                               **kwargs: Any) -> dict[str, Any]:
     """Execute tool calls from an assistant message (``_dispatch_tool_calls``).
 
@@ -531,6 +534,8 @@ async def _execute_tool_calls(*args: Any, context_window: int | None = None,
     results go to: each stored result is bounded to its
     ``tool_output_weight`` and at most a share of its window
     (``spill.result_cap``), and a paging tool's page shrinks with it.
+    ``model_id`` names it: a screenshot the model points at is made no larger
+    than that model sees (``image_scaling.screenshot_scale``).
     ``history`` is the request's messages: the AGENTS.md files they already
     attach are not attached again (``shared.tool_attachments``).
     """
@@ -548,12 +553,14 @@ async def _execute_tool_calls(*args: Any, context_window: int | None = None,
         tool_output_weight,
         occupancy_ratio=occupancy_ratio,
     )
+    patches_token = image_scaling.set_screenshot_patches(image_scaling.patches_seen(model_id))
     speculative_pool = kwargs.get("speculative_pool")
     try:
         return await _dispatch_tool_calls(*args, attached=attached_paths(history), loaded=loaded, **kwargs)
     finally:
         if speculative_pool is not None:
             await speculative_pool.cancel_all()
+        image_scaling.reset_screenshot_patches(patches_token)
         spill.reset_window(window_token)
 
 
@@ -940,6 +947,8 @@ async def _dispatch_tool_calls(
                     )
                 else:
                     result, speculative_verify_task = await _run_tool(meta, on_update)
+                    # Part of the call, so a stop meanwhile puts the call on record as stopped.
+                    result = await fit_images(_validate_tool_output_result(call.tool, result))
         except _SafePointStop:
             return {"status": "safe_point_stop", "meta": meta}
         except FunctionSuspended:
@@ -1010,7 +1019,6 @@ async def _dispatch_tool_calls(
         execution = call.execution
         skipped_repeat = outcome_rec["skipped_repeat"]
         outcome = "not_started" if not execution.started else ("failed" if result.is_error else "completed")
-        result = _validate_tool_output_result(call.tool, result)
         # What a failure is compared by: the host adds what differs per call, such as the path a long result is saved to.
         returned = result
         if meta["task_note"]:

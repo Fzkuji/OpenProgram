@@ -64,7 +64,7 @@ GROUPS = {
         "tests/component/providers/test_stream_truncated.py",
     ),
     "tools": (
-        "tests/component/agent/execution/test_agent_journal.py",
+        "tests/component/agent/execution/test_turn_record.py",
         "tests/component/runtime/test_tool_resource_scheduling.py",
         "tests/unit/security/test_open_permissions_gates.py",
         "tests/unit/execution/test_wave8_workflow_engine_and_dlq.py",

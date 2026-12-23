@@ -73,16 +73,14 @@ globalThis.fetch = async (url, init = {}) => {
 };
 
 const wsFrames = [];
-const { runtimeState, setSocket } = await import(
-  "../../lib/runtime-bridge/state.ts"
-);
+const { setSocket, getSocket } = await import("../../lib/net/ws/socket.ts");
 setSocket({
   readyState: WebSocket.OPEN,
   send(payload) { wsFrames.push(JSON.parse(payload)); },
 });
 
 const { disposeSessionLoads } = await import("../../lib/runtime-bridge/session/session-load.ts");
-after(() => disposeSessionLoads(runtimeState.ws));
+after(() => disposeSessionLoads(getSocket()));
 
 const guiAgent = {
   name: "gui_agent",
@@ -121,7 +119,6 @@ const guiAgent = {
     { name: "runtime", type: "Runtime", required: false, hidden: true },
   ],
 };
-runtimeState.availableFunctions = [guiAgent];
 const { useFunctions } = await import("../../lib/abilities/functions-store.ts");
 useFunctions.getState().setFunctions([guiAgent]);
 
@@ -141,13 +138,8 @@ const {
 } = await import("../../lib/execution/function-invocation.ts");
 const pendingUserText = await import("../../lib/chat/send/pending-user-text.ts");
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
-const {
-  handleRunningTaskClear,
-  wsHandleChatAck,
-  wsHandleChatResponse,
-} = await import(
-  "../../lib/runtime-bridge/session/chat-handlers.ts"
-);
+const { handleRunningTaskClear } = await import("../../lib/net/ws/frames/runs.ts");
+const { wsHandleChatAck, wsHandleChatResponse } = await import("../../lib/net/ws/frames/chat.ts");
 const {
   draftChannelChoiceHost,
   setDraftChannelChoice,
@@ -238,7 +230,6 @@ test("Goal form dispatches only its objective", async () => {
     params_detail: [{ name: "prompt", type: "str", required: true }],
   };
   const sessionKey = "local_goal_explicit_controls";
-  runtimeState.availableFunctions = [goal];
   useFunctions.getState().setFunctions([goal]);
   resetObservations();
   nextHttpResponse = { ok: true, status: 200, payload: { session_id: sessionKey } };
@@ -252,7 +243,6 @@ test("Goal form dispatches only its objective", async () => {
       assert.equal(parseFunctionInvocation(`goal(prompt="write", ${argument})`, [goal]).kind, "invalid");
     }
   } finally {
-    runtimeState.availableFunctions = [guiAgent];
     useFunctions.getState().setFunctions([guiAgent]);
     releaseChatReservation(sessionKey);
     useSessionStore.getState().closeFnForm();
@@ -287,10 +277,8 @@ test("an exact registered function expression dispatches as a function", async (
 
 test("a successful response without a session id rolls back the direct run", async () => {
   const sessionKey = "focused-function-invalid-response";
-  const previousRuntimeSession = runtimeState.currentSessionId;
   const previousActive = useSessionStore.getState().activeChatKey;
   const previousCurrent = useSessionStore.getState().currentSessionId;
-  runtimeState.currentSessionId = sessionKey;
   useSessionStore.setState({
     activeChatKey: sessionKey,
     currentSessionId: sessionKey,
@@ -302,7 +290,6 @@ test("a successful response without a session id rolls back the direct run", asy
     await submitThroughComposer(exact, sessionKey);
   } finally {
     console.error = originalConsoleError;
-    runtimeState.currentSessionId = previousRuntimeSession;
     useSessionStore.setState({
       activeChatKey: previousActive,
       currentSessionId: previousCurrent,
@@ -406,11 +393,11 @@ test("attachments do not downgrade a direct function call to chat", async () => 
 test("a bound function call does not mark or navigate the focused session", async () => {
   const focusedSession = "focused-A";
   const boundSession = "bound-B";
-  const previousRuntimeSession = runtimeState.currentSessionId;
+  const previousRuntimeSession = useSessionStore.getState().currentSessionId;
   const store = useSessionStore.getState();
   store.setRunningTaskFor(focusedSession, null);
   store.setRunningTaskFor(boundSession, null);
-  runtimeState.currentSessionId = focusedSession;
+  useSessionStore.setState({ currentSessionId: focusedSession });
   resetObservations();
   nextHttpResponse = {
     ok: true,
@@ -435,17 +422,17 @@ test("a bound function call does not mark or navigate the focused session", asyn
     false,
   );
   releaseChatReservation(boundSession);
-  runtimeState.currentSessionId = previousRuntimeSession;
+  useSessionStore.setState({ currentSessionId: previousRuntimeSession });
 });
 
 test("a failed bound function call rolls back only its own session", async () => {
   const focusedSession = "focused-failure-A";
   const boundSession = "bound-failure-B";
-  const previousRuntimeSession = runtimeState.currentSessionId;
+  const previousRuntimeSession = useSessionStore.getState().currentSessionId;
   const store = useSessionStore.getState();
   store.setRunningTaskFor(focusedSession, null);
   store.setRunningTaskFor(boundSession, null);
-  runtimeState.currentSessionId = focusedSession;
+  useSessionStore.setState({ currentSessionId: focusedSession });
   resetObservations();
   nextHttpResponse = {
     ok: false,
@@ -458,7 +445,7 @@ test("a failed bound function call rolls back only its own session", async () =>
     await submitThroughComposer(exact, boundSession, { bound: true });
   } finally {
     console.error = originalConsoleError;
-    runtimeState.currentSessionId = previousRuntimeSession;
+    useSessionStore.setState({ currentSessionId: previousRuntimeSession });
   }
 
   assert.equal(useSessionStore.getState().runningTasks[focusedSession], undefined);
@@ -524,10 +511,8 @@ test("a successful function response binds channel and project before navigation
 
 test("a failed focused function call clears its placeholder and running state", async () => {
   const sessionKey = "focused-function-failure";
-  const previousRuntimeSession = runtimeState.currentSessionId;
   const previousActive = useSessionStore.getState().activeChatKey;
   const previousCurrent = useSessionStore.getState().currentSessionId;
-  runtimeState.currentSessionId = sessionKey;
   useSessionStore.setState({
     activeChatKey: sessionKey,
     currentSessionId: sessionKey,
@@ -544,7 +529,6 @@ test("a failed focused function call clears its placeholder and running state", 
     await submitThroughComposer(exact, sessionKey);
   } finally {
     console.error = originalConsoleError;
-    runtimeState.currentSessionId = previousRuntimeSession;
     useSessionStore.setState({
       activeChatKey: previousActive,
       currentSessionId: previousCurrent,

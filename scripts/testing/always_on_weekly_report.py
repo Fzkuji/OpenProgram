@@ -1,8 +1,8 @@
 """The always-on weekly health report: reads one state directory, changes nothing.
 
-Conversation state and run rows live inside each conversation's log, so the
-log readers are used; they only read. No store object is built, because a store
-may create what it finds missing. Runs through ``always_on_weekly.sh``.
+Conversation state and run rows live inside each conversation's record, so the
+record is visited: a visit leaves no file. No store object is built, because a
+store may create what it finds missing. Runs through ``always_on_weekly.sh``.
 """
 from __future__ import annotations
 
@@ -17,8 +17,10 @@ import time
 from typing import Any
 
 from openprogram.state.store.project.layout import DEFAULT_PROJECT_ID, memory_dir
-from openprogram.state.store.session.files.session_log import SessionLog
-from openprogram.state.store.session.files.session_state_file import read_files
+from openprogram.state.store.record import Deleted, Purged, reading
+from openprogram.state.store.record.record import RECORD, record_at
+from openprogram.state.store.record.run_rows import rows_after
+from openprogram.state.store.session.files.placement import conversations_of
 
 WEEK_SECONDS = 7 * 24 * 3600
 HOUR_SECONDS = 3600
@@ -32,6 +34,7 @@ CHECK_IN_SPEAKER = "runtime/always_on"
 REQUESTED = "execution.restart.requested"
 SETTLED = "execution.restart.settled"
 PAUSED = "paused"
+RUN_TABLES = ("executions", "execution_events", "execution_agent_turn_inputs")
 
 
 @dataclass
@@ -72,10 +75,27 @@ def _json_file(path: Path) -> dict[str, Any]:
 
 
 def conversation_directories(state_dir: Path) -> list[Path]:
-    return sorted(path for path in state_dir.glob("projects/*/chats/*") if path.is_dir())
+    return sorted(path.parent for path in conversations_of(state_dir / "projects").glob(f"*/{RECORD}"))
 
 
-def _read_conversation(directory: Path, files: dict[str, str]) -> Conversation:
+def _read_record(directory: Path) -> tuple[dict[str, str], str, dict[str, list[dict]]]:
+    """The small documents, the Agent and the rows of runs of one conversation."""
+    record = record_at(directory)
+
+    def read(db: Any) -> tuple[dict[str, str], str, dict[str, list[dict]]]:
+        rows: dict[str, list[dict]] = {table: [] for table in RUN_TABLES}
+        for table, _key, row in rows_after(db, RUN_TABLES, 0):
+            rows[table].append(row)
+        return (reading.items(db, "document"), str(reading.item(db, "field", "agent_id") or "unknown"),
+                rows)
+
+    try:
+        return record.visit(read)
+    except (Deleted, Purged):
+        return {}, "unknown", {table: [] for table in RUN_TABLES}    # removed while the report is made
+
+
+def _read_conversation(directory: Path, files: dict[str, str], agent_id: str) -> Conversation:
     reports_text = files.get(REPORTS_NAME)
     if reports_text is None:
         try:
@@ -86,25 +106,8 @@ def _read_conversation(directory: Path, files: dict[str, str]) -> Conversation:
         wake_text = (directory / WAKE_LOG_NAME).read_text(encoding="utf-8")
     except OSError:
         wake_text = ""
-    agent_id = str(SessionLog(directory).read_meta().get("agent_id") or "unknown")
-    return Conversation(directory.name, agent_id, _rows(wake_text), _rows(reports_text),
+    return Conversation(record_at(directory).session_id, agent_id, _rows(wake_text), _rows(reports_text),
                         len(reports_text.encode("utf-8")))
-
-
-def _fold_run_rows(batches: list[list[dict]]) -> dict[str, dict[Any, dict]]:
-    tables: dict[str, dict[Any, dict]] = defaultdict(dict)
-    keys = {"executions": "execution_id", "execution_events": "sequence",
-            "execution_agent_turn_inputs": "execution_id"}
-    for batch in batches:
-        for line in batch:
-            key = keys.get(line.get("t"))
-            if key is None:
-                continue
-            if "gone" in line:
-                tables[line["t"]].pop(line["gone"][0], None)
-            elif isinstance(line.get("r"), dict):
-                tables[line["t"]][line["r"].get(key)] = line["r"]
-    return tables
 
 
 def _payload(row: dict[str, Any]) -> dict[str, Any]:
@@ -115,16 +118,17 @@ def _payload(row: dict[str, Any]) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def _add_run_state(result: RunState, directory: Path, now: float) -> None:
-    tables = _fold_run_rows(SessionLog(directory).read_run_rows())
+def _add_run_state(result: RunState, tables: dict[str, list[dict]], now: float) -> None:
+    inputs = {row["execution_id"]: row for row in tables["execution_agent_turn_inputs"]}
     by_execution: dict[str, list[dict]] = defaultdict(list)
-    for event in tables["execution_events"].values():
+    for event in tables["execution_events"]:
         by_execution[event.get("execution_id")].append(event)
-    for execution_id, execution in tables["executions"].items():
+    for execution in tables["executions"]:
+        execution_id = execution["execution_id"]
         events = by_execution.get(execution_id, [])
         settled = {_payload(e).get("request_sequence") for e in events if e.get("kind") == SETTLED}
         has_open = any(e.get("kind") == REQUESTED and e.get("sequence") not in settled for e in events)
-        input_row = tables["execution_agent_turn_inputs"].get(execution_id)
+        input_row = inputs.get(execution_id)
         request = (_payload(input_row).get("request") or {}) if input_row else {}
         is_check_in = request.get("speaker_id") == CHECK_IN_SPEAKER
         is_scheduled = bool(request.get("scheduled_task"))
@@ -166,10 +170,10 @@ def build_report(state_dir: Path, now: float, peers_path: Path | None = None) ->
     conversations = []
     runs = RunState()
     for directory in conversation_directories(state_dir):
-        _add_run_state(runs, directory, now)
-        files = read_files(directory)
+        files, agent_id, rows = _read_record(directory)
+        _add_run_state(runs, rows, now)
         if STATE_NAME in files:
-            conversations.append(_read_conversation(directory, files))
+            conversations.append(_read_conversation(directory, files, agent_id))
 
     since = now - WEEK_SECONDS
     outcomes: dict[str, Counter] = defaultdict(Counter)

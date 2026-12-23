@@ -21,6 +21,7 @@ _TOOL_LINE_CHARS = 160
 _SESSION_FIELD = "harness_threads"
 
 # The turns running per agent session, which the app sync waits for (kept in state, which it reads).
+from openprogram.state.store.session.external_import import followed  # noqa: E402
 from openprogram.state.store.session.external_import.engine_turns import (  # noqa: E402,F401
     enter_running, leave_running, running,
 )
@@ -343,7 +344,8 @@ def write_record(db: Any, session_id: str, provider: str, key: str, record: dict
         return threads
 
     if hasattr(db, "update_session_dict"):
-        db.update_session_dict(session_id, _SESSION_FIELD, update)
+        with followed.runs_in(db, session_id, provider, record.get("thread_id")):
+            db.update_session_dict(session_id, _SESSION_FIELD, update)
     else:
         row = db.get_session(session_id) or {}
         db.update_session(session_id, **{_SESSION_FIELD: update(row.get(_SESSION_FIELD) or {})})

@@ -1,13 +1,13 @@
-"""Job persistence — one ``jobs.json`` document per session, kept in its log.
+"""Job persistence — one ``jobs.json`` document per session, a value of its record.
 
 Schema:
 
   {"jobs": {<job_id>: <Job.to_dict>, ...}, "version": 1}
 
 The store is intentionally per-session: jobs always belong to one
-session (design D6), and every write is one line of that session's log,
-so the log replays the job lifecycle. No cross-session queries — UI's
-"list all running jobs" enumerates sessions and asks each store.
+session (design D6). The catalog knows which sessions have the document
+and which of these have a job that is not over; "list all running jobs"
+asks those and no other.
 
 Concurrency: every public method takes the lock for the session (one
 ``threading.Lock`` per session_id). Inside the lock we read → mutate →
@@ -19,8 +19,8 @@ overwrites the dict entry. Status transitions are validated against
 ``can_transition`` and raise ``ValueError`` on illegal moves so a
 buggy code path can't smuggle ``completed → running``.
 
-Crash recovery (D12): ``reconcile_orphans()`` walks every session and
-flips any non-terminal job to ``errored`` with
+Crash recovery (D12): ``reconcile_orphans()`` looks at the conversations
+the catalog names and flips any non-terminal job to ``errored`` with
 ``error="worker died before completion"``. Called once at process
 startup.
 """
@@ -75,8 +75,7 @@ def _jobs_path(session_id: str):
 
 
 def _load_raw(path) -> dict[str, dict[str, Any]]:
-    # One read: asking whether the document exists first folds the
-    # session's log a second time for the same answer.
+    # One read: asking whether the document exists first would be a second one.
     try:
         return _rows_in(path.read_text(encoding="utf-8"))
     except Exception:
@@ -163,7 +162,6 @@ def _ensure_session(session_id: str):
     if pair is None:
         return None
     session_log, _ = pair
-    session_log._ensure_init()  # noqa: SLF001 — the job needs a session log
     return store.state_file_at(session_log.path, "jobs.json")
 
 
@@ -310,7 +308,7 @@ def stored_jobs(session_id: str) -> StoredJobs:
     """The session's Jobs for a reader that changes none of them.
 
     Activity asks for a conversation's Jobs for every run it projects, on
-    every event. The document is one value of the session's log, which
+    every event. The document is one value of the session's record, which
     hands out the same text until the next write, so the Jobs are made from it
     once per write, and reading them takes no lock.
     """
@@ -433,7 +431,7 @@ def reconcile_orphans(
     legacy_only: bool = False,
     on_reconciled: Optional[Callable[[Job], None]] = None,
 ) -> int:
-    """Walk every session repo, flip non-terminal jobs → errored.
+    """Flip the non-terminal jobs → errored, in the conversations the catalog names for them.
 
     Called once at process startup (server.py / dispatcher entry).
     ``legacy_only`` leaves Jobs with durable admission ids to the
@@ -448,11 +446,9 @@ def reconcile_orphans(
         return 0
     count = 0
     linked_updates: list[tuple[str, Job]] = []
-    from openprogram.state.store.session.files import document_names
-    from openprogram.state.store.session.files.placement import iter_session_dirs
-    for sid, sdir in iter_session_dirs(store.root_path):
-        path = store.state_file_at(sdir, "jobs.json")
-        if not path.exists():
+    for sid in store.catalog.with_document("jobs.json", open=True):
+        path = _jobs_path(sid)
+        if path is None:
             continue
         with _session_lock(sid):
             with _session_file_lock(path):
@@ -485,9 +481,6 @@ def reconcile_orphans(
                 if mutated:
                     _write_raw(path, rows)
                     _runs_changed(sid)
-    # Every conversation was asked for its documents: the next start asks
-    # the names kept here instead of reading each one's records.
-    document_names.keep(store.root_path)
     for sid, job in linked_updates:
         # A cross-session linked job is also stored as a caller-side mirror
         # under caller_session_id. Notify and re-mirror only from the

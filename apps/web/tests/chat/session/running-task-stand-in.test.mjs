@@ -62,22 +62,18 @@ globalThis.history = {
 
 globalThis.fetch = async () => ({ ok: true, status: 200, async json() { return {}; } });
 
-const { runtimeState, setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket, getSocket } = await import("../../../lib/net/ws/socket.ts");
 setSocket({ readyState: WebSocket.OPEN, send() {} });
 const { disposeSessionLoads } = await import("../../../lib/runtime-bridge/session/session-load.ts");
-after(() => disposeSessionLoads(runtimeState.ws));
+after(() => disposeSessionLoads(getSocket()));
 
 const { useSessionStore, selectRow } = await import("../../../lib/session-store/index.ts");
 const { transcriptRows } = await import("../../_support/transcript-rows.mjs");
 const rows = transcriptRows(useSessionStore, selectRow);
-const { handleRunningTask, handleRunningTaskClear } = await import(
-  "../../../lib/runtime-bridge/session/chat-handlers.ts"
-);
+const { handleRunningTask, handleRunningTaskClear } = await import("../../../lib/net/ws/frames/runs.ts");
 
 test("a restored reply anchor stays separate from the canonical execution", async () => {
-  const { restoreForegroundExecutionTask } = await import(
-    "../../../lib/runtime-bridge/session/chat-handlers.ts"
-  );
+  const { restoreForegroundExecutionTask } = await import("../../../lib/net/ws/frames/runs.ts");
   const sid = "stand-in-session";
   rows.putRows(sid, [
     { id: "p1", role: "user", rowKind: "user", content: "D", status: "done" },
@@ -112,9 +108,7 @@ test("a restored reply anchor stays separate from the canonical execution", asyn
 });
 
 test("a turn on a branch that is not selected does not take the pane's run slot", async () => {
-  const { restoreForegroundExecutionTask } = await import(
-    "../../../lib/runtime-bridge/session/chat-handlers.ts"
-  );
+  const { restoreForegroundExecutionTask } = await import("../../../lib/net/ws/frames/runs.ts");
   const sid = "side-branch-session";
   rows.putRows(sid, [
     { id: "a1", role: "user", rowKind: "user", content: "A", status: "done" },
@@ -141,7 +135,7 @@ test("a turn on a branch that is not selected does not take the pane's run slot"
 });
 
 test("an unsequenced foreground projection cannot steal another execution's controls", async () => {
-  const { restoreForegroundExecutionTask } = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+  const { restoreForegroundExecutionTask } = await import("../../../lib/net/ws/frames/runs.ts");
   for (const incoming of ["same", "other"]) {
     const sid = "owner-" + incoming;
     const current = { session_id: sid, msg_id: "same", execution_id: "new", status_version: 1 };

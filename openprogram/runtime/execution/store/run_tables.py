@@ -1,533 +1,87 @@
-"""Run state: held in memory, appended to each session's log.
+"""Run state: held in memory, kept in the records of the conversations.
 
-The tables are plain Python dictionaries inside the process that owns the
-profile. Every committed change is one line in the log of the session it
-belongs to, and a session's tables are rebuilt from those lines the first time
-something asks for them. Nothing else is stored: there is no database file.
+The tables are plain dictionaries of this process. A change of them is one
+transaction: the rows go into the record of the conversation they belong to,
+together with whatever the same thread writes of its messages meanwhile
+(``run_records.py``). Every process of a profile may change them. Before a
+conversation's rows are read or changed, those another process changed since
+are taken in; inside a transaction the record is locked from then on, so a
+decision made from the rows still holds when it is written.
 
 Execution events are the live feed to the interface and stay in memory, except
 the restart intents and their answers: a restart is exactly when memory goes.
 """
 from __future__ import annotations
 
-import base64
 import json
+import logging
 import os
-import tempfile
+import sys
 import threading
 import time
-import urllib.parse
 import weakref
 from collections import deque
-from collections.abc import Set
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Set
+from contextlib import AbstractContextManager, contextmanager
 from itertools import islice
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any
 
-from openprogram.host._platform.filesystem import replace_file
-from openprogram.host._platform.locking import advisory_lock
+from openprogram.state.store.record.packing import loads
+from openprogram.state.store.record.run_rows import (
+    ENDED,
+    RESTART_REQUESTED,
+    RESTART_SETTLED,
+    RunWrite,
+    row_key,
+)
+from openprogram.state.store.session.conversation import this_thread_writes
 
 from .._schema import TABLES
-from ..model import TERMINAL_EXECUTION_STATUSES
+from .run_records import RunRecords, decode, encode, records_for
 
-#: Tables whose rows outlive the process, with their primary key columns.
-LOGGED_TABLES = {
-    "runs": ("run_id",),
-    "executions": ("execution_id",),
-    "commands": ("command_id",),
-    "attempts": ("attempt_id",),
-    "effects": ("effect_id",),
-    "checkpoints": ("checkpoint_id",),
-    "execution_inputs": ("execution_id",),
-    "execution_agent_turn_inputs": ("execution_id",),
-    "execution_waits": ("wait_id",),
-    "execution_stop_marks": ("session_id", "client_request_id"),
-    "execution_resource_intents": ("intent_id",),
-    "execution_audit_events": ("sequence",),
-    "execution_state_blobs": ("execution_id", "ref"),
-    "execution_state_blob_refs": ("execution_id", "ref", "name"),
-    "job_admissions": ("admission_id",),
-    "job_finalizations": ("job_id",),
-    "usage_reservations": ("reservation_id",),
-}
-#: Workflow revisions are not tied to a session; they share one global log.
-GLOBAL_TABLES = {
-    "revisions": ("revision_id",),
-    "revision_artifacts": ("artifact_ref",),
-    "revision_drafts": ("draft_id",),
-    "revision_validations": ("validation_id",),
-    "revision_approvals": ("approval_id",),
-    "revision_manifests": ("manifest_id",),
-    "budget_scopes": ("budget_scope_id",),
-}
-#: Tables that live only as long as the process, with their primary key columns.
-MEMORY_TABLES = {
-    "execution_events": ("sequence",),
-}
+_log = logging.getLogger(__name__)
+
+#: Workflow revisions and budget scopes belong to no conversation.
+GLOBAL_TABLES = frozenset({"revisions", "revision_artifacts", "revision_drafts", "revision_validations",
+                           "revision_approvals", "revision_manifests", "budget_scopes"})
+#: Tables that live only as long as the process, except for the kinds below.
+MEMORY_TABLES = frozenset({"execution_events"})
+#: Events a new process must still see; they keep their sequence.
+LOGGED_EVENT_KINDS = frozenset({RESTART_REQUESTED, RESTART_SETTLED})
+#: Tables whose rows a record holds.
+LOGGED_TABLES = frozenset(TABLES) - GLOBAL_TABLES - MEMORY_TABLES
+#: What a record is asked for.
+_KEPT = tuple(sorted(LOGGED_TABLES | MEMORY_TABLES))
+#: Tables whose rows hold what the user, the model or a tool said: a purge of the message a run was asked by takes them.
+WITH_TEXT = frozenset({"execution_agent_turn_inputs", "execution_state_blobs", "effects", "commands", "execution_waits",
+                       "execution_resource_intents"})
+#: Columns that name one thing: a transaction that asks by one of them decides from what it finds.
+_NAMES = frozenset({"session_id", "run_id", "execution_id", "job_id", "command_id", "attempt_id", "wait_id", "effect_id",
+                    "checkpoint_id", "intent_id", "admission_id", "reservation_id", "user_message_id",
+                    "assistant_message_id"})
 MAX_MEMORY_EXECUTION_EVENTS = 20_000
 #: How many of each table's last changes are kept by key (``changed_since``).
 RECENT_CHANGES = 4096
-#: Events a new process must still see; they keep their sequence in the log.
-_RESTART_REQUESTED = "execution.restart.requested"
-_RESTART_SETTLED = "execution.restart.settled"
-LOGGED_EVENT_KINDS = frozenset({_RESTART_REQUESTED, _RESTART_SETTLED})
-#: Lines in older logs name a removed row by these columns.
-OLDER_LOG_KEYS = {"execution_state_blob_refs": ("execution_id", "ref", "name")}
-#: Columns the previous release does not know, left out of a line while they
-#: are None. It skips them when it reads a log, but copies a recorded ending
-#: whole (``recorded_ending``) and refuses a row with an unknown column.
-LATER_COLUMNS = {"executions": {"ending_owed"}}
 _GLOBAL = "\0global"
-
-
-def _encode(value: Any) -> Any:
-    return {"$bytes": base64.b64encode(value).decode("ascii")} if isinstance(value, (bytes, memoryview)) else value
 
 
 def _plain(value: Any) -> Any:
     return bytes(value) if isinstance(value, memoryview) else value
 
 
-def _decode(value: Any) -> Any:
-    return base64.b64decode(value["$bytes"]) if isinstance(value, dict) and "$bytes" in value else value
-
-
-def _append_lines(path: Path, values: Iterable[dict]) -> None:
-    chunks = [
-        (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        for value in values
-    ]
-    if not chunks:
-        return
-    data = b"".join(chunks)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
-    try:
-        view = memoryview(data)
-        while view:
-            written = os.write(descriptor, view)
-            if written <= 0:
-                raise OSError("short write appending run log")
-            view = view[written:]
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def _append_line(path: Path, value: dict) -> None:
-    _append_lines(path, (value,))
-
-
-def _line_execution(line: dict) -> Any:
-    """The execution a log line belongs to, when the line names one."""
-    values = line.get("r")
-    if values is not None:
-        return values.get("execution_id") or values.get("job_id")
-    table = TABLES.get(line.get("t"))
-    return line["gone"][0] if table is not None and table.key[0] in {"execution_id", "job_id"} else None
-
-
-def _line_run(line: dict) -> Any:
-    values = line.get("r")
-    return values.get("run_id") if values is not None else (line.get("gone") or [None])[0]
-
-
-def _read_lines(path: Path) -> Iterator[dict]:
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return
-    for line in raw.split(b"\n"):
-        if line:
-            try:
-                yield json.loads(line)
-            except ValueError:
-                continue  # A writer stopped halfway through its last line.
-
-
-def _file_name(session_id: str) -> str:
-    return urllib.parse.quote(session_id, safe="")
-
-
-class RunLogFiles:
-    """One file per session under ``root``; the shape every run log has."""
-
-    def __init__(self, root: Path):
-        self.root = Path(root)
-
-    @property
-    def active_dir(self) -> Path:
-        return self.root / "active"
-
-    def function_log_directory(self, session_id: str) -> Path:
-        del session_id
-        return self.root / "functions"
-
-    @property
-    def index_path(self) -> Path:
-        return self.root / "run_index.jsonl"
-
-    @property
-    def global_path(self) -> Path:
-        return self.root / "revisions.jsonl"
-
-    def _session_path(self, session_id: str) -> Path:
-        return self.root / "sessions" / f"{_file_name(session_id)}.jsonl"
-
-    def append(self, session_id: str, rows: list[dict]) -> None:
-        _append_line(self._session_path(session_id), {"rows": rows})
-
-    def read(self, session_id: str) -> Iterable[list[dict]]:
-        for line in _read_lines(self._session_path(session_id)):
-            yield line.get("rows") or []
-
-    def append_global(self, rows: list[dict]) -> None:
-        _append_line(self.global_path, {"rows": rows})
-
-    def read_global(self) -> Iterable[list[dict]]:
-        for line in _read_lines(self.global_path):
-            yield line.get("rows") or []
-
-    def read_index(self) -> dict[str, str]:
-        return {str(item["e"]): str(item["s"]) for item in _read_lines(self.index_path)}
-
-    def read_index_from(self, offset: int = 0) -> tuple[dict[str, str], int]:
-        try:
-            with open(self.index_path, "rb") as handle:
-                handle.seek(max(0, offset))
-                raw = handle.read()
-        except OSError:
-            return {}, 0
-        if not raw or b"\n" not in raw:
-            return {}, max(0, offset)
-        head, _tail = raw.rsplit(b"\n", 1)
-        consumed = len(head) + 1
-        entries: dict[str, str] = {}
-        for line in head.split(b"\n"):
-            if not line:
-                continue
-            try:
-                item = json.loads(line)
-                entries[str(item["e"])] = str(item["s"])
-            except (ValueError, KeyError, TypeError):
-                continue
-        return entries, max(0, offset) + consumed
-
-    def _index_lock_path(self) -> Path:
-        return self.index_path.with_name(self.index_path.name + ".lock")
-
-    def add_to_index(self, execution_id: str, session_id: str) -> None:
-        self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        with advisory_lock(self._index_lock_path()):
-            _append_line(self.index_path, {"e": execution_id, "s": session_id})
-
-    def add_many_to_index(self, entries: Iterable[tuple[str, str]]) -> None:
-        items = [{"e": eid, "s": sid} for eid, sid in entries]
-        if not items:
-            return
-        self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        with advisory_lock(self._index_lock_path()):
-            _append_lines(self.index_path, items)
-
-    def set_active(self, session_id: str, active: bool) -> None:
-        marker = self.active_dir / _file_name(session_id)
-        if active:
-            self.active_dir.mkdir(parents=True, exist_ok=True)
-            marker.touch()
-        else:
-            marker.unlink(missing_ok=True)
-
-    def active_sessions(self) -> list[str]:
-        try:
-            return [urllib.parse.unquote(path.name) for path in self.active_dir.iterdir()]
-        except OSError:
-            return []
-
-    def session_gone(self, session_id: str) -> bool:
-        """Whether the session's log no longer exists, so nothing of it can be unfinished."""
-        return not self._session_path(session_id).exists()
-
-
-class SessionRunLog(RunLogFiles):
-    """The profile's run log: every session's rows live in its own log."""
-
-    def __init__(self, root: Path):
-        super().__init__(root)
-        self._compared_with = None
-        self._own_sessions = None
-
-    def _sessions(self):
-        """The process's session store, when it is this profile's."""
-        from openprogram.state.store.session import default_store
-        from openprogram.state.store.session.session_store.service import SessionStore
-
-        process_store = default_store()
-        if self._compared_with is not process_store:
-            elsewhere = not process_store.root_path.resolve().is_relative_to(self.root.resolve())
-            self._own_sessions = SessionStore(self.root / "projects") if elsewhere else None
-            self._compared_with = process_store
-        return self._own_sessions or process_store
-
-    def function_log_directory(self, session_id: str) -> Path:
-        return self._sessions()._session_dir(session_id) / "functions"  # noqa: SLF001
-
-    def append(self, session_id: str, rows: list[dict]) -> None:
-        self._sessions().append_run_rows(session_id, rows)
-
-    def read(self, session_id: str) -> Iterable[list[dict]]:
-        return self._sessions().read_run_rows(session_id)
-
-    def session_gone(self, session_id: str) -> bool:
-        """A deleted conversation: its record of the deletion outlives its log."""
-        from openprogram.state.store.session.files.placement import is_deleted
-
-        return is_deleted(self._sessions().root_path, session_id)
-
-
-class RelationalRunLog(RunLogFiles):
-    """Durable Postgres/SQLite-backed run log & indexed wait metadata for HA clusters."""
-
-    supports_incremental_sync = True
-
-    def __init__(self, root: Path):
-        from openprogram.state.relational import SchemaMigration, open_relational_store
-
-        super().__init__(root)
-        self._rel = open_relational_store("execution_run_log", Path(root) / "run_log.db")
-        self._rel.apply_migrations(
-            "execution_run_log",
-            [
-                SchemaMigration(
-                    version=1,
-                    description="create execution run log, index, active sessions, and open wait index",
-                    sql_sqlite="""
-                        CREATE TABLE IF NOT EXISTS exec_run_log (
-                            seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                            session_key TEXT NOT NULL,
-                            rows_json TEXT NOT NULL,
-                            created_at REAL NOT NULL
-                        );
-                        CREATE INDEX IF NOT EXISTS idx_exec_run_log_sess
-                            ON exec_run_log(session_key, seq);
-                        CREATE TABLE IF NOT EXISTS exec_run_index (
-                            execution_id TEXT PRIMARY KEY,
-                            session_id TEXT NOT NULL
-                        );
-                        CREATE TABLE IF NOT EXISTS exec_active_sessions (
-                            session_id TEXT PRIMARY KEY,
-                            updated_at REAL NOT NULL
-                        );
-                        CREATE TABLE IF NOT EXISTS exec_deleted_sessions (
-                            session_id TEXT PRIMARY KEY,
-                            deleted_at REAL NOT NULL
-                        );
-                        CREATE TABLE IF NOT EXISTS exec_waits_index (
-                            wait_id TEXT PRIMARY KEY,
-                            execution_id TEXT NOT NULL,
-                            session_id TEXT NOT NULL,
-                            status TEXT NOT NULL,
-                            updated_at REAL NOT NULL
-                        );
-                        CREATE INDEX IF NOT EXISTS idx_exec_waits_open
-                            ON exec_waits_index(status, session_id, execution_id);
-                    """,
-                    sql_postgres="""
-                        CREATE TABLE IF NOT EXISTS exec_run_log (
-                            seq BIGSERIAL PRIMARY KEY,
-                            session_key TEXT NOT NULL,
-                            rows_json TEXT NOT NULL,
-                            created_at DOUBLE PRECISION NOT NULL
-                        );
-                        CREATE INDEX IF NOT EXISTS idx_exec_run_log_sess
-                            ON exec_run_log(session_key, seq);
-                        CREATE TABLE IF NOT EXISTS exec_run_index (
-                            execution_id TEXT PRIMARY KEY,
-                            session_id TEXT NOT NULL
-                        );
-                        CREATE TABLE IF NOT EXISTS exec_active_sessions (
-                            session_id TEXT PRIMARY KEY,
-                            updated_at DOUBLE PRECISION NOT NULL
-                        );
-                        CREATE TABLE IF NOT EXISTS exec_deleted_sessions (
-                            session_id TEXT PRIMARY KEY,
-                            deleted_at DOUBLE PRECISION NOT NULL
-                        );
-                        CREATE TABLE IF NOT EXISTS exec_waits_index (
-                            wait_id TEXT PRIMARY KEY,
-                            execution_id TEXT NOT NULL,
-                            session_id TEXT NOT NULL,
-                            status TEXT NOT NULL,
-                            updated_at DOUBLE PRECISION NOT NULL
-                        );
-                        CREATE INDEX IF NOT EXISTS idx_exec_waits_open
-                            ON exec_waits_index(status, session_id, execution_id);
-                    """,
-                )
-            ],
-        )
-
-    def _append_rows(self, session_key: str, rows: list[dict]) -> None:
-        now = time.time()
-        payload = json.dumps({"rows": rows}, ensure_ascii=False, separators=(",", ":"))
-        with self._rel.transaction():
-            self._rel.execute(
-                "INSERT INTO exec_run_log (session_key, rows_json, created_at) VALUES (?, ?, ?)",
-                (session_key, payload, now),
-            )
-            for item in rows:
-                if item.get("t") != "execution_waits":
-                    continue
-                if "gone" in item:
-                    gone = item.get("gone") or ()
-                    if gone:
-                        self._rel.execute("DELETE FROM exec_waits_index WHERE wait_id = ?", (str(gone[0]),))
-                    continue
-                rec = item.get("r")
-                if not isinstance(rec, dict) or not rec.get("wait_id"):
-                    continue
-                self._rel.execute(
-                    "INSERT INTO exec_waits_index (wait_id, execution_id, session_id, status, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (wait_id) DO UPDATE SET "
-                    "execution_id = excluded.execution_id, session_id = excluded.session_id, "
-                    "status = excluded.status, updated_at = excluded.updated_at",
-                    (
-                        str(rec["wait_id"]),
-                        str(rec.get("execution_id") or ""),
-                        str(session_key),
-                        str(rec.get("status") or "open"),
-                        now,
-                    ),
-                )
-
-    def append(self, session_id: str, rows: list[dict]) -> None:
-        self._append_rows(str(session_id), rows)
-
-    def read(self, session_id: str) -> Iterable[list[dict]]:
-        db_rows = self._rel.fetchall(
-            "SELECT rows_json FROM exec_run_log WHERE session_key = ? ORDER BY seq ASC",
-            (str(session_id),),
-        )
-        for row in db_rows:
-            try:
-                yield json.loads(row["rows_json"]).get("rows") or []
-            except (TypeError, ValueError):
-                continue
-
-    def append_global(self, rows: list[dict]) -> None:
-        self._append_rows(_GLOBAL, rows)
-
-    def read_global(self) -> Iterable[list[dict]]:
-        return self.read(_GLOBAL)
-
-    def head_seq(self) -> int:
-        row = self._rel.fetchone("SELECT COALESCE(MAX(seq), 0) AS head FROM exec_run_log")
-        return int(row["head"] if row is not None else 0)
-
-    def read_since(self, after_seq: int = 0) -> tuple[int, list[tuple[str, list[dict]]]]:
-        db_rows = self._rel.fetchall(
-            "SELECT seq, session_key, rows_json FROM exec_run_log WHERE seq > ? ORDER BY seq ASC",
-            (max(0, int(after_seq)),),
-        )
-        max_seq = int(after_seq)
-        out: list[tuple[str, list[dict]]] = []
-        for row in db_rows:
-            seq = int(row["seq"])
-            if seq > max_seq:
-                max_seq = seq
-            try:
-                parsed = json.loads(row["rows_json"]).get("rows") or []
-            except (TypeError, ValueError):
-                parsed = []
-            if parsed:
-                out.append((str(row["session_key"]), parsed))
-        return max_seq, out
-
-    def list_indexed_open_waits(
-        self,
-        *,
-        session_id: str | None = None,
-        execution_id: str | None = None,
-    ) -> list[dict[str, Any]]:
-        where = ["status IN ('open', 'claimed')"]
-        params: list[Any] = []
-        if session_id is not None:
-            where.append("session_id = ?")
-            params.append(str(session_id))
-        if execution_id is not None:
-            where.append("execution_id = ?")
-            params.append(str(execution_id))
-        sql = (
-            "SELECT wait_id, execution_id, session_id, status, updated_at "
-            f"FROM exec_waits_index WHERE {' AND '.join(where)} ORDER BY updated_at DESC"
-        )
-        rows = self._rel.fetchall(sql, tuple(params))
-        return [dict(r) for r in rows]
-
-    def read_index(self) -> dict[str, str]:
-        rows = self._rel.fetchall("SELECT execution_id, session_id FROM exec_run_index")
-        return {str(r["execution_id"]): str(r["session_id"]) for r in rows}
-
-    def read_index_from(self, offset: int = 0) -> tuple[dict[str, str], int]:
-        del offset
-        mapping = self.read_index()
-        return mapping, len(mapping)
-
-    def add_to_index(self, execution_id: str, session_id: str) -> None:
-        with self._rel.transaction():
-            self._rel.execute(
-                "INSERT INTO exec_run_index (execution_id, session_id) VALUES (?, ?) "
-                "ON CONFLICT (execution_id) DO UPDATE SET session_id = excluded.session_id",
-                (str(execution_id), str(session_id)),
-            )
-
-    def add_many_to_index(self, entries: Iterable[tuple[str, str]]) -> None:
-        items = [(str(eid), str(sid)) for eid, sid in entries]
-        if not items:
-            return
-        with self._rel.transaction():
-            self._rel.executemany(
-                "INSERT INTO exec_run_index (execution_id, session_id) VALUES (?, ?) "
-                "ON CONFLICT (execution_id) DO UPDATE SET session_id = excluded.session_id",
-                items,
-            )
-
-    def set_active(self, session_id: str, active: bool) -> None:
-        now = time.time()
-        with self._rel.transaction():
-            if active:
-                self._rel.execute(
-                    "INSERT INTO exec_active_sessions (session_id, updated_at) VALUES (?, ?) "
-                    "ON CONFLICT (session_id) DO UPDATE SET updated_at = excluded.updated_at",
-                    (str(session_id), now),
-                )
-            else:
-                self._rel.execute("DELETE FROM exec_active_sessions WHERE session_id = ?", (str(session_id),))
-
-    def active_sessions(self) -> list[str]:
-        rows = self._rel.fetchall("SELECT session_id FROM exec_active_sessions")
-        return [str(r["session_id"]) for r in rows]
-
-    def mark_session_gone(self, session_id: str) -> None:
-        with self._rel.transaction():
-            self._rel.execute(
-                "INSERT INTO exec_deleted_sessions (session_id, deleted_at) VALUES (?, ?) "
-                "ON CONFLICT (session_id) DO UPDATE SET deleted_at = excluded.deleted_at",
-                (str(session_id), time.time()),
-            )
-            self._rel.execute("DELETE FROM exec_active_sessions WHERE session_id = ?", (str(session_id),))
-
-    def session_gone(self, session_id: str) -> bool:
-        row = self._rel.fetchone(
-            "SELECT 1 FROM exec_deleted_sessions WHERE session_id = ?",
-            (str(session_id),),
-        )
-        if row is not None:
-            return True
-        # There is no log file here whose absence could say so.
-        from openprogram.state.store.session.files.placement import is_deleted
-
-        return is_deleted(self.root / "projects", str(session_id))
+def _opening_call() -> str:
+    """The product call outside this package that reads a session in: ``file.py:function`` of the
+    nearest caller and of the outermost one on this thread. For the memory sample."""
+    frame, calls = sys._getframe(1), []
+    while frame is not None:
+        name = frame.f_code.co_filename.replace(os.sep, "/")
+        if "openprogram" in name and "/runtime/execution/store/" not in name:
+            calls.append(f"{name.rsplit('/', 1)[-1]}:{frame.f_code.co_name}")
+        frame = frame.f_back
+    if not calls:
+        return "?"
+    return calls[0] if len(calls) == 1 else f"{calls[0]} < {calls[-1]}"
 
 
 class RowConflict(Exception):
@@ -567,7 +121,7 @@ class TableHandle:
 
     def rows(self, table: str, *, where=None, order=None, limit=None, offset: int = 0, **equals) -> list[dict]:
         with self.tables.lock:
-            matched = list(self.tables.matching(table, equals, where))
+            matched = self.tables.current(table, equals, where)
             ordered = _sorted_rows(matched, order)[offset:]
             sliced = ordered if limit is None else ordered[:limit]
             return [dict(row) for row in sliced]
@@ -578,16 +132,18 @@ class TableHandle:
 
     def get(self, table: str, *key: Any) -> dict | None:
         with self.tables.lock:
+            if self.tables.asks_for_locks or table in GLOBAL_TABLES:
+                self.tables.current(table, dict(zip(TABLES[table].key, key, strict=True)), None)
             row = self.tables.stored[table].get(tuple(key))
             return None if row is None else dict(row)
 
     def count(self, table: str, *, where=None, **equals) -> int:
         with self.tables.lock:
-            return sum(1 for _ in self.tables.matching(table, equals, where))
+            return len(self.tables.current(table, equals, where))
 
     def exists(self, table: str, *, where=None, **equals) -> bool:
         with self.tables.lock:
-            return next(iter(self.tables.matching(table, equals, where)), None) is not None
+            return bool(self.tables.current(table, equals, where))
 
     def insert(self, table: str, values: dict, *, on_conflict: str = "error") -> dict | None:
         """Add a row and return it as stored; None when ``ignore`` found it present."""
@@ -600,7 +156,7 @@ class TableHandle:
     def update(self, table: str, values: dict, *, where=None, **equals) -> int:
         with self.tables.lock:
             self.tables.require_transaction()
-            chosen = [dict(row) for row in self.tables.matching(table, equals, where)]
+            chosen = [dict(row) for row in self.tables.current(table, equals, where, changing=True)]
             for row in chosen:
                 self.tables.change_row(table, row, {
                     name: value(row) if callable(value) else value for name, value in values.items()
@@ -610,7 +166,7 @@ class TableHandle:
     def delete(self, table: str, *, where=None, **equals) -> int:
         with self.tables.lock:
             self.tables.require_transaction()
-            chosen = [dict(row) for row in self.tables.matching(table, equals, where)]
+            chosen = [dict(row) for row in self.tables.current(table, equals, where, changing=True)]
             for row in chosen:
                 self.tables.remove_row(table, row)
             return len(chosen)
@@ -628,11 +184,29 @@ class TableHandle:
         return None
 
 
-class RunTables:
-    """The tables, the single lock around them, and their logs."""
+class _Held:
+    """What this process has read of the runs of one conversation."""
 
-    def __init__(self, log: RunLogFiles):
-        self.log = log
+    __slots__ = ("asked_at", "content", "opened_by", "seen")
+
+    def __init__(self) -> None:
+        self.seen = 0                           # the stamp of the record up to which its rows were taken in
+        self.content: tuple | None = None       # what the files looked like then; nothing when they have to be asked
+        self.asked_at = 0.0
+        self.opened_by = "?"
+
+
+class RunTables:
+    """The tables, the one lock around them, and what of them each record holds.
+
+    Lock order: the conversation lock, this lock, the lock of the record. A
+    thread that is writing a conversation holds the last one, so it neither
+    begins a transaction here nor asks for rows; the other way round, what a
+    transaction here writes of the messages becomes part of it.
+    """
+
+    def __init__(self, records: RunRecords):
+        self.records = records
         self.lock = threading.RLock()
         self.handle = TableHandle(self)
         self.stored: dict[str, dict[tuple, dict]] = {table: {} for table in TABLES}
@@ -653,116 +227,86 @@ class RunTables:
         }
         # A cursor saved before a restart must never meet a reused number.
         self._next_sequence: dict[str, int] = {"execution_events": int(time.time() * 1000)}
+        self._held: dict[str, _Held] = {}
+        #: The file of the global tables as it was read last, and how far.
+        self._global: tuple[tuple[int, int] | None, int] = (None, 0)
         self._in_transaction = False
+        self._durable = True
         self._undo: list[tuple[str, tuple, dict | None]] = []
         self._changed: dict[tuple[str, tuple], dict | None] = {}
-        self._loaded: set[str] = set()
-        #: When each loaded session was last asked for, so one that is still
-        #: read is not dropped and read in again (``forget_finished_sessions``).
-        self._asked_at: dict[str, float] = {}
-        #: Which call first read each loaded session in, for the Worker's memory sample.
-        self._loaded_by: dict[str, str] = {}
-        # Read existing index and record exact consumed byte offset for tailing.
-        self._rel_seq: int = log.head_seq() if hasattr(log, "head_seq") else 0
-        self._index, self._index_read_at = log.read_index_from(0)
+        #: The records this transaction writes, and the lock of the global file when it changes those tables.
+        self._writes: dict[str, tuple[AbstractContextManager, RunWrite]] = {}
+        self._global_lock: AbstractContextManager | None = None
+        self._before_commit: list[Callable[[], None]] = []
+        self._after: list[Callable[[], None]] = []
+        self.take_up_open()
+
+    def take_up_open(self) -> None:
+        """Take in what other processes changed, and the runs of every conversation with something unfinished.
+
+        A start reads these conversations and no other.
+        """
+        found = self.records.left_open()
         with self.lock:
-            self._fold_batches(log.read_global())
-            for session_id in log.active_sessions():
-                self.ensure_session(session_id)
-                # A marker whose session was deleted names nothing to resume.
-                if log.session_gone(session_id):
-                    self.forget_session(session_id)
-            if not _process_only_reads and self._index_read_at > 512 * 1024 and not hasattr(log, "read_since"):
-                self.compact_storage()
-
-    def sync_from_log(self) -> int:
-        """Fold any execution rows committed by peer cluster workers since ``_rel_seq``."""
-        read_since = getattr(self.log, "read_since", None)
-        if not callable(read_since):
-            return 0
-        with self.lock:
-            if self._in_transaction:
-                return 0
-            new_seq, batches = read_since(self._rel_seq)
-            if not batches:
-                self._rel_seq = max(self._rel_seq, int(new_seq))
-                return 0
-            applied_rows = 0
-            for _sess_key, rows in batches:
-                self._fold_batches((rows,))
-                applied_rows += len(rows)
-            self._rel_seq = max(self._rel_seq, int(new_seq))
-            self._index = self.log.read_index()
-            return applied_rows
-
-    def compact_storage(self) -> dict[str, int]:
-        """Deduplicate ``run_index.jsonl`` and prune deleted sessions from index & budget_scopes."""
-        with self.lock:
-            if self._in_transaction or _process_only_reads:
-                return {"index_pruned": 0, "budget_scopes_pruned": 0}
-            active_in_memory = {row.get("session_id") for row in self.stored["executions"].values()}
-            gone_cache: dict[str, bool] = {}
-
-            def _is_gone(session_id: str | None) -> bool:
-                if not session_id:
-                    return False
-                if session_id in self._loaded or session_id in active_in_memory:
-                    return False
-                cached = gone_cache.get(session_id)
-                if cached is None:
-                    cached = bool(self.log.session_gone(session_id))
-                    gone_cache[session_id] = cached
-                return cached
-
-            def _compact_index_file() -> int:
-                self._read_newer_index()
-                kept_index = {
-                    eid: sid for eid, sid in self._index.items()
-                    if not _is_gone(sid)
-                }
-                pruned = len(self._index) - len(kept_index)
-                if self.log.index_path.exists():
-                    raw_lines = sum(1 for _ in _read_lines(self.log.index_path))
-                    if pruned > 0 or raw_lines > len(kept_index):
-                        self.log.index_path.parent.mkdir(parents=True, exist_ok=True)
-                        fd, tmp = tempfile.mkstemp(prefix=self.log.index_path.name + ".", dir=self.log.index_path.parent)
-                        try:
-                            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                                for eid, sid in kept_index.items():
-                                    handle.write(json.dumps({"e": eid, "s": sid}, ensure_ascii=False, separators=(",", ":")) + "\n")
-                                handle.flush()
-                                os.fsync(handle.fileno())
-                            replace_file(tmp, self.log.index_path)
-                        finally:
-                            if os.path.exists(tmp):
-                                os.unlink(tmp)
-                        self._index = kept_index
-                        self._index_read_at = self._index_size()
-                return pruned
-
-            if isinstance(getattr(self.log, "index_path", None), Path):
-                self.log.index_path.parent.mkdir(parents=True, exist_ok=True)
-                with advisory_lock(self.log.index_path.with_name(self.log.index_path.name + ".lock")):
-                    index_pruned = _compact_index_file()
-            else:
-                index_pruned = _compact_index_file()
-
-            budget_victims = [
-                (tuple(row[col] for col in TABLES["budget_scopes"].key), row.get("session_id"))
-                for row in self.stored["budget_scopes"].values()
-                if _is_gone(row.get("session_id"))
-            ]
-            if budget_victims:
-                gone_rows = []
-                for key, _sid in budget_victims:
-                    self._unlink("budget_scopes", key)
-                    gone_rows.append({"t": "budget_scopes", "gone": list(key)})
-                self.log.append_global(gone_rows)
-            return {"index_pruned": index_pruned, "budget_scopes_pruned": len(budget_victims)}
+            self._follow_global()
+            known = set(self._held)
+        for session_id in dict.fromkeys((*known, *found)):
+            self.ensure_session(session_id)
+            if session_id not in known:
+                # The lock is not fair: without a pause this loop takes it again before a waiting request does.
+                time.sleep(0.0005)
 
     def require_transaction(self) -> None:
         if not self._in_transaction:
-            raise RuntimeError("run state changes only inside a transaction, so that they reach the log")
+            raise RuntimeError("run state changes only inside a transaction, so that it reaches the record")
+
+    @property
+    def asks_for_locks(self) -> bool:
+        return self._in_transaction
+
+    def before_commit(self, step: Callable[[], None]) -> None:
+        """Run ``step`` at the end of this transaction. What it writes of the conversation is part of it."""
+        self.require_transaction()
+        self._before_commit.append(step)
+
+    def after_commit(self, step: Callable[[], None]) -> None:
+        """Run ``step`` when this transaction is written and its locks are free."""
+        self.require_transaction()
+        self._after.append(step)
+
+    def current(self, table: str, equals: dict, where, *, changing: bool = False) -> list[dict]:
+        """The rows that match, as every process left them.
+
+        Inside a transaction the conversations of the rows it asks for by name
+        or changes are locked first, and the question is asked again of what
+        another process left there. A question about the state of all rows,
+        such as every queued Job, locks none: what is then changed is looked
+        at again by the change.
+        """
+        if table in GLOBAL_TABLES:
+            # Revisions never change. What is left of a budget is computed from the row that is read.
+            if self._in_transaction and (changing or table == "budget_scopes"):
+                self._take_global()
+            elif self._global_lock is None:
+                self._follow_global()
+            rows = list(self.matching(table, equals, where))
+            if rows or not self._in_transaction or self._global_lock is not None:
+                return rows
+            # It is about to be added: no other process may add it meanwhile.
+            self._take_global()
+            return list(self.matching(table, equals, where))
+        if not self._in_transaction or not (changing or _NAMES.intersection(equals)):
+            return list(self.matching(table, equals, where))
+        while True:
+            rows = list(self.matching(table, equals, where))
+            sessions = {self._session_of(table, row) for row in rows}
+            if isinstance(equals.get("session_id"), str):
+                sessions.add(equals["session_id"])
+            if not rows and isinstance(execution := equals.get("execution_id") or equals.get("job_id"), str):
+                sessions.add(self._session_of(table, {"execution_id": execution}))
+            new = sorted(session for session in sessions if session is not None and session not in self._writes)
+            if not any([self._take(session_id) for session_id in new]):
+                return rows
 
     # The rows
 
@@ -882,7 +426,7 @@ class RunTables:
         row = {column: _plain(values[column]) if column in values else default
                for column, default in spec.columns.items()}
         if spec.generated:
-            column = spec.key[0]
+            column = spec.generated
             if row[column] is None:
                 row[column] = self._next_sequence.get(table, 1)
             self._next_sequence[table] = max(self._next_sequence.get(table, 1), row[column] + 1)
@@ -897,13 +441,19 @@ class RunTables:
     def _remember(self, table: str, key: tuple, before: dict | None, added: dict | None = None) -> None:
         self._undo.append((table, key, before))
         event = before if before is not None else added
-        if (table in LOGGED_TABLES or table in GLOBAL_TABLES
-                or (table == "execution_events" and event is not None and event["kind"] in LOGGED_EVENT_KINDS)):
+        if table not in MEMORY_TABLES or (event is not None and event["kind"] in LOGGED_EVENT_KINDS):
             # The latest change goes last, and a removed row still names its session.
             earlier = self._changed.pop((table, key), None)
             self._changed[(table, key)] = before if before is not None else earlier
 
     def add_row(self, table: str, values: dict, on_conflict: str) -> dict | None:
+        if table in GLOBAL_TABLES:
+            self._take_global()
+        elif table not in MEMORY_TABLES or values.get("kind") in LOGGED_EVENT_KINDS:
+            session_id = self._session_of(table, values)
+            if session_id is None:
+                raise RowConflict(f"FOREIGN KEY constraint failed: {table} names an execution that is not there")
+            self._take(session_id, create=True)
         row = self._complete(table, values)
         self._check_required(table, row)
         conflicts = self._conflicts(table, row)
@@ -939,127 +489,113 @@ class RunTables:
         key = tuple(row[column] for column in TABLES[table].key)
         self._remember(table, key, self._unlink(table, key))
 
-    def _roll_back(self) -> None:
-        for table, key, before in reversed(self._undo):
-            self._unlink(table, key)
-            if before is not None:
-                self._link(table, key, before)
-
-    # Reading a session in
+    # Reading what the records hold
 
     def ensure_session(self, session_id: str) -> None:
+        """Bring the runs of a conversation into memory as every process left them.
+
+        When nobody wrote the record since, that costs a look at two files.
+        """
+        self._check_order()
         with self.lock:
-            self._asked_at[session_id] = time.time()
-            if session_id in self._loaded:
-                return
-            batches = list(self.log.read(session_id))
-            self._loaded.add(session_id)
-            from openprogram.state.store.session.session_store.shared import opening_call
-            self._loaded_by[session_id] = opening_call("/runtime/execution/store/")
-            self._fold_batches(batches)
+            if session_id not in self._writes:
+                self._follow(session_id)
 
     def ensure_execution(self, execution_id: str) -> None:
-        """Bring an execution into memory, wherever it was written.
-
-        A scheduled run's own process creates its execution in a session this
-        process may have loaded already, so a lookup that misses reads what
-        that process added (:meth:`take_up_other_process_turns`)."""
+        """Bring an execution into memory, wherever it was written."""
+        self._check_order()
         with self.lock:
             row = self.stored["executions"].get((execution_id,))
-            if row is not None:
-                self._asked_at[row["session_id"]] = time.time()
-                return
-            session_id = self._index.get(execution_id) or self._read_newer_index().get(execution_id)
-        if session_id is None:
+            session_id = self.records.session_of(execution_id) if row is None else row["session_id"]
+            if session_id is not None and session_id not in self._writes:
+                self._follow(session_id)
+
+    def _check_order(self) -> None:
+        if not self._writes and this_thread_writes():
+            raise RuntimeError("the run tables are asked inside the write of a conversation, which waits for this lock "
+                               "while a transaction of the run tables waits for that write")
+
+    def _follow(self, session_id: str) -> None:
+        """Take in what changed in a record since it was read."""
+        held = self._held.get(session_id)
+        content = self.records.content_of(session_id)
+        if held is not None and content is not None and content == held.content:
+            held.asked_at = time.time()
             return
-        if session_id not in self._loaded:
-            self.ensure_session(session_id)
-        else:
-            self.take_up_other_process_turns(session_id)
+        found = None if content is None else self.records.read(session_id, _KEPT, 0 if held is None else held.seen)
+        if found is None:
+            if held is not None:
+                self._drop(session_id)      # its owner deleted it
+            return
+        if held is None:
+            held = self._held[session_id] = _Held()
+            held.opened_by = _opening_call()
+        held.seen, rows = found
+        held.asked_at = time.time()
+        # Windows brings the times of a file that is open up to date only now and then.
+        held.content = None if os.name == "nt" else content
+        self._fold(rows)
 
-    def _read_newer_index(self) -> dict[str, str]:
-        """Tail-read lines added to the index by other processes since the last read."""
-        if hasattr(self.log, "read_since"):
-            self._index = self.log.read_index()
-            return self._index
-        size = self._index_size()
-        if size < self._index_read_at:
-            self._index, self._index_read_at = self.log.read_index_from(0)
-        elif size > self._index_read_at:
-            delta, new_offset = self.log.read_index_from(self._index_read_at)
-            if delta:
-                self._index.update(delta)
-            self._index_read_at = new_offset
-        return self._index
+    def _fold(self, rows: Iterable[tuple[str, str, Any]]) -> None:
+        for table, name, value in rows:
+            spec = TABLES[table]
+            if value is None:
+                texts = [name] if len(spec.key) == 1 else loads(name)
+                self._unlink(table, tuple(int(text) if column == spec.generated else text
+                                          for column, text in zip(spec.key, texts, strict=True)))
+                continue
+            self._apply(table, {column: decode(cell) for column, cell in value.items()})
 
-    def _index_size(self) -> int:
-        try:
-            return self.log.index_path.stat().st_size
-        except OSError:
-            return 0
+    def _apply(self, table: str, values: dict) -> None:
+        """Hold a row as it is stored. What a newer version added to it is left out."""
+        spec = TABLES[table]
+        row = self._complete(table, {column: value for column, value in values.items() if column in spec.columns})
+        key = tuple(row[column] for column in spec.key)
+        if self.stored[table].get(key) == row:
+            return
+        for holder in self._conflicts(table, row):
+            self._unlink(table, holder)
+        self._link(table, key, row)
+
+    def _follow_global(self) -> None:
+        """Take in the lines other processes added to ``revisions.jsonl``, or the whole of it when it was written anew."""
+        content, end = self._global
+        now = self.records.global_content()
+        if now == content:
+            return
+        anew = content is not None and (now is None or now[0] != content[0] or now[1] < end)
+        end, rows = self.records.read_global(0 if anew else end)
+        kept: set[tuple[str, tuple]] = set()
+        for line in rows:
+            table = line.get("t")
+            if table not in GLOBAL_TABLES:
+                continue        # the rows of a table that is no longer there
+            key = tuple(line["gone"]) if "gone" in line else tuple(line["r"][column] for column in TABLES[table].key)
+            if "gone" in line:
+                kept.discard((table, key))
+                self._unlink(table, key)
+            else:
+                kept.add((table, key))
+                self._apply(table, {column: decode(cell) for column, cell in line["r"].items()})
+        if anew:
+            for table in GLOBAL_TABLES:
+                for key in [key for key in self.stored[table] if (table, key) not in kept]:
+                    self._unlink(table, key)
+        self._global = now, end
+
+    def opened_by(self) -> dict[str, str]:
+        """Each conversation whose runs are in memory, with the call that first asked for them."""
+        with self.lock:
+            return {session_id: held.opened_by for session_id, held in self._held.items()}
 
     def forget_session(self, session_id: str) -> None:
-        """Drop a session's rows from memory; its log still has them.
-
-        A deleted session has no log left, and whatever was unfinished in it
-        went with it, so its marker goes too.
-        """
+        """Drop a conversation's runs from memory; its record still has them."""
         with self.lock:
-            self._delete_session_rows(session_id)
-            self._loaded.discard(session_id)
-            self._loaded_by.pop(session_id, None)
-            self._asked_at.pop(session_id, None)
-            if self.log.session_gone(session_id):
-                self.log.set_active(session_id, False)
+            self._drop(session_id)
 
-    def take_up_other_process_turns(self, session_id: str) -> None:
-        """Read what another process wrote for its turns here since this process loaded them.
-
-        A log is read once, so a turn that was running in a scheduled run's own
-        process when its session was loaded would look unfinished from then on,
-        and a turn that process started after the load would not be seen at all.
-        Both are read in: the unfinished turns another process holds, and every
-        execution and run the log has that this process does not.
-        """
-        from ..process_owner import owned_by_another_process
-
-        batches = list(self.log.read(session_id))
-        ended = {status.value for status in TERMINAL_EXECUTION_STATUSES}
-        with self.lock:
-            if session_id not in self._loaded:
-                return
-            theirs = {
-                row["execution_id"] for row in self.matching("executions", {"session_id": session_id}, None)
-                if row["status"] not in ended
-                and owned_by_another_process(json.loads(row["owner_lease_json"] or "{}"))
-            }
-            # Rows this process wrote are in memory already; what is missing was written elsewhere.
-            unseen = {line["r"]["execution_id"] for rows in batches for line in rows
-                      if line.get("t") == "executions" and line.get("r")
-                      and (line["r"]["execution_id"],) not in self.stored["executions"]}
-            new_runs = {line["r"]["run_id"] for rows in batches for line in rows
-                        if line.get("t") == "runs" and line.get("r")
-                        and (line["r"]["run_id"],) not in self.stored["runs"]}
-            if theirs or unseen or new_runs:
-                for rows in batches:
-                    for line in rows:
-                        if (_line_execution(line) in theirs | unseen
-                                or (line.get("t") == "runs" and _line_run(line) in new_runs)):
-                            self._apply(line)
-            for execution_id in unseen:
-                self._index.setdefault(execution_id, session_id)
-            self._update_active({session_id})
-
-    def recorded_ending(self, session_id: str, execution_id: str) -> dict | None:
-        """The last row of an execution's log lines in a terminal state, if any."""
-        ended = {status.value for status in TERMINAL_EXECUTION_STATUSES}
-        found = None
-        for rows in self.log.read(session_id):
-            for line in rows:
-                if line.get("t") == "executions" and _line_execution(line) == execution_id \
-                        and (line.get("r") or {}).get("status") in ended:
-                    found = line["r"]
-        return None if found is None else {name: _decode(value) for name, value in found.items()}
+    def _drop(self, session_id: str) -> None:
+        self._delete_session_rows(session_id)
+        self._held.pop(session_id, None)
 
     def _delete_session_rows(self, session_id: str) -> None:
         owned = {row["execution_id"] for row in self.matching("executions", {"session_id": session_id}, None)}
@@ -1073,29 +609,28 @@ class RunTables:
                     break
 
     def forget_finished_sessions(self, idle_seconds: float, *, now: float | None = None) -> int:
-        """Free the memory of sessions with nothing unfinished that have been quiet this long.
+        """Free the memory of conversations with nothing unfinished that have been quiet this long.
 
         Quiet means neither written nor asked for: the Job runner asks about
-        every finished Job each pass, and a session dropped between two of
-        its passes was read from its log again on each one.
+        every finished Job each pass, and a conversation dropped between two of
+        its passes was read from its record again on each one.
         """
         cutoff = (time.time() if now is None else now) - idle_seconds
-        ended = {status.value for status in TERMINAL_EXECUTION_STATUSES}
         with self.lock:
             if self._in_transaction:
                 return 0
-            newest: dict[str, float] = {}
+            newest: dict[str, float] = dict.fromkeys(self._held, 0.0)
             unfinished: set[str] = set()
             for row in self.stored["executions"].values():
                 newest[row["session_id"]] = max(newest.get(row["session_id"], 0.0), row["updated_at"])
-                if row["status"] not in ended or row["ending_owed"] is not None:
+                if row["status"] not in ENDED or row["ending_owed"] is not None:
                     unfinished.add(row["session_id"])
             quiet = [session_id for session_id, updated in newest.items()
                      if session_id not in unfinished and updated < cutoff
-                     and self._asked_at.get(session_id, 0.0) < cutoff
+                     and (session_id not in self._held or self._held[session_id].asked_at < cutoff)
                      and not self._owes_a_restart_answer(session_id)]
             for session_id in quiet:
-                self.forget_session(session_id)
+                self._drop(session_id)
             self._trim_memory_events()
             return len(quiet)
 
@@ -1117,179 +652,235 @@ class RunTables:
             self._unlink("execution_events", key)
         return len(victims)
 
-    def _fold_batches(self, batches: Iterable[list[dict]]) -> None:
-        for rows in batches:
-            for row in rows:
-                self._apply(row)
-
-    def _apply(self, line: dict) -> None:
-        table = line.get("t")
-        spec = TABLES.get(table)
-        if spec is None:
-            return
-        if "gone" in line:
-            columns = spec.key if len(line["gone"]) == len(spec.key) else OLDER_LOG_KEYS[table]
-            for row in list(self.matching(table, dict(zip(columns, line["gone"], strict=True)), None)):
-                self._unlink(table, tuple(row[name] for name in spec.key))
-            return
-        values = {name: _decode(value) for name, value in (line.get("r") or {}).items() if name in spec.columns}
-        row = self._complete(table, values)
-        for key in self._conflicts(table, row):
-            self._unlink(table, key)
-        self._link(table, tuple(row[column] for column in spec.key), row)
-
     # Writing
 
     @contextmanager
-    def transaction(self) -> Iterator[TableHandle]:
+    def transaction(self, *, durable: bool = True) -> Iterator[TableHandle]:
+        """One change of the tables: written whole or not at all, with the messages this thread writes meanwhile.
+
+        Those come from a caller that took the conversation lock before. One
+        that is not ``durable`` reaches the disk within a second and the
+        catalog later: for what is done again when a power failure takes it.
+        """
+        if this_thread_writes():
+            raise RuntimeError("a change of the run tables began inside the write of a conversation; begin it before")
+        after: list[Callable[[], None]] = []
         with self.lock:
             if self._in_transaction:
                 raise RuntimeError("a transaction is already open")
-            self._in_transaction = True
-            self._undo, self._changed = [], {}
+            self._in_transaction, self._durable = True, durable
+            self._undo, self._changed, self._writes = [], {}, {}
+            self._before_commit, self._after = [], after
             try:
                 yield self.handle
+                for step in self._before_commit:
+                    step()
                 tables = {table for table, _key in self._changed}
-                touched = self._write_changes()
+                self._write_changes()
+                self._commit()
             except BaseException:
                 self._roll_back()
                 raise
             finally:
                 self._in_transaction = False
-                self._undo, self._changed = [], {}
-            self._update_active(touched)
+                self._undo, self._changed, self._writes = [], {}, {}
+                self._before_commit, self._after = [], []
             if len(self.stored["execution_events"]) > MAX_MEMORY_EXECUTION_EVENTS:
                 self._trim_memory_events()
+        # The rows are committed. Bringing them to the disk takes milliseconds, in which others may read them.
+        failure: Exception | None = None
+        for step in after:
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001 - one record that fails keeps no other from the disk
+                failure = failure or error
         if tables:
-            # Only this process writes the run tables, so this is every
-            # change: the job dispatcher and reconciler wait on it.
+            # The job dispatcher and reconciler wait on it.
             from openprogram.host._platform import changes
             changes.signal("run_tables", *sorted(tables))
+        if failure is not None:
+            raise failure
 
-    def _session_of(self, table: str, key: list, values: dict | None) -> str | None:
-        if values is not None and values.get("session_id"):
-            return str(values["session_id"])
-        if table == "runs":
-            found = self.stored["runs"].get((key[0],))
-            return str(found["session_id"]) if found else None
-        execution_id = (values or {}).get("execution_id") or (values or {}).get("job_id") or key[0]
+    def _take(self, session_id: str, *, create: bool = False) -> bool:
+        """Make the record of a conversation part of this transaction. Whether its rows may be others now."""
+        if session_id in self._writes:
+            return False
+        self._follow(session_id)
+        held = self._held.get(session_id)
+        if held is None and not create:
+            return False
+        writing = self.records.writing(session_id, self._after, durable=self._durable)
+        write = writing.__enter__()
+        self._writes[session_id] = writing, write
+        if held is None:
+            held = self._held[session_id] = _Held()
+            held.opened_by = _opening_call()
+        self._fold(write.rows_after(_KEPT, held.seen))
+        held.seen, held.content, held.asked_at = write.stamp - 1, None, time.time()
+        return True
+
+    def _take_global(self) -> None:
+        if self._global_lock is None:
+            lock = self.records.global_lock()
+            lock.__enter__()
+            self._global_lock = lock
+            self._follow_global()
+
+    def _session_of(self, table: str, row: dict) -> str | None:
+        """The conversation a row belongs to."""
+        if row.get("session_id"):
+            return str(row["session_id"])
+        execution_id = row.get("execution_id") or row.get("job_id")
+        if execution_id is None:
+            run = self.stored["runs"].get((row.get("run_id"),))
+            return None if run is None else str(run["session_id"])
         found = self.stored["executions"].get((execution_id,))
-        return str(found["session_id"]) if found else self._index.get(str(execution_id))
+        return str(found["session_id"]) if found is not None else self.records.session_of(str(execution_id))
 
-    def _write_changes(self) -> set[str]:
-        if not self._changed:
-            return set()
-        if _process_only_reads:
-            raise RuntimeError(
-                "this process does not own the run tables; attempted to change "
-                + ", ".join(sorted({table for table, _ in self._changed}))
-            )
-        by_session: dict[str, list[dict]] = {}
-        touched: set[str] = set()
-        new_executions: list[tuple[str, str]] = []
+    def _asked_by(self, execution_id: str | None) -> str | None:
+        """The message a run answers."""
+        anchor = self.stored["execution_inputs"].get((execution_id,))
+        return None if anchor is None else anchor["user_message_id"]
+
+    def _write_changes(self) -> None:
         for (table, key), before in self._changed.items():
-            found = self.stored[table].get(key)
-            later = LATER_COLUMNS.get(table, ())
-            values = None if found is None else {
-                name: _encode(value) for name, value in found.items() if value is not None or name not in later}
-            line = {"t": table, "gone": list(key)} if values is None else {"t": table, "r": values}
-            session_id = _GLOBAL if table in GLOBAL_TABLES else self._session_of(table, list(key), values if values is not None else before)
-            if session_id is None:
+            row = self.stored[table].get(key)
+            if table in GLOBAL_TABLES:
                 continue
-            by_session.setdefault(session_id, []).append(line)
-            if table == "execution_events":
-                touched.add(session_id)
-            if table == "executions":
-                touched.add(session_id)
-                if key[0] not in self._index:
-                    new_executions.append((key[0], session_id))
-        for session_id, rows in by_session.items():
-            if session_id == _GLOBAL:
-                self.log.append_global(rows)
-            else:
-                self.log.append(session_id, rows)
-        added_index: list[str] = []
+            session_id = self._session_of(table, row if row is not None else before or {})
+            if session_id is None:
+                raise RuntimeError(f"{table} {key} belongs to no conversation")
+            self._take(session_id, create=True)
+            write = self._writes[session_id][1]
+            write.put(table, row_key(key), None if row is None else _stored_form(table, row),
+                      asked_by=self._asked_by(row["execution_id"]) if row is not None and table in WITH_TEXT else None)
+            if table == "executions" and row is not None and row["status"] != "queued":
+                # A run is admitted before the message it answers is written.
+                message = self._asked_by(key[0])
+                if message:
+                    write.belongs(("execution_agent_turn_inputs",), row_key(key), message)
+
+    def _commit(self) -> None:
+        lines = [{"t": table, "gone": list(key)} if (row := self.stored[table].get(key)) is None else
+                 {"t": table, "r": {column: encode(value) for column, value in row.items()}}
+                 for table, key in self._changed if table in GLOBAL_TABLES]
+        if lines:
+            self.records.append_global(lines)
+        written: list[str] = []
         try:
-            if new_executions:
-                add_many = getattr(self.log, "add_many_to_index", None)
-                if callable(add_many):
-                    add_many(new_executions)
-                    for execution_id, session_id in new_executions:
-                        self._index[execution_id] = session_id
-                        added_index.append(execution_id)
-                else:
-                    for execution_id, session_id in new_executions:
-                        self.log.add_to_index(execution_id, session_id)
-                        self._index[execution_id] = session_id
-                        added_index.append(execution_id)
+            while self._writes:
+                session_id = next(iter(self._writes))
+                writing, write = self._writes.pop(session_id)
+                writing.__exit__(None, None, None)
+                written.append(session_id)
+                self._held[session_id].seen = write.stamp
         except BaseException:
-            for execution_id in added_index:
-                self._index.pop(execution_id, None)
+            for session_id in written:
+                # It is written and stays; what is taken back in memory is read again.
+                self._held[session_id].seen, self._held[session_id].content = 0, None
+            if lines:
+                self._take_back_global()
             raise
-        return touched
+        self._release_global(read=bool(lines))
+
+    def _take_back_global(self) -> None:
+        first: dict[tuple[str, tuple], dict | None] = {}
+        for table, key, before in self._undo:
+            if table in GLOBAL_TABLES:
+                first.setdefault((table, key), before)
+        self.records.append_global([
+            {"t": table, "gone": list(key)} if row is None else
+            {"t": table, "r": {column: encode(value) for column, value in row.items()}}
+            for (table, key), row in first.items()])
+
+    def _release_global(self, *, read: bool) -> None:
+        """``read``: this process added lines, and has their rows in memory."""
+        lock, self._global_lock = self._global_lock, None
+        if lock is None:
+            return
+        try:
+            if read:
+                content = self.records.global_content()
+                self._global = content, content[1] if content is not None else 0
+        finally:
+            lock.__exit__(None, None, None)
+
+    def _roll_back(self) -> None:
+        """Take back what the transaction did, in the records and then in memory."""
+        error = sys.exc_info()
+        try:
+            for writing, _write in self._writes.values():
+                try:
+                    writing.__exit__(*error)
+                except BaseException as again:  # noqa: BLE001 - the block raises what it was left with
+                    if again is not error[1]:
+                        _log.warning("a write of run rows was not taken back cleanly", exc_info=True)
+        finally:
+            self._release_global(read=False)
+            for table, key, before in reversed(self._undo):
+                self._unlink(table, key)
+                if before is not None:
+                    self._link(table, key, before)
+
+    # Upkeep
+
+    def compact_global(self) -> int:
+        """Drop the budget scopes of deleted conversations and the superseded lines of ``revisions.jsonl``. Lines dropped."""
+        with self.lock:
+            if self._in_transaction:
+                return 0
+            self._take_global()
+            try:
+                for key in [key for key, row in self.stored["budget_scopes"].items()
+                            if row["session_id"] and self.records.session_gone(row["session_id"])]:
+                    self._unlink("budget_scopes", key)
+                _end, lines = self.records.read_global()
+                rows = [{"t": table, "r": {column: encode(value) for column, value in row.items()}}
+                        for table in sorted(GLOBAL_TABLES) for row in self.stored[table].values()]
+                if len(rows) * 2 < len(lines):  # Most are superseded.
+                    self.records.rewrite_global(iter(rows))
+                    self._global = None, 0
+                    return len(lines) - len(rows)
+                return 0
+            finally:
+                self._release_global(read=False)
+                self._follow_global()
 
     def _owes_a_restart_answer(self, session_id: str) -> bool:
         """A restart intent nothing answered; the next process must read it at start."""
         owned = {row["execution_id"] for row in self.matching("executions", {"session_id": session_id}, None)}
         events = list(self.matching("execution_events", {
-            "execution_id": owned, "kind": [_RESTART_REQUESTED, _RESTART_SETTLED],
+            "execution_id": owned, "kind": [RESTART_REQUESTED, RESTART_SETTLED],
         }, None))
         answered = {json.loads(event["payload_json"]).get("request_sequence")
-                    for event in events if event["kind"] == _RESTART_SETTLED}
-        return any(event["kind"] == _RESTART_REQUESTED and event["sequence"] not in answered for event in events)
-
-    def _update_active(self, sessions: set[str]) -> None:
-        ended = {status.value for status in TERMINAL_EXECUTION_STATUSES}
-        for session_id in sessions:
-            # An ending not yet applied to the conversation is unfinished too:
-            # the next process reads only marked sessions when it starts.
-            unfinished = any(row["status"] not in ended or row["ending_owed"] is not None
-                             for row in self.matching("executions", {"session_id": session_id}, None))
-            active = unfinished or self._owes_a_restart_answer(session_id)
-            # Another process may still hold rows of a session deleted here.
-            self.log.set_active(session_id, active and not self.log.session_gone(session_id))
+                    for event in events if event["kind"] == RESTART_SETTLED}
+        return any(event["kind"] == RESTART_REQUESTED and event["sequence"] not in answered for event in events)
 
 
-def log_for_path(path: Path) -> RunLogFiles:
-    """The profile's path logs into its sessions; a scratch path keeps its own files."""
-    from openprogram.state.paths import get_run_state_path
-    from openprogram.state.relational import configured_relational_dialect
-
-    use_rel = (
-        configured_relational_dialect() == "postgres"
-        or os.environ.get("OPENPROGRAM_EXECUTION_RELATIONAL", "").strip().lower() in {"1", "true", "yes", "on"}
-    )
-    if use_rel:
-        root = Path(path).parent if Path(path).resolve() == get_run_state_path().resolve() else Path(path).with_suffix(".runs")
-        return RelationalRunLog(root)
-    if Path(path).resolve() == get_run_state_path().resolve():
-        return SessionRunLog(Path(path).parent)
-    return RunLogFiles(Path(path).with_suffix(".runs"))
-
-
-_process_only_reads = False
-
-
-def this_process_only_reads_run_tables() -> None:
-    """A subprocess has a read-only view; its progress goes in its own log."""
-    global _process_only_reads
-    _process_only_reads = True
-
-
-def process_only_reads_run_tables() -> bool:
-    return _process_only_reads
+def _stored_form(table: str, row: dict) -> dict:
+    """A row as its record holds it: the columns that say something other than their default."""
+    defaults = TABLES[table].columns
+    return {column: encode(value) for column, value in row.items() if value != defaults[column]}
 
 
 _tables_by_root: "weakref.WeakValueDictionary[str, RunTables]" = weakref.WeakValueDictionary()
 _tables_lock = threading.Lock()
 
 
-def tables_for(log: RunLogFiles) -> RunTables:
-    """The one set of tables a process keeps for a log."""
-    key = f"{type(log).__name__}:{log.root.resolve()}"
+def tables_for(records: RunRecords) -> RunTables:
+    """The one set of tables a process keeps for a folder of records."""
+    key = str(records.root.resolve())
     with _tables_lock:
         tables = _tables_by_root.get(key)
         if tables is None:
-            tables = RunTables(log)
-            _tables_by_root[key] = tables
+            tables = _tables_by_root[key] = RunTables(records)
         return tables
+
+
+def all_tables() -> list[RunTables]:
+    """The tables this process has, for what looks at its memory."""
+    return list(_tables_by_root.values())
+
+
+__all__ = ["GLOBAL_TABLES", "LOGGED_EVENT_KINDS", "LOGGED_TABLES", "MEMORY_TABLES", "RowConflict", "RunRecords", "RunTables",
+           "TableHandle", "all_tables", "records_for", "tables_for"]

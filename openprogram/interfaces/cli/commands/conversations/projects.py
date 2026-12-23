@@ -28,8 +28,9 @@ def _cmd_list(*, include_all: bool = False, as_json: bool = False) -> int:
     projects = ps.list_projects()
     if not include_all:
         projects = [p for p in projects if not p.hidden]
+    owned = ps.conversations_by_project()
     if as_json:
-        emit_json({"projects": [p.to_dict() for p in projects]})
+        emit_json({"projects": [{**p.to_dict(), "session_ids": owned.get(p.id, [])} for p in projects]})
         return 0
     if not projects:
         print("No projects.")
@@ -38,7 +39,7 @@ def _cmd_list(*, include_all: bool = False, as_json: bool = False) -> int:
         [
             p.id,
             p.name + (" *" if p.is_default else ""),
-            str(len(p.session_ids)),
+            str(len(owned.get(p.id, ()))),
             p.location_state if not p.hidden else f"hidden ({p.location_state})",
             p.path,
         ]
@@ -56,14 +57,14 @@ def _cmd_show(project_id: str, *, as_json: bool = False) -> int:
         return emit_error(f"Project {project_id!r} not found", as_json=as_json)
     settings = ps.load_project_settings(project_id)
     if as_json:
-        emit_json({**proj.to_dict(), "settings": settings})
+        emit_json({**proj.to_dict(), "session_ids": ps.conversation_ids(proj.id), "settings": settings})
         return 0
     print(f"ID:          {proj.id}")
     print(f"Name:        {proj.name}{' (default)' if proj.is_default else ''}")
     print(f"Path:        {proj.path or '-'}")
     print(f"Machine:     {proj.machine_id}")
     print(f"State:       {proj.location_state}{' (hidden)' if proj.hidden else ''}")
-    print(f"Sessions:    {len(proj.session_ids)}")
+    print(f"Sessions:    {len(ps.conversation_ids(proj.id))}")
     if proj.description:
         print(f"Description: {proj.description}")
     if proj.source_folders:

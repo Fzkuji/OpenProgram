@@ -1,37 +1,13 @@
 import { agentSettingsMoved, requestAgentSettings } from "@/lib/agents/agent-settings-request";
 import { adoptBranchIdentity, adoptStoredControls } from "@/lib/agents/branch-settings";
-/**
- * Provider / agent-settings data layer.
- *
- * `useWS` / `conversations.ts` / `chat-handlers.ts` / the React topbar
- * all import the exports directly — nothing here lives on `window`.
- *
- * Imported for side effects by `useWS`.
- */
+/** Reads the model settings of conversations into the store. */
 
 import { useSessionStore, type AgentBadgeInfo } from "@/lib/session-store";
 import { writeSessionUiSnapshot } from "@/lib/session-store/session-ui-snapshot";
-import { runtimeState, THINKING_CONFIG_CHANGED, type ThinkingConfig } from "./state";
-
-interface AgentSide {
-  provider?: string;
-  model?: string;
-  session_id?: string;
-  locked?: boolean;
-  thinking?: ThinkingConfig;
-}
-
-/** Narrower view of `runtimeState._agentSettings` — the shared type keeps
- *  the sides as loose records; this file needs `.provider` / `.model`. */
-interface AgentSettings {
-  chat?: AgentSide;
-  exec?: AgentSide;
-  available?: Record<string, unknown>;
-}
 
 /* ===== Agent settings ============================================ */
 
-/** Guards the one-shot retry below; was `(window as any)._chatRetried`. */
+/** Guards the one-shot retry below. */
 let chatRetried = false;
 /** Each conversation's newest settings request; callers that share it
  *  (``requestAgentSettings``) are equally current. */
@@ -94,49 +70,18 @@ function persistAgentSettingsUiSnapshot(sid: string, data: AgentSettingsReply): 
   });
 }
 
-function applyFocusedAgentSettings(newSettings: AgentSettingsReply): void {
-  if (newSettings.chat) runtimeState._agentSettings.chat = newSettings.chat;
-  if (newSettings.exec) runtimeState._agentSettings.exec = newSettings.exec;
-
-  // Push directly to store as primary data source
-  updateAgentBadges();
-
-  const as = runtimeState._agentSettings as AgentSettings;
-  const newChatProv = (as.chat && as.chat.provider) || null;
-  const newChatModel = (as.chat && as.chat.model) || null;
-  if (
-    (runtimeState._lastChatProvider != null &&
-      newChatProv !== runtimeState._lastChatProvider) ||
-    (runtimeState._lastChatModel != null &&
-      newChatModel !== runtimeState._lastChatModel)
-  ) {
-    runtimeState._thinkingEffort = null;
-  }
-  runtimeState._lastChatProvider = newChatProv;
-  runtimeState._lastChatModel = newChatModel;
-
-  const newExecProv = (as.exec && as.exec.provider) || null;
-  const newExecModel = (as.exec && as.exec.model) || null;
-  if (
-    (runtimeState._lastExecProvider != null &&
-      newExecProv !== runtimeState._lastExecProvider) ||
-    (runtimeState._lastExecModel != null &&
-      newExecModel !== runtimeState._lastExecModel)
-  ) {
-    runtimeState._execThinkingEffort = null;
-  }
-  runtimeState._lastExecProvider = newExecProv;
-  runtimeState._lastExecModel = newExecModel;
-
-  if (as.chat && as.chat.thinking) {
-    runtimeState._thinkingConfig = as.chat.thinking;
-    // The composer's effort control redraws from it (use-thinking-effort).
-    if (typeof window !== "undefined") window.dispatchEvent(new Event(THINKING_CONFIG_CHANGED));
-  }
+/** A side the reply leaves out keeps what is shown; one without a provider
+ *  and model clears its chip (the model was disabled in Settings). */
+function applyFocusedAgentSettings({ chat, exec }: AgentSettingsReply): void {
+  const shown = (side?: AgentBadgeInfo) => side && (side.provider && side.model ? { ...side } : null);
+  useSessionStore.getState().setAgentSettings({
+    chat: shown(chat), exec: shown(exec), thinkingConfig: chat?.thinking,
+  });
 
   // Retry once if chat provider is null but exec is set — the backend
   // may still be initializing providers on first request after restart.
-  if (!newChatProv && newExecProv && !chatRetried) {
+  const now = useSessionStore.getState().agentSettings;
+  if (!(chat ?? now.chat)?.provider && (exec ?? now.exec)?.provider && !chatRetried) {
     chatRetried = true;
     setTimeout(() => {
       chatRetried = false;
@@ -163,7 +108,7 @@ export function applySessionAgentSettingsSnapshot(
   rememberSessionAgentSettings(sessionId, data);
   persistAgentSettingsUiSnapshot(sessionId, data);
   if (options?.updateFocused) {
-    const focused = useSessionStore.getState().currentSessionId ?? runtimeState.currentSessionId;
+    const focused = useSessionStore.getState().currentSessionId;
     if (!focused || sessionId === focused) {
       applyFocusedAgentSettings(data);
     }
@@ -208,7 +153,6 @@ export async function loadAgentSettings(options: SettingsReadOptions = {}): Prom
     const pendingAgent = st.activeChatKey && st.composerSettingsBySession[st.activeChatKey]?.agentInvocation;
     const sid = pendingAgent ? null : (
       st.currentSessionId
-      ?? runtimeState.currentSessionId
       ?? (st.activeChatKey && st.activeChatKey !== "__new__" ? st.activeChatKey : null));
     const read = sid ? beginSettingsRead(sid) : null;
     newSettings = await (read ? read.request : requestAgentSettings() as Promise<AgentSettingsReply>);
@@ -219,30 +163,10 @@ export async function loadAgentSettings(options: SettingsReadOptions = {}): Prom
       rememberSessionAgentSettings(sid, newSettings);
       persistAgentSettingsUiSnapshot(sid, newSettings);
     }
-    const focused = useSessionStore.getState().currentSessionId ?? runtimeState.currentSessionId;
+    const focused = useSessionStore.getState().currentSessionId;
     if (sid && focused && sid !== focused) return;
   } catch {
     return;
   }
   applyFocusedAgentSettings(newSettings);
 }
-
-export function updateAgentBadges(): void {
-  const as = runtimeState._agentSettings as AgentSettings;
-  if (!as) return;
-  try {
-    const chatValid = as.chat?.provider && as.chat?.model;
-    const execValid = as.exec?.provider && as.exec?.model;
-    // null (not undefined) so a now-disabled model CLEARS its chip —
-    // the store treats undefined as "keep previous".
-    useSessionStore.getState().setAgentSettings({
-      chat: chatValid ? { ...as.chat } : null,
-      exec: execValid ? { ...as.exec } : null,
-    });
-  } catch {
-    /* ignore — store not ready yet */
-  }
-}
-
-/* No `window.*` bridges: this module generates no inline `onclick=`
-   markup, and every consumer imports the exports directly. */

@@ -10,33 +10,31 @@ installLoader();
 const { acceptSessionLoad } = await import("../../lib/runtime-bridge/session/session-load.ts");
 const { registerSessionHistory, staleHistoryRead } = await import("../../lib/chat/history/session-history.ts");
 
-// Execute the actual direct statements in the WS session_loaded case. Other
-// cases and asynchronous branch/settings refreshes do not acknowledge loading.
+// Runs the source of the session_loaded handler; what it does after the
+// acknowledgement (run state, folders, questions) is stubbed.
 function sessionLoadedEntry(notify, loadSessionData) {
-  const source = readFileSync(new URL("../../lib/net/ws/use-ws.ts", import.meta.url), "utf8");
-  const file = ts.createSourceFile("use-ws.ts", source, ts.ScriptTarget.Latest, true);
-  let clause;
+  const source = readFileSync(new URL("../../lib/net/ws/frames/transcripts.ts", import.meta.url), "utf8");
+  const file = ts.createSourceFile("transcripts.ts", source, ts.ScriptTarget.Latest, true);
+  let handler;
+  let apply;
   function visit(node) {
-    if (ts.isCaseClause(node) && ts.isStringLiteral(node.expression) && node.expression.text === "session_loaded") clause = node;
+    if (ts.isPropertyAssignment(node) && node.name.getText(file) === "session_loaded") handler = node.initializer;
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "applySessionLoad") apply = node;
     ts.forEachChild(node, visit);
   }
   visit(file);
-  assert.ok(clause);
-  // The case owns a lexical block. Run its guards and local declarations
-  // together with the ACK, excluding only nested refresh blocks.
-  const [body] = clause.statements;
-  assert.ok(ts.isBlock(body));
-  const statements = body.statements.filter(node => !ts.isBlock(node))
-    .map(node => node.getText(file)).join("\n");
-  const code = ts.transpileModule(`(function(d) { ${statements} })`, {
+  assert.ok(handler && apply);
+  const code = ts.transpileModule(`${apply.getText(file)}\n(${handler.getText(file)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  return vm.runInNewContext(code, {
-    loadSessionData, staleHistoryRead, acceptSessionLoad, socket: {},
-    notifyDesktopSessionLoaded: notify,
-    clearTimeout() {}, historyDeadline: undefined,
-    recovery: undefined, // This extracted handler test has no connection-owned recovery.
+  const nothing = () => {};
+  const run = vm.runInNewContext(code, {
+    asOneWrite: (work) => work(), loadSessionData, staleHistoryRead, acceptSessionLoad, notifyDesktopSessionLoaded: notify,
+    acceptRunFrame: nothing, runFrameStillCurrent: nothing, observeAdmission: nothing,
+    reconcileAfterSessionLoad: nothing, readOpenQuestions: nothing,
   });
+  const connection = { socket: {}, conversationAnswered: nothing };
+  return (data) => run({ type: "session_loaded", data }, connection);
 }
 
 test("WS session_loaded notifies Desktop only after transcript loading", () => {

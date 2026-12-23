@@ -7,7 +7,6 @@ installLoader({
   stubs: { "@/lib/i18n": STUBS.i18n },
 });
 
-const { runtimeState } = await import("../../../lib/runtime-bridge/state.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const {
   rememberChannelRollback,
@@ -23,17 +22,7 @@ const {
 
 describe("channel binding store sync and rollback", () => {
   test("eviction updates store-only sidebar sessions and failure rolls back cleanly", () => {
-    runtimeState.conversations = {
-      active_chat: {
-        id: "active_chat",
-        title: "Active",
-        channel: "telegram",
-        account_id: "work",
-        peer: "bob",
-        peer_display: "Bob",
-      },
-    };
-    runtimeState.currentSessionId = "active_chat";
+    useSessionStore.setState({ currentSessionId: "active_chat" });
     useSessionStore.getState().setConversations([
       {
         id: "active_chat",
@@ -53,7 +42,7 @@ describe("channel binding store sync and rollback", () => {
       },
     ]);
 
-    // 1. Eviction arrives for a conversation not loaded in runtimeState.conversations.
+    // 1. Eviction arrives for a conversation that is not open.
     applyConversationChannelState("evicted_sidebar_only", {
       channel: null,
       account_id: null,
@@ -85,12 +74,8 @@ describe("channel binding store sync and rollback", () => {
     assert.ok(snap);
     applyConversationChannelState("active_chat", snap);
 
-    const restoredConv = runtimeState.conversations.active_chat;
     const restoredSummary = useSessionStore.getState().conversations.active_chat;
-    assert.equal(restoredConv.channel, "telegram");
-    assert.equal(restoredConv.account_id, "work");
-    assert.equal(restoredConv.peer, "bob");
-    assert.equal(restoredConv.peer_display, "Bob");
+    assert.equal(restoredSummary.account_id, "work");
     assert.equal(restoredSummary.channel, "telegram");
     assert.equal(restoredSummary.peer, "bob");
     assert.equal(restoredSummary.peer_display, "Bob");
@@ -129,13 +114,14 @@ describe("channel binding store sync and rollback", () => {
     assert.deepEqual(drainAllChannelRollbacks(), []);
 
     // readConversationChannelState normalizes object peers too.
-    runtimeState.conversations.obj_peer = {
+    useSessionStore.getState().upsertConversation({
+      title: "",
       id: "obj_peer",
       channel: "wechat",
       account_id: "default",
       peer: { kind: "direct", id: "wx-owner" },
       peer_display: "Owner",
-    };
+    });
     assert.deepEqual(readConversationChannelState("obj_peer"), {
       channel: "wechat",
       account_id: "default",

@@ -1,9 +1,8 @@
 """Moving a conversation into another project, turns and all.
 
-The repository and its file-recovery tree move to the project's ``chats/``
-folder, the meta and the registry name the new project, the move is
-recorded as a ``project/move`` node, and the project it left stays on the
-meta so its memory is not written the same turns again. A running
+Only the field with which the conversation names its project changes. The
+move is recorded as a ``project/move`` node, from which the memory knows the
+project it left, so that it is not written the same turns again. A running
 conversation is refused.
 """
 from __future__ import annotations
@@ -56,34 +55,31 @@ def _reply(ws: FakeWS, kind: str) -> dict:
     return frames[0]["data"]
 
 
-def test_a_conversation_with_turns_moves_with_its_recovery_tree(env, tmp_path):
+def test_a_conversation_with_turns_changes_its_project_and_moves_nothing(env, tmp_path):
     from openprogram.state.store.project import project_store as P
     a, b = _project(tmp_path, "a"), _project(tmp_path, "b")
     env.create_session("s1", "main", project_id=a.id, title="paper")
     _turn(env, "s1")
     before = env._session_dir("s1")
-    assert before == env.root_path / a.id / "chats" / "s1"
-    recovery = before.parent / ".file-recovery" / "s1" / "t1"
+    recovery = before / "file-undo" / "t1"
     recovery.mkdir(parents=True)
     (recovery / "x.txt").write_text("undo", encoding="utf-8")
 
     result = env.move_session("s1", b.id)
 
     assert result == {"from_project_id": a.id, "project_id": b.id, "moved": True}
-    after = env.root_path / b.id / "chats" / "s1"
-    assert not before.exists() and (after / "main.jsonl").is_file()
-    assert env._session_dir("s1") == after
-    assert (after.parent / ".file-recovery" / "s1" / "t1" / "x.txt").read_text(encoding="utf-8") == "undo"
+    # Its folder is not the project's, so nothing on disk moves.
+    assert env._session_dir("s1") == before
+    assert (recovery / "x.txt").read_text(encoding="utf-8") == "undo"
     assert P.project_for_session("s1").id == b.id
-    assert "s1" not in (P.get_project(a.id).session_ids or [])
+    assert P.conversation_ids(a.id) == [] and P.conversation_ids(b.id) == ["s1"]
     meta = env.get_session("s1")
     assert meta["title"] == "paper" and meta["project_id"] == b.id
-    assert meta["project_history"] == [a.id]
     # The turn came along.
     assert [m["id"] for m in env.get_messages("s1")] == ["u1"]
 
 
-def test_moving_home_and_back_keeps_every_project_it_left(env, tmp_path):
+def test_moving_home_and_back_names_the_last_project(env, tmp_path):
     from openprogram.state.store.project import project_store as P
     a = _project(tmp_path, "a")
     home = P.get_default_project()
@@ -91,12 +87,11 @@ def test_moving_home_and_back_keeps_every_project_it_left(env, tmp_path):
     _turn(env, "s1")
 
     env.move_session("s1", home.id)
-    assert env._session_dir("s1") == env.root_path / "default" / "chats" / "s1"
     assert P.project_for_session("s1").is_default
     env.move_session("s1", a.id)
 
-    assert env._session_dir("s1") == env.root_path / a.id / "chats" / "s1"
-    assert env.get_session("s1")["project_history"] == [a.id, home.id]
+    assert env.get_session("s1")["project_id"] == a.id
+    assert P.conversation_ids(a.id) == ["s1"] and P.conversation_ids(home.id) == []
 
 
 def test_moving_into_the_same_project_changes_nothing(env, tmp_path):
@@ -106,7 +101,6 @@ def test_moving_into_the_same_project_changes_nothing(env, tmp_path):
 
     assert env.move_session("s1", a.id)["moved"] is False
     assert env._session_dir("s1") == before
-    assert "project_history" not in (env.get_session("s1") or {})
 
 
 def test_unknown_project_and_unknown_session_are_refused(env, tmp_path):
@@ -146,6 +140,9 @@ def test_ws_move_records_a_node_and_refuses_a_running_conversation(env, tmp_path
     assert nodes[0].output == "a → b"
     assert nodes[0].metadata["old_project_id"] == a.id and nodes[0].metadata["new_project_id"] == b.id
     assert nodes[0].caller == "ROOT" and nodes[0].predecessor is None
+    # The memory knows from it which project keeps the turns written there.
+    from openprogram.state.store.project.relocate_node import left_projects
+    assert left_projects("s1") == [a.id]
     # The conversation's head did not move: the user turn is still the tip.
     assert [m["id"] for m in env.get_branch("s1")] == ["u1"]
     listing = _reply(ws, "projects_list")
@@ -154,3 +151,17 @@ def test_ws_move_records_a_node_and_refuses_a_running_conversation(env, tmp_path
     ws = FakeWS()
     asyncio.run(ws_project.handle_move_session_to_project(ws, {"session_id": "s1", "project_id": "nope"}))
     assert _reply(ws, "session_moved")["error"] == "unknown project"
+
+
+def test_a_folder_an_agent_gives_a_conversation_is_a_move_too(env, tmp_path):
+    from openprogram.programs.tools.agents.send_message.manage_session.manage_session import _bind_session_workdir
+    from openprogram.state.store.project import project_store as P
+    from openprogram.state.store.project.relocate_node import left_projects
+    a, b = _project(tmp_path, "a"), _project(tmp_path, "b")
+    env.create_session("s1", "main")
+    _bind_session_workdir(env, "s1", str(tmp_path / "a"))
+    assert P.project_for_session("s1").id == a.id and left_projects("s1") == []     # no turn yet: nothing was left
+    _turn(env, "s1")
+    for _again in range(2):
+        _bind_session_workdir(env, "s1", str(tmp_path / "b"))
+        assert P.project_for_session("s1").id == b.id and left_projects("s1") == [a.id]

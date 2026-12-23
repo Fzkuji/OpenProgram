@@ -7,7 +7,7 @@
 import type { AssistantBlock, TurnFileSummary } from "../../../../lib/session-store/types.ts";
 import { SPAWNING_TOOL_NAMES } from "../../../../lib/chat/transcript/owned-children.ts";
 import { isTaskTool } from "../../../../lib/chat/transcript/task-blocks.ts";
-import { isAgentLive } from "../../../../lib/chat/transcript/row-status.ts";
+import { isAgentLive } from "../../../../lib/chat/transcript/model/row-status.ts";
 import { parseToolArgs, presentTool } from "./tool-presentation.ts";
 import { GUI_TOOL_NAMES, isGuiToolCall } from "./gui-tool-view.ts";
 import { USER_BROWSERS } from "../../../../lib/computer-use/browsers.ts";

@@ -280,11 +280,35 @@ class ProjectionOperations:
         return [job for job in loaded if job is not None]
 
 
+    def _jobs_of_a_pass(self) -> list[shared.Job]:
+        """The Jobs of the conversations where one is not over, those that still hold an admission, and ended ones
+        whose execution changed since the last pass.
+
+        Passes follow every change of a run, and most Jobs a profile ever ran
+        are over: all of them are read again every :data:`RECLOSE_SECONDS`.
+        """
+        tables = self._execution_store.tables
+        seen, self._executions_seen = getattr(self, "_executions_seen", 0), tables.changes["executions"]
+        changed = tables.changed_since("executions", seen)
+        now, walked = _clock(), getattr(self, "_walked_at", None)
+        if changed is None or walked is None or now - walked >= RECLOSE_SECONDS:
+            self._walked_at = now
+            return self.list_jobs()
+        from openprogram.state.store import default_store
+
+        jobs = [job for session_id in default_store().catalog.with_document("jobs.json", open=True)
+                for job in shared._store_list(session_id)]
+        there = {job.id for job in jobs}
+        again = (execution for job_id, in changed if job_id in self._closed_terminals
+                 and (execution := self._execution_store.get_execution(job_id)) is not None)
+        ended = (shared._store_load(execution.session_id, execution.execution_id) for execution in again)
+        return jobs + [job for job in (*self._open_jobs(), *ended) if job is not None and job.id not in there]
+
+
     def _project_existing_canonical_terminals(self, *, open_only: bool = False) -> list[tuple[str, str]]:
         """Close projection gaps left by a crash or by an ending made straight in the store.
 
-        ``open_only`` visits the Jobs with an open admission instead of every
-        Job of every conversation. Returns each Job this pass ended, for its
+        ``open_only`` visits the Jobs with an open admission only. Returns each Job this pass ended, for its
         card and status to follow.
         """
         completed: list[tuple[str, str]] = []
@@ -296,7 +320,7 @@ class ProjectionOperations:
                 pending_ids.add(job_id)
                 if self._project_pending_canonical_terminal(intent):
                     completed.append((job_id, str(intent[1])))
-        jobs = self._open_jobs() if open_only else self.list_jobs()
+        jobs = self._open_jobs() if open_only else self._jobs_of_a_pass()
         # The notice pass that follows reads again only the conversations
         # this listing shows it could have work in.
         self._pass_jobs = jobs

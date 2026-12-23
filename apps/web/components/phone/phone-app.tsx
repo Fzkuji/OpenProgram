@@ -19,9 +19,6 @@
  * view. Peers: Happy, Paseo, the Claude and ChatGPT apps
  * (docs/reference/design/ui/phone-app.html).
  */
-
-import "framework7/css/bundle";
-
 import { createContext, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import Framework7 from "framework7/lite-bundle";
@@ -43,6 +40,8 @@ import { PhoneDetails } from "./phone-details";
 import { PhoneHome } from "./phone-home";
 import { type DetailsPage } from "./phone-nav";
 import { attachRouter, backTo, goBack, here, pageKind, startPhoneRouter, stopPhoneRouter, usePageUrl } from "./phone-router";
+// After the app's own components, whose rules it follows in the sheet.
+import "framework7/css/bundle";
 
 // Framework7's React plugin, installed once (`use` here is Framework7's
 // plugin call, not a React hook).
@@ -227,8 +226,7 @@ function openOnce(): string {
     // What the composer's settings sheet names (models, Agents) is read
     // at start, so a sheet opened at once shows names and every row
     // instead of ids and blanks.
-    const client = getQueryClient();
-    void client?.prefetchQuery({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels }).catch(() => {});
+    void getQueryClient().prefetchQuery({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels }).catch(() => {});
     void prefetchAgents();
   }
   return here();

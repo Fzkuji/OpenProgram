@@ -628,8 +628,8 @@ def import_summaries(agent: str) -> list[dict[str, Any]]:
     return bulk.call("import.summaries", {"agent": agent})
 
 
-def import_transcript(agent: str, path: str) -> dict[str, Any]:
-    return bulk.call("import.transcript", {"agent": agent, "path": path})
+def import_transcript(agent: str, path: str, entry: dict[str, Any]) -> dict[str, Any]:
+    return bulk.call("import.transcript", {"agent": agent, "path": path, "entry": entry})
 
 
 def _walk_markers(parents: list[str], max_entries: int, seconds: float) -> dict[str, Any]:

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import time
 
+from openprogram.models.providers.shared.image_scaling import screenshot_scale
+
 from ..cross_platform import ocr
 from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, BadArgument, NotDispatched, claim_line, claimed,
     ComputerUseError, Observation, Report, check_cancelled, window_node_count)
 from ..cross_platform.tree import diff, leave_out, number, role_name, snapshot
-from .x11 import (App, BUSY_MAX, MAX_IMAGE_SIDE, MAX_NODES, QUICK_NODES, SETTLE_MAX, SETTLE_MIN, WindowState,
+from .x11 import (App, BUSY_MAX, MAX_NODES, QUICK_NODES, SETTLE_MAX, SETTLE_MIN, WindowState,
     XWindow, _BUSY_ROLES, _CLAIMED_ROLES, _gdk)
 
 
@@ -35,11 +37,9 @@ class WindowReading:
             return None, 1.0
         if pixbuf is None:
             return None, 1.0
-        scale = 1.0
-        longest = max(pixbuf.get_width(), pixbuf.get_height())
-        if region is None and longest > MAX_IMAGE_SIDE:
+        scale = 1.0 if region else screenshot_scale(pixbuf.get_width(), pixbuf.get_height())
+        if scale < 1.0:
             from gi.repository import GdkPixbuf
-            scale = MAX_IMAGE_SIDE / longest
             pixbuf = pixbuf.scale_simple(max(1, int(pixbuf.get_width() * scale)),
                                          max(1, int(pixbuf.get_height() * scale)), GdkPixbuf.InterpType.BILINEAR)
         ok, data = pixbuf.save_to_bufferv("png", [], [])

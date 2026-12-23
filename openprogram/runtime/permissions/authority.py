@@ -261,16 +261,19 @@ def authority_from_message(session_id: str, message_id: str) -> dict[str, Any]:
     try:
         from openprogram.runtime.context.session_database import default_db
 
-        messages = default_db().get_messages(session_id) or []
+        db = default_db()
+        row = _message(db, session_id, str(message_id)) or {}
+        authority = normalize_authority(row)
+        if authority or not row.get("predecessor"):
+            return authority
+        return normalize_authority(_message(db, session_id, str(row["predecessor"])) or {})
     except Exception:
         return {}
-    by_id = {str(row.get("id")): row for row in messages if isinstance(row, dict)}
-    row = by_id.get(str(message_id))
-    authority = normalize_authority(row or {})
-    if authority:
-        return authority
-    predecessor = (row or {}).get("predecessor")
-    return normalize_authority(by_id.get(str(predecessor), {})) if predecessor else {}
+
+
+def _message(db: Any, session_id: str, message_id: str) -> dict[str, Any] | None:
+    """One message of the conversation; None when it is not there or a rewind hides it."""
+    return next(iter(db.get_messages_by_id(session_id, [message_id])), None) if message_id else None
 
 
 def turn_origin(session_id: str, turn_id: str) -> tuple[str, dict[str, Any]]:
@@ -288,15 +291,14 @@ def turn_origin(session_id: str, turn_id: str) -> tuple[str, dict[str, Any]]:
     try:
         from openprogram.runtime.context.session_database import default_db
 
-        messages = default_db().get_messages(session_id) or []
+        db = default_db()
+        row = _message(db, session_id, str(turn_id))
+        asked = (_message(db, session_id, str(row.get("predecessor") or ""))
+                 if row is not None and row.get("role") == "assistant" else None)
     except Exception:
         return str(turn_id), {}
-    by_id = {str(row.get("id")): row for row in messages if isinstance(row, dict)}
-    row = by_id.get(str(turn_id))
-    if row is not None and row.get("role") == "assistant":
-        predecessor = str(row.get("predecessor") or "")
-        if predecessor in by_id:
-            return predecessor, normalize_authority(by_id[predecessor])
+    if asked is not None:
+        return str(asked["id"]), normalize_authority(asked)
     return str(turn_id), authority_from_message(session_id, str(turn_id))
 
 

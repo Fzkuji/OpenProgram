@@ -8,6 +8,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from openprogram.host._platform.filesystem import deep_directory
 from openprogram.state.store.project import project_store
 from openprogram.state.store.project.identity import capture_directory_identity
 
@@ -195,7 +196,7 @@ def test_prepare_failure_does_not_modify_target(documents, monkeypatch):
     assert history(client, "a.txt")[0]["status"] == "recovery_required"
 
 
-def test_commit_failure_retains_before_and_exposes_unknown_history(documents, monkeypatch):
+def test_a_receipt_that_cannot_be_committed_puts_the_file_back_and_says_so(documents, monkeypatch):
     client, root, _, _ = documents
     from openprogram.state.store.snapshot.checkpoint import manifest
     original = manifest.save
@@ -210,8 +211,8 @@ def test_commit_failure_retains_before_and_exposes_unknown_history(documents, mo
     response = put(client, "a.txt", b"old", b"new")
     assert response.status_code == 503
     entry = history(client, "a.txt")[0]
-    assert entry["status"] == "recovery_required"
-    assert entry["after_revision"] is None
+    assert entry["status"] == "rolled_back"
+    assert (root / "a.txt").read_bytes() == b"old"
     before = client.get("/api/documents/history/content", params={
         "project_id": "p1", "path": "a.txt", "version": entry["version_id"], "side": "before"})
     assert before.content == b"old"
@@ -252,7 +253,7 @@ def test_corrupt_version_cannot_be_restored(documents):
     assert put(client, "a.txt", b"old", b"new", close=True).status_code == 200
     version = history(client, "a.txt")[0]["version_id"]
     # Damage the retained before bytes, as a disk corruption would do.
-    blobs = [path for path in (state / "project-file-history").rglob("*")
+    blobs = [path for path in deep_directory(state / "project-file-history").rglob("*")
              if path.is_file() and path.read_bytes() == b"old"]
     assert blobs
     for blob in blobs:
@@ -327,7 +328,7 @@ def test_malformed_receipt_remains_visible_as_unconfirmed_history(documents):
     client, root, state, _ = documents
     (root / "a.txt").write_bytes(b"old")
     assert put(client, "a.txt", b"old", b"new", close=True).status_code == 200
-    intents = list((state / "project-file-history").rglob("intent.json"))
+    intents = list(deep_directory(state / "project-file-history").rglob("intent.json"))
     assert len(intents) == 1
     value = json.loads(intents[0].read_text())
     value["before"] = "corrupt descriptor"
@@ -344,7 +345,7 @@ def test_empty_history_blob_reference_reports_corruption(documents):
     (root / "a.txt").write_bytes(b"old")
     assert put(client, "a.txt", b"old", b"new", close=True).status_code == 200
     version = history(client, "a.txt")[0]["version_id"]
-    intent = next((state / "project-file-history").rglob("intent.json"))
+    intent = next(deep_directory(state / "project-file-history").rglob("intent.json"))
     value = json.loads(intent.read_text())
     for side in ("before", "after"):
         value[side]["blob_ref"] = ""

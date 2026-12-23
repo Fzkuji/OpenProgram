@@ -27,10 +27,12 @@ import time
 from typing import Any, Awaitable, Callable, Optional
 
 from openprogram.host._platform.changes import publish, signal
+from openprogram.runtime import program_host
 
 from .adapter import register_remote_tool
 from .client import MCPClient
 from .config import MCPServerConfig, load_configs, mask_secret_map
+from .disclosure import shown_address, shown_argument
 
 _log = logging.getLogger(__name__)
 
@@ -119,12 +121,15 @@ def _status_dict(name: str, client: MCPClient) -> dict[str, Any]:
         "type": cfg.type,
         "enabled": cfg.enabled,
         "timeout_seconds": cfg.timeout_seconds,
-        "tool_timeout_seconds": cfg.call_limit_seconds,
+        # What is configured, None for the default, and the limit in force.
+        "tool_timeout_seconds": cfg.tool_timeout_seconds,
+        "call_limit_seconds": cfg.call_limit_seconds,
         "always_load": cfg.always_load,
         "ready": client.is_ready,
         "error": _public_error_code(client),
         "error_kind": _public_error_kind(client),
-        "source_catalog_url": cfg.source_catalog_url,
+        "error_detail": getattr(client, "error_detail", None) if client.error else None,
+        "source_catalog_url": cfg.source_catalog_url and shown_address(cfg.source_catalog_url),
         "source_entry_hash": cfg.source_entry_hash,
         "tool_count": len(client.tools),
         "tools": [t.name for t in client.tools],
@@ -137,10 +142,10 @@ def _status_dict(name: str, client: MCPClient) -> dict[str, Any]:
     # routinely hold API keys. Names stay visible so the UI can show what
     # is configured; values are presence + mask.
     if cfg.type == "local":
-        out["command"] = list(cfg.command)
+        out["command"] = [shown_argument(part) for part in cfg.command]
         out["env"] = mask_secret_map(cfg.env)
     else:
-        out["url"] = cfg.url
+        out["url"] = shown_address(cfg.url)
         out["headers"] = mask_secret_map(cfg.headers)
         # ``auth_status`` reports kind + whether a credential is present;
         # the stored bearer / client secret is masked alongside it.
@@ -161,7 +166,7 @@ def _public_error_kind(client: MCPClient) -> str | None:
 def _public_error_code(client: MCPClient) -> str | None:
     if not client.error:
         return None
-    return "mcp_disabled" if client.error == "disabled" else "mcp_server_unavailable"
+    return "disabled" if client.error == "disabled" else "mcp_server_unavailable"
 
 
 def _prompt_sync() -> Callable[[list[MCPClient]], Awaitable[None]]:
@@ -306,7 +311,6 @@ def _sync_client_tools(name: str, client: MCPClient) -> list[str]:
                 updated.append(registered)
         removed = [tname for tname in previous if tname not in updated]
         if removed:
-            from openprogram.runtime import program_host
             host = program_host.host()
             for tname in removed:
                 host.unregister(tname, reason=f"MCP server '{name}' removed tool '{tname}'")
@@ -392,7 +396,6 @@ async def _stop_and_unregister(name: str) -> None:
         tool_names = _registered_tool_names.pop(name, [])
     signal("mcp", name)
     if tool_names:
-        from openprogram.runtime import program_host
         # A conversation that loaded one keeps its definition; a call of it
         # says the server is disconnected (deferred-tools.html).
         for tname in tool_names:

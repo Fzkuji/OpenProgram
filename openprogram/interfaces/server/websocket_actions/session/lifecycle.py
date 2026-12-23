@@ -161,7 +161,7 @@ async def handle_rename_session(ws, cmd: dict):
         generated = not title
         if generated:
             try:
-                title = await asyncio.wait_for(asyncio.to_thread(_llm_rename, session_id), 60)
+                title, made_from = await asyncio.wait_for(asyncio.to_thread(_llm_rename, session_id), 60)
             except Exception as exc:
                 _s._log(f"[rename_session] {session_id}: {type(exc).__name__}")
                 await reply("failed")
@@ -181,7 +181,7 @@ async def handle_rename_session(ws, cmd: dict):
             # titled (no phase-1 re-truncation) but leaves later retitles
             # free to improve it.
             gen_count = int((current.get("extra_meta") or {}).get("_title_gen_count") or 0)
-            fields = {"_user_titled": False, "_auto_titled": True,
+            fields = {"made_from": made_from, "_user_titled": False, "_auto_titled": True,
                       "_title_gen_count": max(1, gen_count)}
         else:
             # A typed title is the user's choice; background titling
@@ -260,16 +260,17 @@ async def handle_predict_next_prompt(ws, cmd: dict):
     return task
 
 
-def _llm_rename(session_id: str) -> str | None:
+def _llm_rename(session_id: str) -> tuple[str | None, list[str]]:
     """Generate a title via LLM for the current branch, from the same
-    context background titling uses (``build_title_context``)."""
+    context background titling uses (``build_title_context``), and name
+    the messages it was made from."""
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.turn_runtime import titles
 
     db = default_db()
     history = db.get_branch(session_id) or []
-    if titles.build_title_context(history):
-        return titles.generate_title_for_messages(history)
+    if context := titles.build_title_context(history):
+        return titles.generate_title_for_messages(history), titles.said_in(history, context)
     # Function-only sessions have execution records rather than user turns.
     user_text = (db.get_session(session_id) or {}).get("title") or ""
     assistant_text = next((
@@ -277,8 +278,8 @@ def _llm_rename(session_id: str) -> str | None:
         if msg.get("role") == "code" and isinstance(msg.get("content"), str)
     ), "")
     if not user_text:
-        return None
-    return titles._generate_llm_title(str(user_text), str(assistant_text))
+        return None, []
+    return titles._generate_llm_title(str(user_text), str(assistant_text)), titles.said_in(history, str(assistant_text))
 
 
 async def handle_update_session_flags(ws, cmd: dict):

@@ -114,17 +114,6 @@ _DISPATCH_RESYNC_SECS = 60.0
 _FINISHED_SESSION_MEMORY_SECS = 3600.0
 
 
-#: How long a conversation read whole stays in memory after it was last
-#: asked for: long enough to go back and forth between a few conversations
-#: without reading one again.
-_IDLE_SESSION_MEMORY_SECS = 1800.0
-
-
-#: How long the run rows read beside a session's documents stay in memory
-#: after they were last read.
-_IDLE_RUN_ROWS_MEMORY_SECS = 600.0
-
-
 _RUNNERS_BY_EXECUTION_PATH: dict[str, "JobRunner"] = {}
 
 
@@ -301,6 +290,21 @@ def _continued_job(job: Job) -> str | None:
     return continued if continued and continued != job.id else None
 
 
+def _conversations_showing(job: Job) -> list[str]:
+    """The conversations whose Activity shows the Job; none when its run cannot be read."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.conversation_scope import sessions_above_execution
+
+    try:
+        store = default_store()
+        execution = store.get_execution(job.id)
+        above = sessions_above_execution(store, execution) if execution is not None else []
+    except Exception:  # noqa: BLE001 - every window reads instead
+        return []
+    own = [sid for sid in (job.parent_session_id, job.caller_session_id) if sid]
+    return list(dict.fromkeys([*own, *above])) if above else []
+
+
 def _broadcast_job_status(job: Job, resource: dict | None = None) -> None:
     data = {
         "job_id": job.id,
@@ -319,6 +323,9 @@ def _broadcast_job_status(job: Job, resource: dict | None = None) -> None:
     }
     if resource is not None:
         data["resource"] = resource
+    conversations = _conversations_showing(job)
+    if conversations:
+        data["conversations"] = conversations
     _broadcast({
         "type": "job_status",
         "data": data,

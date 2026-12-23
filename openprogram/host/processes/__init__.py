@@ -34,6 +34,25 @@ def current_owner():
     return session_id, execution_id, runtime_facts.current_call_id() or None
 
 
+def _in_systemd_service() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    cgroups = Path("/proc/self/cgroup").read_text(encoding="utf-8")
+    return any(part.endswith(".service") and not part.startswith("user@")
+               for line in cgroups.splitlines() for part in line.split(":", 2)[-1].split("/"))
+
+
+def _forks_supervisors(machine_id: str) -> bool:
+    """Whether the command host may fork a command's supervisor. In the other
+    cases the supervisor is started on its own: Windows has no fork; in a
+    systemd service each command has a scope of its own, so that neither the
+    service's stop nor another command's end reaches it; a Postgres driver is
+    not among the host's modules; and a command on another machine is counted
+    there by its process handle."""
+    return (os.name == "posix" and not machine_id and not os.environ.get("PYTHONSAFEPATH")
+            and not uses_postgres() and not _in_systemd_service())
+
+
 def _supervisor_command(store, process_id, launch):
     # The supervisor needs the standard library and this package, which it finds
     # in its working folder (``start``): reading the environment's .pth files
@@ -42,15 +61,10 @@ def _supervisor_command(store, process_id, launch):
     options = ["-S"] if (os.name == "posix" and not uses_postgres()
                          and not os.environ.get("PYTHONSAFEPATH")) else []
     command = [sys.executable, *options, "-m", "openprogram.host.processes.supervisor", str(store.path), process_id]
-    if not sys.platform.startswith("linux"):
+    if not _in_systemd_service():
         return command
     # setsid does not move a child out of a systemd service's cgroup. Keep
     # worker KillMode untouched and assign only this supervisor to a new scope.
-    cgroups = Path("/proc/self/cgroup").read_text(encoding="utf-8")
-    services = [part for line in cgroups.splitlines() for part in line.split(":", 2)[-1].split("/")
-                if part.endswith(".service") and not part.startswith("user@")]
-    if not services:
-        return command
     runner = shutil.which("systemd-run")
     if runner is None:
         raise RuntimeError("durable processes from a systemd service require systemd-run --user")
@@ -69,12 +83,13 @@ def _supervisor_command(store, process_id, launch):
 def start(command, cwd=None, *, store=None, tty=False, run_command=None):
     """Launch ``command`` under a detached supervisor.
 
+    The command host forks it where it can, since the start of an interpreter
+    costs more than everything else a short command does.
+
     ``run_command`` is what the shell actually runs when it differs from the
     command shown and recorded (a workdir prefix, for instance).
     """
     from openprogram.host.machines import get_active_backend
-    from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
-    from openprogram.host.backend.base import spawned_on
     session_id, execution_id, tool_call_id = current_owner()
     if not isinstance(command, str) or not command.strip():
         raise ValueError("start requires a shell command")
@@ -101,51 +116,94 @@ def start(command, cwd=None, *, store=None, tty=False, run_command=None):
                           tool_call_id=tool_call_id, command=command,
                           cwd=cwd or (os.getcwd() if backend.backend_id == "local" else None), backend_id=backend.backend_id,
                           tty=tty, sandboxed=bool(launch.get("sandboxed")))
+    try:
+        ready = None
+        if _forks_supervisors(backend.machine_id):
+            ready = _start_forked(store, record["id"], launch)
+        if ready is None:
+            ready = _start_alone(store, record["id"], launch, backend.machine_id)
+        record = store.get(record["id"])
+        if ready is False and record["status"] == "starting":
+            store.update(record["id"], status="unknown", ended_at=None, lost_at=time.time())
+    except SupervisorNotStarted:
+        store.update(record["id"], status="failed", ended_at=time.time())
+        raise
+    except Exception:
+        # Its child may exist even if the launch acknowledgement was lost.
+        store.update(record["id"], status="unknown", ended_at=None, lost_at=time.time())
+        raise
+    return store.get(record["id"])
+
+
+class SupervisorNotStarted(OSError):
+    """No supervisor was created, so the command did not start."""
+
+
+def _start_forked(store, process_id, launch) -> bool | None:
+    """Whether the supervisor said the command runs, ``False`` when it ended
+    before; ``True`` as well when it says nothing in time, and ``None`` when
+    the host started none."""
+    import selectors
+
+    from . import command_host
+
+    ready, said = os.pipe()
+    try:
+        try:
+            command_host.host_of(str(store.path)).fork_supervisor(process_id, launch, said)
+        except OSError:
+            return None
+        finally:
+            os.close(said)
+        with selectors.DefaultSelector() as selector:
+            selector.register(ready, selectors.EVENT_READ)
+            if not selector.select(LAUNCH_SECONDS):
+                return True
+        answer = os.read(ready, 64)
+        return None if answer == command_host.FORK_FAILED else answer == channel.READY_LINE
+    finally:
+        os.close(ready)
+
+
+def _start_alone(store, process_id, launch, machine_id) -> bool:
+    """As :func:`_start_forked`, with an interpreter of its own."""
+    from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+    from openprogram.host.backend.base import spawned_on
+
     # On Windows the supervisor gets a console without a window rather than no
     # console (DETACHED_PROCESS): a virtual environment's python.exe only starts
     # the base interpreter, and Windows opens a console window for a console
     # program whose parent has none.
-    options = process_tree_popen_kwargs()
-    supervisor = None
     try:
         supervisor = subprocess.Popen(
-            _supervisor_command(store, record["id"], launch),
+            _supervisor_command(store, process_id, launch),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            cwd=_PACKAGE_PARENT, **options,
+            cwd=_PACKAGE_PARENT, **process_tree_popen_kwargs(),
         )
-        # Counted on its machine while it lives, so switching the machine off lets the command finish
-        # before its instance goes.
-        spawned_on(backend.machine_id, supervisor)
-        supervisor.stdin.write(json.dumps(launch).encode("utf-8"))
-        supervisor.stdin.close()
-        answered = threading.Event()
-        ready = []
+    except Exception as exc:
+        raise SupervisorNotStarted(str(exc)) from exc
+    # Counted on its machine while it lives, so switching the machine off lets the command finish
+    # before its instance goes.
+    spawned_on(machine_id, supervisor)
+    supervisor.stdin.write(json.dumps(launch).encode("utf-8"))
+    supervisor.stdin.close()
+    answered = threading.Event()
+    ready = []
 
-        def follow():
-            # The supervisor's one line says its record runs; the pipe
-            # closing first says it ended before that. Then reap it if the
-            # worker remains alive; its lifetime and output do not depend
-            # on this optional local waiter.
-            try:
-                ready.append(supervisor.stdout.readline() == channel.READY_LINE)
-            finally:
-                answered.set()
-                supervisor.stdout.close()
-            supervisor.wait()
+    def follow():
+        # The supervisor's one line says its record runs; the pipe
+        # closing first says it ended before that. Then reap it if the
+        # worker remains alive; its lifetime and output do not depend
+        # on this optional local waiter.
+        try:
+            ready.append(supervisor.stdout.readline() == channel.READY_LINE)
+        finally:
+            answered.set()
+            supervisor.stdout.close()
+        supervisor.wait()
 
-        threading.Thread(target=follow, daemon=True).start()
-        answered.wait(LAUNCH_SECONDS)
-        record = store.get(record["id"])
-        if answered.is_set() and not any(ready) and record["status"] == "starting":
-            store.update(record["id"], status="unknown", ended_at=None, lost_at=time.time())
-    except Exception:
-        # Once a supervisor was created, its child may exist even if the
-        # launch acknowledgement was lost. Only failed Popen proves no child.
-        store.update(record["id"], status="failed" if supervisor is None else "unknown",
-                     ended_at=time.time() if supervisor is None else None,
-                     lost_at=None if supervisor is None else time.time())
-        raise
-    return store.get(record["id"])
+    threading.Thread(target=follow, daemon=True).start()
+    return any(ready) if answered.wait(LAUNCH_SECONDS) else True
 
 
 def control(store, process_id, kind, text=None, *, wait=True):

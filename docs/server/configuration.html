@@ -8,7 +8,9 @@
 <thead class="sr"><tr><th scope="col">Path</th><th scope="col">Contents</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">config.json</code></th><td>Ports, last model, providers, disabled tools. <a href="../reference/config.html">Configuration reference</a></td></tr>
-<tr><th scope="row"><code translate="no">projects/&lt;id&gt;/chats/</code>, <code translate="no">projects/&lt;id&gt;/memory/</code></th><td>Conversations and memory. <code translate="no">projects/default/</code> is the home project</td></tr>
+<tr><th scope="row"><code translate="no">conversations/&lt;id&gt;/</code></th><td>One conversation: its record, its files, earlier versions of files it edited, its working folder</td></tr>
+<tr><th scope="row"><code translate="no">conversations-before/</code></th><td>The old files of conversations <a href="../reference/design/runtime/session/conversation-record.html#conversion">converted</a> from an earlier version, unchanged</td></tr>
+<tr><th scope="row"><code translate="no">projects/&lt;id&gt;/</code></th><td>One project: <code translate="no">project.json</code>, settings, logo, memory. <code translate="no">projects/default/</code> is the home project</td></tr>
 <tr><th scope="row"><code translate="no">agents/</code>, <code translate="no">agents.json</code></th><td>Agent definitions (persona, model, skills)</td></tr>
 <tr><th scope="row"><code translate="no">auth/</code></th><td>Provider credential store</td></tr>
 <tr><th scope="row"><code translate="no">skills/</code>, <code translate="no">plugins/</code>, <code translate="no">mcp_servers.json</code></th><td>Installed skills and plugins, MCP servers</td></tr>

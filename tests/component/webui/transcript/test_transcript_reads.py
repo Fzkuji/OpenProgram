@@ -255,7 +255,7 @@ def test_a_long_turn_keeps_every_call_and_the_newest_results(tmp_path: Path) -> 
         rows.turn("u", extra={"blocks": blocks})
         for call, result in results.items():
             rows.add(f"u_reply_t_{call}", "tool", result, chain=False, function="read", caller="u_reply",
-                     predecessor="u_reply", extra={"tool_use": {"tool_call_id": call}})
+                     predecessor="u_reply", extra={"tool_use": {"tool_call_id": call}}, is_error=call == "c0")
         rows.finish("u_reply")
         data = _loaded(chat)
         full = next(frame["data"] for frame in _full_output(chat, "u_reply", "c0"))

@@ -40,11 +40,6 @@ _written_elsewhere: ContextVar[frozenset[str]] = ContextVar(
     "memory_written_elsewhere", default=frozenset(),
 )
 _WORKSPACE_ID = re.compile(r"w-[0-9a-f]{8}")
-# The project a chat with no session yet belongs to: a new chat's draft
-# context is built before any session exists to name it.
-_selected_project: ContextVar[str | None] = ContextVar(
-    "memory_selected_project", default=None,
-)
 
 
 def active_root() -> Path | None:
@@ -56,44 +51,19 @@ def written_elsewhere() -> frozenset[str]:
     return _written_elsewhere.get()
 
 
-@contextmanager
-def for_project(project_id: str | None) -> Iterator[None]:
-    """Resolve the project layer from ``project_id`` while no session
-    names one, as for a new chat whose first message is not sent yet."""
-    token = _selected_project.set(project_id or None)
-    try:
-        yield
-    finally:
-        _selected_project.reset(token)
-
-
 def project_root(session_id: str | None = None) -> Path | None:
     """Where the session's project keeps its Memory.
 
     None when the setting is off or the conversation belongs to no project
     (the home project's memory is the personal one). Without a session,
-    the project a ``for_project`` block selected applies.
+    the project a ``current.for_project`` block selected applies.
     """
     if not load_memory_config().project_layer:
         return None
-    if not session_id:
-        from openprogram.state.facts.execution import current_session_id
+    from openprogram.state.store.project.current import current_project
 
-        session_id = current_session_id() or ""
-    try:
-        from openprogram.state.store.project.project_store import (
-            get_project, project_for_session,
-        )
-
-        if session_id:
-            project = project_for_session(session_id)
-        elif _selected_project.get():
-            project = get_project(_selected_project.get())
-        else:
-            return None
-    except Exception:  # noqa: BLE001 - an unreadable registry means no project
-        return None
-    if project is None or project.is_default:
+    project = current_project(session_id)
+    if project is None:
         return None
     return project_memory_root(project.id)
 
@@ -238,24 +208,19 @@ def _existing_workspace_id(root: Path | None) -> str | None:
 def left_workspace_ids(session_id: str) -> frozenset[str]:
     """The memory workspaces of the projects a conversation was moved out of.
 
-    A conversation moved to another project keeps ``project_history`` on
-    its meta. The turns those projects' memory already holds stay written
+    Every move is a ``project/move`` node of the conversation. The turns those projects' memory already holds stay written
     there; the new project's memory takes only what comes after the move.
     """
     if not session_id:
         return frozenset()
-    try:
-        from openprogram.state.store.current import current_store
-        from openprogram.state.store.project.layout import DEFAULT_PROJECT_ID
+    from openprogram.state.store.project.layout import DEFAULT_PROJECT_ID
+    from openprogram.state.store.project.relocate_node import left_projects
 
-        history = (current_store().get_session(session_id) or {}).get("project_history") or []
-    except Exception:  # noqa: BLE001 - an unreadable meta leaves nothing to skip
-        return frozenset()
     found = set()
-    for project_id in history:
+    for project_id in left_projects(session_id):
         # The home project's memory is the personal workspace, which every
         # write target already accounts for.
-        if not isinstance(project_id, str) or project_id == DEFAULT_PROJECT_ID:
+        if project_id == DEFAULT_PROJECT_ID:
             continue
         workspace = _existing_workspace_id(project_memory_root(project_id))
         if workspace:

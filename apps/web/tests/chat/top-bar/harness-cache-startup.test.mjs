@@ -25,7 +25,6 @@ installLoader({
     "/components/chat/top-bar/bound-chat.tsx": "export const useBoundChat = () => ({ sessionId: 's1', chatKey: 's1' });",
     "/components/chat/composer/state/use-session-agent-settings.ts": "export const useSessionAgentSettings = () => ({ chat: { harness: 'codex', provider: 'codex-harness', model: 'gpt-5.4' } });",
     "/lib/session-store/index.ts": "export const useSessionStore = (select) => select({ conversations: { s1: {} } });",
-    "/lib/runtime-bridge/ui.ts": "export const closeAllPopovers = () => {};",
     "/lib/format-utils/toast.ts": "export const showToast = () => {};",
     "/lib/agents/session-harness.ts": "export const chooseHarnessAgent = async () => {}; export const ensureChatSession = async () => {}; export const switchSessionHarness = async () => {};",
   },

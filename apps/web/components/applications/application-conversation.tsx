@@ -16,6 +16,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Composer } from "@/components/chat/composer";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
+import { showConversation } from "@/lib/net/ws/shown-conversations";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
 import { subscribeRowText } from "@/lib/session-store/row-text";
 import type { ChatMsg } from "@/lib/session-store/types";
@@ -108,7 +109,8 @@ export function useConversationFeed(sessionId: string | null, post: (event: stri
     watch();
     const stop = useSessionStore.subscribe(watch);
     const stopText = subscribeRowText(sessionId, null, tell);
-    return () => { stop(); stopText(); if (frame) cancelAnimationFrame(frame); };
+    const leave = showConversation(sessionId);
+    return () => { stop(); stopText(); leave(); if (frame) cancelAnimationFrame(frame); };
   }, [sessionId]);
 }
 

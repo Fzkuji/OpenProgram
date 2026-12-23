@@ -54,7 +54,7 @@ def _admitted(tmp_path, *, execution_id="exec-agent-1"):
                 "agent.tool.action.after",
                 "agent.wait.before_tool",
             ),
-            state_schema_version=1,
+            state_schema_version=2,
         ),
         agent_turn_payload={
             "version": 1,
@@ -67,7 +67,19 @@ def _admitted(tmp_path, *, execution_id="exec-agent-1"):
             },
         },
     )
+    _conversation_of("session-agent-1")
     return store, execution
+
+
+def _conversation_of(session_id, user_message_id="user-anchor", *replies):
+    """The conversation the admission of a real turn makes: its message and the reply it is about to get."""
+    from openprogram.runtime.context.session_database import default_db
+    from tests.support.turn_records import add_reply
+
+    if default_db().get_session(session_id) is None:
+        default_db().create_session(session_id, "main")
+    for reply in replies or (f"{user_message_id}_reply",):
+        add_reply(default_db(), session_id, {"user_message_id": user_message_id, "assistant_message_id": reply})
 
 
 def _hold_canonical_agent_process(db_path, ready):
@@ -173,15 +185,11 @@ def _provider_tool_decision(hook, snapshot, index, *, result_text=None):
 
 
 def _committed_tool_ids(store, execution_id):
-    from openprogram.runtime.context.session_database import default_db
-    from openprogram.runtime.execution.agent_journal import TOOL_RESULT
+    from openprogram.runtime.execution.turn_record import rounds_of
 
     session_id = store.get_execution(execution_id).session_id
-    return [
-        record["data"]["tool_call_id"]
-        for record in default_db().read_turn_records(session_id, execution_id)
-        if record["type"] == TOOL_RESULT
-    ]
+    return [call.tool_call_id for ended in rounds_of(session_id, {execution_id}) for call in ended.calls
+            if call.result is not None]
 
 
 def _prepare_long_turn(tmp_path, execution_id):

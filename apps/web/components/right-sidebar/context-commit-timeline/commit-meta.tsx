@@ -1,46 +1,44 @@
-/** The four lines of metadata shown on the closed commit row:
- *  id + relative time, token / item count + rules version, optional
- *  summary blurb, and the per-state badge strip. Used by CommitRow.
+/** The lines shown on the closed row of a request: the round and when it was
+ *  sent, and the model. Once its items are read, how many there are, their
+ *  size, and a badge for each state they are in. Used by CommitRow.
  *
- *  When a commit row belongs to a multi-attempt group, the caller
- *  passes a switcher element which is rendered next to the id. */
+ *  When the row belongs to a group, the caller passes a switcher element
+ *  which is rendered next to the round. */
 import { useTranslation } from "@/lib/i18n";
-import type { CommitMeta as Meta, StateName } from "./types";
-import { fmtRelTime } from "./utils";
+import type { CommitItem, CommitMeta as Meta } from "./types";
+import { countStates, fmtRelTime } from "./utils";
 import { StateBadge } from "./state-badge";
 
 export function CommitMetaContent(props: {
   meta: Meta;
-  counts: Partial<Record<StateName, number>>;
+  items?: CommitItem[];
   switcher?: React.ReactNode;
 }) {
   const { text } = useTranslation();
-  const { meta, counts, switcher } = props;
+  const { meta, items, switcher } = props;
+  const tokens = items?.reduce((sum, item) => sum + item.tokens, 0) ?? 0;
   return (
     <>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
         <span style={{ color: "var(--text-bright)" }}>
-          {meta.id.slice(0, 12)}
+          {text(`Round ${meta.round} of ${meta.rounds}`, `第 ${meta.round} 轮，共 ${meta.rounds} 轮`)}
           {switcher}
         </span>
         <span style={{ color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>{fmtRelTime(meta.created_at, text)}</span>
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>
-        <span>{meta.total_tokens.toLocaleString()} {text("tok", "词元")} · {text(`${meta.item_count} items`, `${meta.item_count} 项`)}</span>
-        <span>{meta.rules_version || ""}</span>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 6, color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{meta.model}</span>
+        {items && (
+          <span style={{ whiteSpace: "nowrap" }}>{tokens.toLocaleString()} {text("tok", "词元")} · {text(`${items.length} items`, `${items.length} 项`)}</span>
+        )}
       </div>
-      {meta.summary && (
-        <div style={{ color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {meta.summary}
+      {items && items.length > 0 && (
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 2 }}>
+          {[...countStates(items)].map(([state, count]) => (
+            <StateBadge key={state} state={state} count={count} />
+          ))}
         </div>
       )}
-      <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 2 }}>
-        {(Object.keys(counts) as StateName[])
-          .filter((k) => (counts[k] || 0) > 0)
-          .map((k) => (
-            <StateBadge key={k} state={k} count={counts[k] || 0} />
-          ))}
-      </div>
     </>
   );
 }

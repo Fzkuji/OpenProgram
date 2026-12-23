@@ -41,7 +41,7 @@ import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {MessageRow} from './components/chat/messages/list/rows/message-rows';
 import {GoalDetails} from './components/chat/badges/goal-chip';
 import {useSessionStore} from './lib/session-store';
-import {withToolBodies} from './lib/chat/transcript/turn-rows';
+import {withToolBodies} from './lib/chat/transcript/model/turn-rows';
 import {DetailPanel} from './components/right-sidebar/detail-panel';
 localStorage.setItem('agentic_locale','zh');
 const root=createRoot(document.getElementById('mount'));

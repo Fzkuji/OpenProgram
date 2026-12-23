@@ -109,7 +109,8 @@ async def handle_get_running_sessions(ws, cmd: dict):
     states = []
     for session_id in session_ids:
         if scoped_actor:
-            allowed, _ = await asyncio.to_thread(authorize_session_tenant, scope, session_id)
+            allowed, _ = await asyncio.to_thread(
+                authorize_session_tenant, auth, session_id, "chat:read", bound_session=scope["state"].get("session_id"))
             if not allowed:
                 continue
         try:

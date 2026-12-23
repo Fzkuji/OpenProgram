@@ -83,7 +83,6 @@ class _MockWS:
         principal_id: str | None = None,
         speaker_kind: str = "api_key",
         authority_tier: str = "paired",
-        session_filter: str | None = None,
     ) -> None:
         self.sent: list[str] = []
         if authority_tier == "owner" and principal_id is not None:
@@ -108,12 +107,6 @@ class _MockWS:
                 "owner_principal_id": principal_id,
             }
         }
-        self._session_filter = session_filter
-
-    def accepts_session(self, session_id: str | None) -> bool:
-        if self._session_filter is None:
-            return True
-        return session_id == self._session_filter
 
     async def send_text(self, payload: str) -> None:
         self.sent.append(payload)
@@ -128,7 +121,6 @@ def _clean_singletons(tmp_path, monkeypatch):
     reset_state_backend_adapter()
     reset_replay_buffer()
     broadcasts.uninstall_cross_worker_broadcast_bridge()
-    broadcasts.reset_broadcast_topic_index()
     openai_compatible.set_response_kv_adapter(None)
     openai_compatible._RESPONSE_CONVERSATIONS.clear()
     openai_compatible._CONVERSATION_OWNERS.clear()
@@ -137,7 +129,6 @@ def _clean_singletons(tmp_path, monkeypatch):
     openai_compatible._RESPONSE_CONVERSATIONS.clear()
     openai_compatible._CONVERSATION_OWNERS.clear()
     broadcasts.uninstall_cross_worker_broadcast_bridge()
-    broadcasts.reset_broadcast_topic_index()
     reset_replay_buffer()
     reset_state_backend_adapter()
 

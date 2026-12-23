@@ -15,6 +15,7 @@ installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
     "@tanstack/react-query": [
+      `export * from ${JSON.stringify(import.meta.resolve("@tanstack/query-core"))};`,
       "export const useQuery = ({ queryKey }) => ({ data: (globalThis.__queries ?? {})[JSON.stringify(queryKey)], isError: !!(globalThis.__errors ?? {})[JSON.stringify(queryKey)] });",
       "export const useQueryClient = () => ({ setQueryData: (key, data) => { (globalThis.__queries ??= {})[JSON.stringify(key)] = data; } });",
     ].join("\n"),
@@ -33,8 +34,6 @@ installLoader({
     ].join("\n"),
     "/components/ui/tooltip.tsx": `${passthrough} export const HoverTip = ({ label, children }) => h('div', { 'data-hover-tip': '' }, label, children); export const TipBody = ({ title, detail }) => h('span', { 'data-tip-body': '' }, title, '|', detail);`,
     "/lib/session-store/index.ts": "export const useSessionStore = (select) => select({ composerSettingsBySession: {}, conversations: {} });",
-    "/lib/runtime-bridge/ui.ts": "export const closeAllPopovers = () => {};",
-    "/lib/tabs/top-bar-sync.ts": "export const pushAgentSettings = () => {}; export const pushBranchInfo = () => {}; export const pushStatusBadge = () => {};",
     "/components/chat/top-bar/menus/project-menu.tsx": "export const ProjectBadge = () => null;",
     "/components/chat/top-bar/chips/working-dir-chips.tsx": "export const WorkingDirChips = () => null;",
     "/components/chat/top-bar/menus/permission-menu.tsx": "export const PermissionBadge = () => null;",

@@ -20,7 +20,9 @@ from openprogram.host._platform.processes import process_start_token, process_st
 from openprogram.state.store.record import reading
 from openprogram.state.store.record.database import (
     Busy, Damaged, Database, Deleted, NeedsNewer, StoreError, Transaction)
+from openprogram.state.store.record.documents import DOCUMENT, NAMED, is_open
 from openprogram.state.store.record.packing import dumps, loads, plain
+from openprogram.state.store.record.run_rows import EXECUTIONS, UNFINISHED, answered, is_unfinished
 from openprogram.state.store.record.record import RECORD, Record, folder_name, id_of, record_at, visit, watch
 from openprogram.state.store.record.write import now
 
@@ -30,26 +32,28 @@ from .texts import is_drawn, said
 _log = logging.getLogger(__name__)
 
 #: Raised when :func:`row_of` gives another row for the same record: every row is then made again.
-RULE = 1
+RULE = 2
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.
 SHOWN = ("channel", "account_id", "peer_display", "peer_id", "group", "sort_at", "sort_since", "agent_trial",
          "harness", "model_override", "external_archive_sync")
 _FIELDS = ("title", "project", "agent_id", "source", "created", "updated", "archived", "pinned", "unread", "status",
-           "removed", "branch", *SHOWN)
-#: The tables of the run rows and of the followed sources, as spaces of a record.
-EXECUTIONS = "run.executions"
+           "removed", "branch", "imported_from", *SHOWN)
+#: The followed sources, as a space of a record.
 SOURCES = "source"
 #: A conversation waits so many seconds for the catalog as it begins or ends to be written. When a process that was
 #: stopped holds the lock, the others go on, and begin to ask again after a while.
 _PATIENCE, _ASK_AGAIN = 1.0, 10.0
+#: Begins the facts of the file that name a conversation :meth:`Catalog.to_check`.
+_CHECK = "check/"
 #: A row that is gone is still named to who asks for changes, this long.
 _GONE_FOR = 30 * 86_400_000
 
 # The user messages up the chain, newest first. A goal that runs for days has thousands that no person wrote.
+# Which those are is in their attributes; large ones are compressed, so `_preview` reads them and not SQLite.
 _ASKED = """WITH RECURSIVE chain(n, predecessor, role, hidden, attrs) AS (
   SELECT n, predecessor, role, hidden, attrs FROM node WHERE n=? UNION ALL
   SELECT node.n, node.predecessor, node.role, node.hidden, node.attrs FROM chain JOIN node ON node.n=chain.predecessor)
-SELECT n FROM chain WHERE role='user' AND hidden IS NULL AND json_extract(attrs, '$.display') IS NOT 'runtime'"""
+SELECT n, attrs FROM chain WHERE role='user' AND hidden IS NULL"""
 
 COLUMNS = ("id", "project", "agent", "source", "title", "preview", "created", "updated", "archived", "pinned", "unread",
            "status", "messages", "more", "size", "stamp", "rule")
@@ -108,6 +112,8 @@ class _Facts(NamedTuple):
     row: tuple[Any, ...] | None     # nothing: the owner removed the conversation
     stamp: int
     executions: list[str]           # those changed since the row was made
+    unfinished: dict[tuple[str, str], bool]     # the rows of runs changed since then: whether something is not over
+    documents: dict[str, bool | None]   # those changed since then: whether something in it is left to do, None for no such one
     sources: dict[str, Any]
     removed_text: bool              # since the row was made
 
@@ -116,7 +122,7 @@ def _id_of(folder: str, db: sqlite3.Connection) -> str:
     return reading.item(db, "field", "id") or id_of(os.path.basename(folder))
 
 
-def _stamp_of(db: sqlite3.Connection) -> int:
+def stamp_of(db: sqlite3.Connection) -> int:
     return db.execute("SELECT max(coalesce((SELECT max(changed) FROM node), 0), "
                       "coalesce((SELECT max(changed) FROM item), 0))").fetchone()[0]
 
@@ -125,13 +131,19 @@ def _facts_of(record: Record, db: sqlite3.Connection, since: int) -> _Facts:
     fields = {key: reading.json_cell(value) for key, value in db.execute(
         f"SELECT key, value FROM item WHERE space='field' AND key IN ({','.join('?' * len(_FIELDS))})", _FIELDS)}
     id = _id_of(record.folder, db)
-    stamp = _stamp_of(db)
+    stamp = stamp_of(db)
     sources = reading.items(db, SOURCES)
-    named = db.execute(f"SELECT space, key FROM item INDEXED BY {'item_changed' if since else 'sqlite_autoindex_item_1'} "
-                       "WHERE changed>? AND space IN (?, 'clean')", (since, EXECUTIONS)).fetchall()
+    named = db.execute(f"SELECT space, key, value FROM item INDEXED BY {'item_changed' if since else 'sqlite_autoindex_item_1'} "
+                       f"WHERE changed>? AND space IN ('clean',?,{','.join('?' * len(UNFINISHED))})",
+                       (since, DOCUMENT, *UNFINISHED)).fetchall()
+    rows = [(space, key, reading.json_cell(cell)) for space, key, cell in named if space in UNFINISHED]
+    unfinished = {(space, key): is_unfinished(space, value) for space, key, value in rows}
+    unfinished |= {(space, request): False for space, _key, value in rows if (request := answered(space, value)) is not None}
+    documents = {key: None if (text := reading.json_cell(cell)) is None else is_open(key, text)
+                 for space, key, cell in named if space == DOCUMENT and key in NAMED}
     return _Facts(id, None if fields.get("removed") else row_of(record, db, id, fields, sources, stamp), stamp,
-                  [key for space, key in named if space == EXECUTIONS], sources,
-                  any(space == "clean" for space, _key in named))
+                  [key for space, key, cell in named if space == EXECUTIONS and cell is not None], unfinished, documents, sources,
+                  any(space == "clean" for space, _key, _cell in named))
 
 
 def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str, Any], sources: Mapping[str, Any],
@@ -143,8 +155,11 @@ def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str,
     unfinished = db.execute("SELECT EXISTS(SELECT 1 FROM node WHERE ended IS NULL)").fetchone()[0]
     pages, page = db.execute("SELECT * FROM pragma_page_count, pragma_page_size").fetchone()
     more = {name: fields[name] for name in SHOWN if fields.get(name) is not None}
-    if sources:
-        more["origin"] = next(iter(sources)).partition(":")[0]
+    came_from = next((key for key, how_far in sources.items() if not _runs_in(how_far)), None)
+    if came_from:
+        more["origin"] = came_from.partition(":")[0]
+    elif isinstance(brought := fields.get("imported_from"), dict) and brought.get("agent"):
+        more["origin"] = brought["agent"]       # an import that is not followed names no source
     created = fields.get("created")
     return (id, fields.get("project"), fields.get("agent_id"), fields.get("source"), plain(fields.get("title")),
             _preview(record, db, head), created, fields.get("updated") or (last[0] if last else created),
@@ -152,11 +167,18 @@ def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str,
             "running" if unfinished else fields.get("status") or "idle", messages, dumps(more), pages * page, stamp, RULE)
 
 
+def _runs_in(how_far: Any) -> bool:
+    """Whether a source is a session an engine of this program made for the conversation."""
+    return isinstance(how_far, dict) and bool(how_far.get("engine"))
+
+
 def _preview(record: Record, db: sqlite3.Connection, head: int | None) -> str:
     """The line under the title: what a person asked last on the branch the conversation is on."""
     from openprogram.state.store.session.session_store.preview import message_preview
 
-    for n, in db.execute(_ASKED, (head,)):
+    for n, attrs in db.execute(_ASKED, (head,)):
+        if (reading.json_cell(attrs) or {}).get("display") == "runtime":
+            continue        # a goal asks thousands of these, and one statement walks them
         node = reading.node_by_n(db, n)
         if node is not None and is_drawn(node):
             texts, _after = said(db, record.files, n)
@@ -196,7 +218,14 @@ CREATE INDEX source_of ON source(conversation);
 
 -- What each project.json holds.
 CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
-""",)
+""", """
+-- The rows of runs that say something is not over, such as an execution, a Job's admission or an unanswered restart.
+CREATE TABLE unfinished(conversation TEXT, space TEXT, key TEXT, PRIMARY KEY(conversation, space, key)) WITHOUT ROWID;
+
+-- Which conversations have one of the documents `documents.py` names, and whether something in it is left to do.
+CREATE TABLE document(conversation TEXT, name TEXT, open INTEGER, PRIMARY KEY(conversation, name)) WITHOUT ROWID;
+CREATE INDEX document_named ON document(name, open)
+""")
 
     _busy_until = 0.0
 
@@ -219,12 +248,20 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
         where, values = _listed(project=project, archived=archived)
         return self.ask(lambda db: db.execute(f"SELECT count(*) FROM conversation WHERE {where}", values).fetchone()[0])
 
+    def owners(self) -> dict[str, str | None]:
+        """The project each conversation names, a draft too, newest activity first."""
+        return self.ask(lambda db: dict(db.execute("SELECT id, project FROM conversation WHERE gone=0 ORDER BY updated DESC, id")))
+
     def conversation(self, id: str) -> Conversation | None:
         """One row, also of a draft."""
         def get(db: sqlite3.Connection) -> Conversation | None:
             row = db.execute(f"SELECT {_READ} FROM conversation WHERE id=? AND gone=0", (id,)).fetchone()
             return None if row is None else _conversation(row)
         return self.ask(get)
+
+    def latest(self) -> int:
+        """The stamp of the last change of a row: :meth:`changes` of it names all that come after."""
+        return self.ask(lambda db: db.execute("SELECT max(changed) FROM conversation").fetchone()[0]) or 0
 
     def changes(self, stamp: int) -> Changed:
         """The rows any process changed after ``stamp``, as they are now, and those that are gone.
@@ -236,9 +273,14 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
         return Changed([_conversation(row[:-2]) for row in rows if not row[-2]],
                        [row[0] for row in rows if row[-2]], rows[-1][-1] if rows else stamp)
 
-    def stamps(self) -> dict[str, int]:
-        """How far the catalog has read each conversation. The search index compares its own with them."""
-        return self.ask(lambda db: dict(db.execute("SELECT id, stamp FROM conversation WHERE gone=0")))
+    def stamps(self, *, at_rest: bool = False) -> dict[str, int]:
+        """How far the catalog has read each conversation. The search index compares its own with them.
+
+        ``at_rest`` leaves out those a process has open to write: their records may be ahead of the catalog,
+        by streamed text for instance, so what holds for the stamp here need not hold for them.
+        """
+        rest = " AND id NOT IN (SELECT conversation FROM open)" if at_rest else ""
+        return self.ask(lambda db: dict(db.execute(f"SELECT id, stamp FROM conversation WHERE gone=0{rest}")))
 
     # -- keeping it ------------------------------------------------------------
 
@@ -278,13 +320,28 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
         for key in facts.executions:
             w.sql("INSERT INTO execution(id, conversation) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET "
                   "conversation=excluded.conversation", (key, facts.id))
+        for (space, key), open in facts.unfinished.items():
+            w.sql("INSERT OR IGNORE INTO unfinished(conversation, space, key) VALUES(?,?,?)" if open else
+                  "DELETE FROM unfinished WHERE conversation=? AND space=? AND key=?", (facts.id, space, key))
+        for name, open in facts.documents.items():
+            w.sql("DELETE FROM document WHERE conversation=? AND name=?" if open is None else
+                  "INSERT INTO document(conversation, name, open) VALUES(?,?,?) ON CONFLICT(conversation, name) "
+                  "DO UPDATE SET open=excluded.open", (facts.id, name) if open is None else (facts.id, name, int(open)))
         if compared:
             self._drop_others(w, "execution", "id", facts.id, facts.executions)
+            for space, key in w.sql("SELECT space, key FROM unfinished WHERE conversation=?", (facts.id,)).fetchall():
+                if (space, key) not in facts.unfinished:
+                    w.sql("DELETE FROM unfinished WHERE conversation=? AND space=? AND key=?", (facts.id, space, key))
+            for name, in w.sql("SELECT name FROM document WHERE conversation=?", (facts.id,)).fetchall():
+                if name not in facts.documents:
+                    w.sql("DELETE FROM document WHERE conversation=? AND name=?", (facts.id, name))
         self._drop_others(w, "source", "key", facts.id, facts.sources)
-        for key in facts.sources:
-            w.sql("INSERT INTO source(key, conversation, fate) VALUES(?,?,'followed') ON CONFLICT(key) DO UPDATE SET "
-                  "conversation=excluded.conversation, fate='followed', facts=NULL "
-                  "WHERE conversation IS NOT excluded.conversation OR fate<>'followed'", (key, facts.id))
+        for key, how_far in facts.sources.items():
+            # One that only runs in it (``engine``) does not take it from the conversation it was brought in as.
+            w.sql("INSERT INTO source(key, conversation, fate, facts) VALUES(?,?,'followed',?) ON CONFLICT(key) DO UPDATE SET "
+                  "conversation=excluded.conversation, fate='followed', facts=excluded.facts WHERE fate<>'followed' OR "
+                  "CASE WHEN conversation IS excluded.conversation THEN facts IS NOT excluded.facts ELSE ? END",
+                  (key, facts.id, dumps(how_far), int(not _runs_in(how_far))))
         if facts.row is None:
             return self._gone(w, facts.id, facts.stamp)
         if there is not None and there[:_SIZE] == facts.row[:_SIZE]:
@@ -306,6 +363,8 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
 
     def _gone(self, w: Transaction, id: str, stamp: int | None = None) -> bool:
         columns = ",".join(f"{column}=NULL" for column in COLUMNS[1:_STAMP])
+        w.sql("DELETE FROM unfinished WHERE conversation=?", (id,))
+        w.sql("DELETE FROM document WHERE conversation=?", (id,))
         gone = w.sql(f"UPDATE conversation SET {columns}, stamp=coalesce(?, stamp), listed=0, gone=1, changed=? "
                      "WHERE id=? AND gone=0", (stamp, w.stamp, id)).rowcount > 0
         if gone:
@@ -346,6 +405,8 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
             f"SELECT {','.join(COLUMNS)} FROM conversation WHERE gone=0")})
         names = self._folders() if only is None else [folder_name(id) for id in only]
         executions = self._keys("execution", "id")
+        unfinished = self._keys("unfinished", "space||' '||key")
+        documents = self._keys("document", "name||' '||open")
         sources = self._keys("source", "key", "fate='followed'")
         found: set[str] = set()
         changed: list[str] = []
@@ -361,6 +422,10 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
             def look(db: sqlite3.Connection, record: Record = record) -> tuple[str, bool]:
                 facts = _facts_of(record, db, 0)
                 same = (facts.row == there.get(facts.id) and set(facts.executions) == executions.get(facts.id, set())
+                        and {f"{space} {key}" for (space, key), open in facts.unfinished.items() if open}
+                        == unfinished.get(facts.id, set())
+                        and {f"{name} {int(open)}" for name, open in facts.documents.items() if open is not None}
+                        == documents.get(facts.id, set())
                         and set(facts.sources) == sources.get(facts.id, set()))
                 if same:
                     return facts.id, False
@@ -455,22 +520,47 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
             _log.warning("it is not noted that %s is no longer in use", database.folder, exc_info=True)
             return False
 
-    def left_open(self, is_running: Callable[[str], bool] | None = None) -> list[str]:
+    def left_open(self, is_running: Callable[[str], bool] | None = None, *, in_use: bool = False) -> list[str]:
         """The conversations whose writer ended without a word: what a start has to look at, and nothing else.
 
-        Also those with something unfinished that no running process has
-        open: after a comparison they are how a lost row is found.
+        Also those with something unfinished, a message or a run, that no
+        running process has open: after a comparison they are how a lost row is found.
+        ``in_use`` adds those that a process which still runs has open too:
+        their rows may be behind, but what is unfinished in them may be its.
         """
         is_running = is_running or is_process
         rows, running = self.ask(lambda db: (
             db.execute("SELECT conversation, process FROM open").fetchall(),
-            [id for id, in db.execute("SELECT id FROM conversation WHERE status='running'")]))
+            [id for id, in db.execute("SELECT id FROM conversation WHERE status='running' "
+                                      "UNION SELECT conversation FROM unfinished")]))
         alive = {process: is_running(process) for process in {process for _id, process in rows}}
         used = {id for id, process in rows if alive[process]}
+        if in_use:
+            used -= {id for id, process in rows if not alive[process]}
         return sorted({*running, *(id for id, _process in rows)} - used)
 
+    def with_runs(self) -> list[str]:
+        """The conversations whose runs a start has to read: something of them is not over, or another process,
+        which may still run, has the conversation open and may just have begun one."""
+        return self.ask(lambda db: [id for id, in db.execute(
+            "SELECT conversation FROM unfinished UNION SELECT conversation FROM open WHERE process<>? ORDER BY 1",
+            (this_process(),))])
+
+    def with_document(self, name: str, *, open: bool = False) -> list[str]:
+        """The conversations that have this document; with ``open`` those where something in it is left to do.
+
+        Also those another process has open: it may just have written one.
+        """
+        assert name in NAMED
+        return self.ask(lambda db: [id for id, in db.execute(
+            "SELECT conversation FROM document WHERE name=? AND open>=? UNION "
+            "SELECT conversation FROM open WHERE process<>? ORDER BY 1", (name, int(open), this_process()))])
+
     def settled(self, record: Record, is_running: Callable[[str], bool] | None = None) -> None:
-        """What a dead writer left in this conversation is settled: its row is current and it is not named again."""
+        """What a dead writer left in this conversation is settled: its row is current and it is not named again.
+
+        The bulk process still looks whether its file is whole: :meth:`to_check`.
+        """
         is_running = is_running or is_process
         self.update(record)
         id = record.session_id
@@ -479,7 +569,17 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
             for process, in w.sql("SELECT process FROM open WHERE conversation=?", (id,)).fetchall():
                 if not is_running(process):
                     w.sql("DELETE FROM open WHERE conversation=? AND process=?", (id, process))
+                    set_state(w, _CHECK + id, w.stamp)
         self.note(write)
+
+    def to_check(self) -> list[str]:
+        """The conversations whose writer ended without a word and whose file nobody has checked since."""
+        return self.ask(lambda db: [key[len(_CHECK):] for key, in db.execute(
+            "SELECT key FROM state WHERE key>=? AND key<? ORDER BY key", (_CHECK, _CHECK[:-1] + "0"))])
+
+    def checked(self, id: str) -> None:
+        """The file of this conversation is whole, or was repaired."""
+        self.note(lambda w: set_state(w, _CHECK + id, None))
 
     # -- what leads to a conversation ------------------------------------------
 
@@ -500,6 +600,12 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
         return {row[0]: _source(row) for row in self.ask(lambda db: db.execute(
             "SELECT key, conversation, fate, facts FROM source WHERE key>=? AND key<?",
             (first, agent + ";")).fetchall())}     # `;` follows `:`
+
+    def conversations_from(self, id: str) -> list[str]:
+        """The conversations that follow, or followed, one of another agent with this id. Case does not count."""
+        return list(dict.fromkeys(row[0] for row in self.ask(lambda db: db.execute(
+            "SELECT conversation FROM source WHERE conversation IS NOT NULL AND lower(substr(key, instr(key, ':') + 1))=? "
+            "ORDER BY key", (id.lower(),)).fetchall())))
 
     def leave_out(self, key: str, facts: Any) -> None:
         """Note that a source was looked at and is not brought in, with what tells that it changed since.

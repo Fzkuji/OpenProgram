@@ -7,7 +7,7 @@ its directory and copying each backup back to its original location.
 
 Layout::
 
-    ~/.openprogram/projects/<project>/chats/.file-recovery/<session_id>/
+    ~/.openprogram/conversations/<name of the id>/file-undo/
     └── <turn_id>/
         ├── manifest.json     # { backup_basename → original_abs_path }
         ├── <hash>.<version>   # immutable before image
@@ -21,8 +21,8 @@ The manifest is the source of truth
 for "which backup belongs to which path".
 
 Beside the turn directories sit ``checkpoints/`` and ``blobs/`` (one recovery
-point per prompt, see ``prompt_checkpoints``) and ``intents/`` + ``intent-locks/``
-(durable rewind transactions).
+point per prompt, see ``prompt_checkpoints``). What became of a rewind is in the
+record of the conversation (``operations``).
 """
 from __future__ import annotations
 
@@ -35,20 +35,17 @@ from openprogram.host._platform.filesystem import deep_directory, filesystem_pat
 
 
 def session_backup_root(session_dir: Path) -> Path:
-    """Recovery data lives outside the session Git worktree.
+    """What files were before the conversation changed them: beside its record, so it goes where the record goes.
 
     A session id, a turn id and a versioned blob name together pass Windows'
     260 characters below an ordinary home folder.
     """
-    session_dir = Path(session_dir)
-    return deep_directory(session_dir.parent / ".file-recovery" / session_dir.name)
+    return deep_directory(Path(session_dir) / "file-undo")
 
 
 def turn_backup_dir(session_dir: Path, turn_id: str) -> Path:
     """Per-turn directory under the session backup root."""
-    external = session_backup_root(session_dir) / turn_id
-    legacy = deep_directory(Path(session_dir) / "file_backups" / turn_id)
-    return legacy if legacy.exists() and not external.exists() else external
+    return session_backup_root(session_dir) / turn_id
 
 
 def turn_manifest_path(session_dir: Path, turn_id: str) -> Path:

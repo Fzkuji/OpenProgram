@@ -18,7 +18,6 @@ export function CommitRow(props: {
 }) {
   const { text } = useTranslation();
   const { meta, switcher, open, detail, onToggle } = props;
-  const counts = meta.state_counts || {};
   return (
     <div style={{ borderBottom: "1px solid var(--border)" }}>
       <div
@@ -37,7 +36,7 @@ export function CommitRow(props: {
           transition: "background 0.15s",
         }}
       >
-        <CommitMetaContent meta={meta} counts={counts} switcher={switcher} />
+        <CommitMetaContent meta={meta} items={detail?.items} switcher={switcher} />
       </div>
       <MotionDrawer open={open}>
         <div className={styles.popout}>
