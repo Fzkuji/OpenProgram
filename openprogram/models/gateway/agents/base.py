@@ -165,6 +165,11 @@ class Write:
     agent names): the first to connect stashes what was there before, the
     others take that record, and it is put back only when the last agent
     whose stash names the file disconnects."""
+    wired: bool = False
+    """The file holds an earlier connection of OpenProgram's, known to the
+    agent by another sign than the gateway's address or key in it (Claude
+    Desktop's profile id): with no record of that connection, a value equal
+    to one written now is not kept as the user's."""
 
 
 @dataclass
@@ -342,8 +347,14 @@ class Agent:
     installed agent it runs is, ``along.py``); its row's ``applied``."""
     wired: Optional[Callable[[], bool]] = None
     """On OpenProgram with no record of OpenProgram's: a source the user added
-    by hand (Avibe's, magpie ``Wired``). Its row is connected, and a
-    Disconnect takes it out with ``live.disconnect({})``."""
+    by hand (Avibe's, magpie ``Wired``), or a connection whose record is gone
+    (Claude Desktop's profile). Its row is connected, and a Disconnect takes
+    it out: with ``live.disconnect({})``, else by what the files hold."""
+    sign_in: str = ""
+    """The account whose sign-in its connection replaces ("Anthropic"). Its
+    row and ``openprogram gateway connect`` say so before it is connected; it
+    counts as connected while its file holds this gateway's address or key,
+    recorded or not (unless :attr:`wired` tells)."""
     through_app: Optional[Callable[[], str]] = None
     """On OpenProgram through another app while not connected on its own
     row: the words its row shows then, ``""`` when it isn't (agy through

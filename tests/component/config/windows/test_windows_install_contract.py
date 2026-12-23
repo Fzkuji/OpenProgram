@@ -225,6 +225,29 @@ def test_uninstall_helper_spares_the_uninstaller_that_runs_it_in_place(tmp_path:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows installer contract")
+def test_uninstalling_gives_the_connected_apps_their_sign_in_back(tmp_path: Path) -> None:
+    """The worker is stopped, then every App on its gateway is disconnected;
+    a request that fails is named and does not stop the uninstall."""
+    state = tmp_path / "state"
+    launcher = state / "runtime" / "bin" / "openprogram.cmd"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text('@echo %*>>"%~dp0asked.txt"\r\n@exit /b 3\r\n', encoding="ascii", newline="")
+    powershell = shutil.which("powershell.exe")
+    assert powershell
+    hook, env = _hook_command(powershell, "remove-background.ps1", "-StateDir $env:OPENPROGRAM_TEST_STATE")
+    done = subprocess.run(
+        hook, capture_output=True, text=True, timeout=120,
+        env={**os.environ, **env, "OPENPROGRAM_INSTALL_ROOT": str(tmp_path / "OpenProgram"),
+             "OPENPROGRAM_TEST_STATE": str(state), "PSExecutionPolicyPreference": "Restricted"},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert done.returncode == 0, done.stderr or done.stdout
+    asked = (launcher.parent / "asked.txt").read_text(encoding="ascii").split("\n")
+    assert [line.strip() for line in asked if line.strip()] == ["worker stop", "gateway disconnect-all"]
+    assert "'gateway disconnect-all' ended with exit code 3" in done.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows installer contract")
 def test_desktop_upgrade_helper_stops_embedded_process_and_removes_long_file(
     tmp_path: Path,
 ) -> None:

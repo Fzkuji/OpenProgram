@@ -301,7 +301,7 @@
   "Disable an application, built in or installed: its UI, resource, services and entries are removed (tools cannot be disabled)": "停用应用（内置或已安装）：移除它的界面、资源、服务和条目（工具不能停用）",
   "Disable record/replay next start": "下次启动时禁用录制和回放",
   "Discard even if uncommitted changes exist": "即使存在未提交更改也强制丢弃",
-  "Disconnect an external agent and restore its config": "断开外部 Agent 连接并恢复其原有配置",
+  "Disconnect an external agent and restore its config and sign-in": "断开外部 Agent 连接，并恢复其原有配置和登录",
   "Disconnect every connected gateway agent": "断开所有已连接的网关 Agent",
   "Discovery source URL (clawhub://, https://github.com/..., or JSON index)": "发现源 URL（clawhub://、https://github.com/... 或 JSON 索引）",
   "Display name": "显示名称",

@@ -228,5 +228,5 @@ def agent() -> Agent:
                 # what a model its picker offers no levels of is asked for
                 Field("effort", "Effort", quiet=True, options=lambda: effort_options("antigravity"), kept=True)],
         ua=("antigravity",), wire=_wire, detect_only=True, detect=detect,
-        notice=_notice, app=APP, check=_check,
+        notice=_notice, app=APP, check=_check, sign_in="Google",
     )

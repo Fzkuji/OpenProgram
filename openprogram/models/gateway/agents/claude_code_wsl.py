@@ -139,6 +139,8 @@ def agent_in(distro: wsl.Distro, live: bool = True) -> Agent:
         wire=wire, unwire=unwire, after=cc._after_at(agent_id, settings, chmod=distro.chmod if live else None,
                                                      choices=choices),
         notice=notice, check=check, detect=lambda: True, detect_only=True, loose=cc.OWN_LOOSE,
+        # reading a stopped distro's file would start the distro
+        sign_in="Claude", wired=lambda: False,
     )
 
 

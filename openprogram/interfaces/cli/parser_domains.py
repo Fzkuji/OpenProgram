@@ -311,7 +311,7 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_gw_connect.add_argument("--model", default=None, help="Default model ref to configure on connect")
     p_gw_connect.add_argument("--json", action="store_true", help="Emit JSON")
 
-    p_gw_disconnect = gw_sub.add_parser("disconnect", help="Disconnect an external agent and restore its config")
+    p_gw_disconnect = gw_sub.add_parser("disconnect", help="Disconnect an external agent and restore its config and sign-in")
     p_gw_disconnect.add_argument("agent_id", help="Gateway agent ID")
     p_gw_disconnect.add_argument("--json", action="store_true", help="Emit JSON")
 
