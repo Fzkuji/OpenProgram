@@ -43,6 +43,7 @@ import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useSessionStore } from "@/lib/session-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
+import { folderName } from "@/lib/files/prose-file-paths";
 import { cn } from "@/lib/utils";
 import { useBoundChat } from "../bound-chat";
 import { notifyGitChanged, useGitRepoClaim } from "./git-chip-registry";
@@ -105,13 +106,6 @@ export interface GitFolderStatus {
     number?: number; url: string; state?: string; title?: string; isDraft?: boolean;
     checks?: PrChecks | null;
   } | null;
-}
-
-
-
-function baseName(path: string): string {
-  const parts = path.split("/").filter(Boolean);
-  return parts[parts.length - 1] ?? path;
 }
 
 function openUrl(url: string) {
@@ -408,7 +402,7 @@ export function GitChip({
       <HoverTip
         label={
           <TipBody
-            title={`${status.repo_name ?? baseName(path)} · ${branchLabel}`}
+            title={`${status.repo_name ?? (folderName(path) || path)} · ${branchLabel}`}
             detail={
               <>
                 {changedHere}

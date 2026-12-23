@@ -24,6 +24,7 @@ import { SearchInput } from "@/components/ui/search-input";
 
 const ROW = cn(itemCls(false), MENU_ITEM_STATES);
 import { useTranslation } from "@/lib/i18n";
+import { platformKeys } from "@/lib/shortcut-keys";
 import { cn } from "@/lib/utils";
 import styles from "./preview-toolbar.module.css";
 
@@ -267,7 +268,7 @@ export function FindBar({ value, onChange, onNext, onPrevious, onClose, count, p
             {has && count && <span className={cn(styles.count, "shrink-0 whitespace-nowrap")} aria-live="polite">
               {!count.total ? text("No matches", "无匹配") : count.current ? `${count.current} / ${count.total}` : text(`${count.total} matches`, `${count.total} 处`)}</span>}
           </span>
-          <ToolbarButton icon={ChevronUp} label={text("Previous match", "上一个")} disabled={disabled || !has} onClick={onPrevious} keys="⇧↵" />
+          <ToolbarButton icon={ChevronUp} label={text("Previous match", "上一个")} disabled={disabled || !has} onClick={onPrevious} keys={platformKeys("⇧↵")} />
           <ToolbarButton icon={ChevronDown} label={text("Next match", "下一个")} disabled={disabled || !has} onClick={onNext} keys="↵" />
         </div>
         {children ? (

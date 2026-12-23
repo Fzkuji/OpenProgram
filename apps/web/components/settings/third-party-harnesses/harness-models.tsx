@@ -15,7 +15,7 @@
 // (POST /api/harnesses/import) to confirm in the app. What the agent says
 // after a change (how to start agy on the gateway, a restart to pick it up)
 // sits under its rows until the next change, as magpie shows an agent's
-// notice after a pick.
+// notice after a pick; a start notice stays for as long as it is true.
 
 import { Fragment, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -89,6 +89,8 @@ type HarnessRow = {
   gateway?: boolean;
   /** What to know after a change: how to start it, a restart it needs. */
   notice?: string;
+  /** How to start it on its settings where typing its command doesn't: true now, not only after a change. */
+  startNotice?: string;
   config: { path: string; applied: boolean; drift: string[]; error: string | null };
 };
 
@@ -366,6 +368,7 @@ export function HarnessModels() {
                 </FieldDescription>
               )}
               {notices[row.id] && <FieldDescription className="mt-0 mr-[14px] mb-3 ml-[44px] @max-[520px]:ml-[14px]">{notices[row.id]}</FieldDescription>}
+              {row.startNotice && <FieldDescription className="mt-0 mr-[14px] mb-3 ml-[44px] @max-[520px]:ml-[14px]">{row.startNotice}</FieldDescription>}
               {hasDetails && (
                 <MotionDrawer open={isExpanded} id={`harness-details-${row.id}`} slidePx={6} scaleFrom={0.99}>
                   <div className={`${local.modelDetails} pt-0 pr-[14px] pb-[14px] pl-[44px] @max-[520px]:pl-[14px]`}>

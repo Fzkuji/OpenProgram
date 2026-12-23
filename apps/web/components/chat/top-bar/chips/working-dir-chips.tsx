@@ -39,6 +39,7 @@ import { buttonVariants } from "@/components/ui/button";
 import type { Project, ProjectBadge } from "../menus/project-menu";
 import { GitChip } from "./git-chip";
 import { FOLDER_PILL } from "./folder-pill";
+import { folderName } from "@/lib/files/prose-file-paths";
 
 /** Stable empty list so the zustand selector doesn't churn renders. */
 const NO_WORKING_DIRS: string[] = [];
@@ -46,8 +47,7 @@ const NO_PROJECTS: Project[] = [];
 
 /** Last path segment for the chip label; full path lives in `title`. */
 function baseName(path: string): string {
-  const segments = path.split("/").filter(Boolean);
-  return segments[segments.length - 1] ?? path;
+  return folderName(path) || path;
 }
 
 interface ProjectListing {

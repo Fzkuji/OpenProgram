@@ -22,7 +22,7 @@ const mocks={
   '@/lib/runtime-bridge/session/session-load': 'export const sendRuntimeCommand=()=>false;',
   '@/lib/runtime-bridge/session/conversations': 'export const openSessionAtBranch=async()=>({ok:false,split:false});',
   '@/lib/runtime-bridge/session/checkout': 'export const checkoutBranch=async()=>({ok:false}), switchBranch=async()=>({ok:false});',
-  '@/lib/chat/transcript/sub-agent-transcripts': 'export const loadSubAgentTranscript=async()=>null;',
+  '@/lib/chat/transcript/sub-agent-transcripts': 'export const loadSubAgentTranscript=async()=>null,subAgentChatKey=(session,key)=>`${session}:${key}`;',
   '../cards/sub-agent-transcript': 'export const SubAgentTranscript=()=>null,subAgentKey=c=>c.id;',
   './llm-node-content': 'export const LlmNodeContent=()=>null;',
   '../bubbles/markdown': 'export const renderMarkdown=t=>t,useMarkdownReady=()=>{};',

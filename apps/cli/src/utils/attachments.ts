@@ -13,7 +13,8 @@
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
-import { basename, extname, isAbsolute, join, resolve } from 'path';
+import { basename, extname, join, posix, win32 } from 'path';
+import { fileURLToPath } from 'url';
 import { execFileNoThrow } from '../runtime/utils/execFileNoThrow.js';
 import type { Attachment } from '../ws/wire.generated.js';
 
@@ -53,24 +54,36 @@ export function attachableKind(path: string): 'image' | 'pdf' | null {
   return null;
 }
 
-/** One pasted token as a path: quotes, `\ ` escapes, `file://` and `~`. */
-export function unescapePath(token: string, home: string = homedir()): string {
+const pathRules = (platform: NodeJS.Platform) => (platform === 'win32' ? win32 : posix);
+
+/** One pasted token as a path: quotes, `\ ` escapes, `file://` and `~`.
+ *  On Windows a backslash separates folders and escapes nothing. */
+export function unescapePath(
+  token: string,
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const windows = platform === 'win32';
   let t = token.trim();
   if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
     t = t.slice(1, -1);
-  } else {
+  } else if (!windows) {
     t = t.replace(/\\(.)/g, '$1');
   }
   if (t.startsWith('file://')) {
-    try { t = decodeURIComponent(new URL(t).pathname); } catch { /* keep as typed */ }
+    try {
+      t = windows ? fileURLToPath(t, { windows }) : decodeURIComponent(new URL(t).pathname);
+    } catch { /* keep as typed */ }
   }
-  if (t === '~' || t.startsWith('~/')) t = join(home, t.slice(1));
+  if (t === '~' || t.startsWith('~/') || (windows && t.startsWith('~\\'))) t = pathRules(platform).join(home, t.slice(1));
   return t;
 }
 
 /** Split pasted text into path tokens (newlines, or spaces outside
- *  quotes and escapes — the shape a drag of several files takes). */
-export function pathTokens(text: string): string[] {
+ *  quotes and escapes — the shape a drag of several files takes). An
+ *  apostrophe inside a Windows path (`C:\Users\O'Neil`) is no quote. */
+export function pathTokens(text: string, platform: NodeJS.Platform = process.platform): string[] {
+  const windows = platform === 'win32';
   const out: string[] = [];
   let current = '';
   let quote: string | null = null;
@@ -79,9 +92,9 @@ export function pathTokens(text: string): string[] {
     if (quote) {
       current += ch;
       if (ch === quote) quote = null;
-    } else if (ch === '\\' && i + 1 < text.length) {
+    } else if (!windows && ch === '\\' && i + 1 < text.length) {
       current += ch + text[++i];
-    } else if (ch === '"' || ch === "'") {
+    } else if ((ch === '"' || ch === "'") && (!windows || !current)) {
       quote = ch;
       current += ch;
     } else if (/\s/.test(ch)) {
@@ -103,15 +116,17 @@ export function pastedAttachmentPaths(
   text: string,
   exists: (path: string) => boolean = existsSync,
   cwd: string = process.cwd(),
+  platform: NodeJS.Platform = process.platform,
 ): string[] | null {
+  const rules = pathRules(platform);
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 4096) return null;
-  const tokens = pathTokens(trimmed);
+  const tokens = pathTokens(trimmed, platform);
   if (!tokens.length) return null;
   const paths: string[] = [];
   for (const token of tokens) {
-    const raw = unescapePath(token);
-    const path = isAbsolute(raw) ? raw : resolve(cwd, raw);
+    const raw = unescapePath(token, undefined, platform);
+    const path = rules.isAbsolute(raw) ? raw : rules.resolve(cwd, raw);
     if (!attachableKind(path) || !exists(path)) return null;
     paths.push(path);
   }
@@ -245,12 +260,14 @@ export function mentionedAttachmentPaths(
   text: string,
   exists: (path: string) => boolean = existsSync,
   cwd: string = process.cwd(),
+  platform: NodeJS.Platform = process.platform,
 ): Array<{ token: string; path: string }> {
+  const rules = pathRules(platform);
   const found: Array<{ token: string; path: string }> = [];
   for (const m of text.matchAll(/(^|\s)@("[^"]+"|'[^']+'|(?:\\.|\S)+)/g)) {
     const token = `@${m[2]}`;
-    const raw = unescapePath(m[2]!);
-    const path = isAbsolute(raw) ? raw : resolve(cwd, raw);
+    const raw = unescapePath(m[2]!, undefined, platform);
+    const path = rules.isAbsolute(raw) ? raw : rules.resolve(cwd, raw);
     if (attachableKind(path) && exists(path)) found.push({ token, path });
   }
   return found;

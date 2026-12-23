@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { isWindowsPlatform } from "../../../../lib/shortcut-keys.ts";
 import { eventFires, releasesHold } from "../../../../lib/keybindings/registry.ts";
 import { VoiceRecorder } from "@/lib/voice/recorder";
 import { joinPhrase } from "@/lib/voice/segmenter";
@@ -292,8 +293,11 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       setState("idle");
       const denied = error instanceof DOMException && error.name === "NotAllowedError";
       showToast(denied
-        ? text("Microphone access is off. Allow OpenProgram in System Settings → Privacy → Microphone.",
-          "麦克风权限被关闭。请在 系统设置 → 隐私与安全性 → 麦克风 里允许 OpenProgram。")
+        ? isWindowsPlatform()
+          ? text("Microphone access is off. In Settings → Privacy & security → Microphone, let desktop apps access your microphone.",
+            "麦克风权限被关闭。请在 设置 → 隐私和安全性 → 麦克风 里允许桌面应用访问麦克风。")
+          : text("Microphone access is off. Allow OpenProgram in System Settings → Privacy → Microphone.",
+            "麦克风权限被关闭。请在 系统设置 → 隐私与安全性 → 麦克风 里允许 OpenProgram。")
         : text(`Could not open the microphone: ${String(error)}`, `无法打开麦克风：${String(error)}`),
       { tone: "error" });
       return;

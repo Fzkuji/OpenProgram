@@ -45,4 +45,40 @@ assert.equal(parseOpenSessionArg(["OpenProgram", "--flag"]), null);
   assert.equal(registerProtocolClient({ setAsDefaultProtocolClient() { throw new Error("fail"); } }, { scheme: "openprogram", isPackaged: true }), false);
 }
 
+// main.js: a session opens in an App window that has a page, otherwise with the next start URL.
+{
+  const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "..", "main.js"), "utf8");
+  const code = ["appWindows", "openSessionInMainWindow"].map((name) => {
+    const start = source.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, name);
+    return source.slice(start, source.indexOf("\n}\n", start) + 3);
+  }).join("\n");
+  const open = (windows, helpers = []) => new Function("windows", "BrowserWindow", "OPEN_SESSION_ID", "isErrorPageUrl",
+    `let pendingOpenSessionId = null;\n${code}\nopenSessionInMainWindow("s1"); return pendingOpenSessionId;`)(
+    new Map(windows.map((win, index) => [index ? `w${index}` : "main", { win }])),
+    { getAllWindows: () => [...helpers, ...windows] }, /^s\d$/, (url) => url === "error");
+  const win = (url) => ({
+    sent: [], shown: false,
+    isDestroyed: () => false, isMinimized: () => false, focus() {},
+    show() { this.shown = true; },
+    webContents: { getURL: () => url, send(...message) { this.owner.sent.push(message); } },
+  });
+  const make = (url) => { const made = win(url); made.webContents.owner = made; return made; };
+
+  const loaded = make("http://127.0.0.1:18100/chat");
+  assert.equal(open([loaded]), null);
+  assert.deepEqual(loaded.sent, [["attention:open-session", "s1"]]);
+
+  const starting = make("");
+  assert.equal(open([starting]), "s1", "a window with no page yet takes it with its start URL");
+  assert.deepEqual([starting.sent, starting.shown], [[], false]);
+
+  const overlay = make("http://127.0.0.1:18100/menu-overlay/quick-entry");
+  assert.equal(open([], [overlay]), "s1");
+  assert.equal(overlay.shown, false, "a hidden helper window is never shown for it");
+
+  assert.match(source, /\n  recoverErroredWindows,\n  appWindows,\n/, "the lifecycle is told which windows are the App's");
+  assert.match(source, /nativeTheme: electron\.nativeTheme,/, "the tray follows the taskbar's mode");
+}
+
 console.log("deep-link checks passed");

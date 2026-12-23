@@ -9,6 +9,7 @@ const { packageInstaller } = require("../../main/self-update/package-install");
 
 const bin = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-package-"));
 const program = (name) => fs.writeFileSync(path.join(bin, name), "", { mode: 0o755 });
+const file = path.resolve("/tmp/a.deb");
 const calls = [];
 let ending = [0, ""];
 const start = (command, args) => {
@@ -26,17 +27,17 @@ async function main() {
   program("dpkg");
   assert.equal(packageInstaller({ ...options, platform: "darwin" }), null);
   assert.equal(packageInstaller({ ...options, appImage: "/a.AppImage" }), null);
-  assert.equal(await packageInstaller(options)("/tmp/a.deb"), null);
+  assert.equal(await packageInstaller(options)(file), null);
   program("apt-get");
-  assert.equal(await packageInstaller(options)("/tmp/a.deb"), null);
+  assert.equal(await packageInstaller(options)(file), null);
   assert.deepEqual(calls, [
-    ["pkexec", "dpkg", "--install", "/tmp/a.deb"],
-    ["pkexec", "apt-get", "install", "--yes", "--reinstall", "/tmp/a.deb"],
+    ["pkexec", "dpkg", "--install", file],
+    ["pkexec", "apt-get", "install", "--yes", "--reinstall", file],
   ]);
   ending = [126, "Error executing command: Not authorized"];
-  assert.match(await packageInstaller(options)("/tmp/a.deb"), /password was not given/);
+  assert.match(await packageInstaller(options)(file), /password was not given/);
   ending = [100, "Reading package lists\nE: dpkg was interrupted\n"];
-  assert.equal(await packageInstaller(options)("/tmp/a.deb"), "E: dpkg was interrupted");
+  assert.equal(await packageInstaller(options)(file), "E: dpkg was interrupted");
 }
 
 main().finally(() => fs.rmSync(bin, { recursive: true, force: true })).then(

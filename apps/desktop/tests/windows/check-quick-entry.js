@@ -58,6 +58,8 @@ async function main() {
   }
 
   const targetWin = new FakeWindow({});
+  let target = targetWin;
+  let created = null;
   const strangerSender = { send() {} };
 
   let frontStdout = "Xcode\tContentView.swift — OpenProgram";
@@ -80,7 +82,8 @@ async function main() {
     },
     path,
     uiOrigin: () => "http://127.0.0.1:18200",
-    targetWindow: () => targetWin,
+    targetWindow: () => target,
+    ensureMainWindow: async () => created,
     execFile: (_cmd, _args, _opts, cb) => cb(null, frontStdout),
     platform: "darwin",
   });
@@ -135,6 +138,7 @@ async function main() {
   assert.equal(await handlers.get("quick-entry:submit")({ sender: strangerSender }, { text: "hi" }), false);
   frontStdout = "Terminal\tzsh";
   await qe.open();
+  onHandlers.get("quick-entry:listening")({ sender: targetWin.webContents });
   const okNew = await handlers.get("quick-entry:submit")(
     { sender: overlay.webContents },
     { text: "Explain this trace", mode: "new-chat", projectId: "proj-op", includeContext: true },
@@ -176,7 +180,42 @@ async function main() {
   assert.equal(overlay.visible, false);
   assert.equal(overlay.opacity, 0);
 
-  // 7. will-quit cleans up accelerator
+  // 7. With no App window the prompt waits for the new window's page to listen
+  target = null;
+  const newWin = new FakeWindow({});
+  created = { id: "main", win: newWin };
+  await qe.open();
+  const waitingSubmit = handlers.get("quick-entry:submit")({ sender: overlay.webContents }, { text: "First thing", mode: "new-chat" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(newWin.sent.length, 0, "nothing is sent to a page that is still loading");
+  onHandlers.get("quick-entry:listening")({ sender: newWin.webContents });
+  assert.equal(await waitingSubmit, true);
+  assert.deepEqual(newWin.sent.map(([ch, payload]) => [ch, payload.text]), [["quick-entry:deliver", "First thing"]]);
+  assert.equal(overlay.visible, false);
+
+  // 8. A prompt no window took is reported and stays in the box
+  for (const gone of [new FakeWindow({}), null]) {
+    created = gone && { id: "main", win: gone };
+    await qe.open();
+    const shows = overlay.sent.filter(([ch]) => ch === "quick-entry:show").length;
+    const lost = handlers.get("quick-entry:submit")({ sender: overlay.webContents }, { text: "Keep me", mode: "new-chat" });
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const fn of gone?.onceEvents.closed || []) fn();
+    assert.equal(await lost, false);
+    assert.equal(overlay.visible, true);
+    assert.equal(overlay.sent.filter(([ch]) => ch === "quick-entry:show").length, shows, "the page is not told to clear its text");
+  }
+
+  // 9. Another module's message waits for the page the same way
+  assert.equal(await qe.deliver(undefined, "live-control:toggle-inline"), false);
+  const freshWin = new FakeWindow({});
+  const waitingMessage = qe.deliver(freshWin, "live-control:toggle-inline");
+  assert.equal(freshWin.sent.length, 0);
+  onHandlers.get("quick-entry:listening")({ sender: freshWin.webContents });
+  assert.equal(await waitingMessage, true);
+  assert.deepEqual(freshWin.sent.map(([ch]) => ch), ["live-control:toggle-inline"]);
+
+  // 10. will-quit cleans up accelerator
   for (const fn of appListeners["will-quit"] || []) fn();
   assert.equal(registered.size, 0);
 

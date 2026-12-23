@@ -19,11 +19,21 @@ test("the shortcut key is ⌘ on macOS and Ctrl on Windows and Linux", () => {
 test("a hint is written with the keys the platform has", () => {
   assert.equal(platformKeyCaps("⌘ Z", true), "⌘ Z");
   assert.equal(platformKeyCaps("⌘ Z", false), "Ctrl Z");
-  assert.equal(platformKeyCaps("⇧ 2", false), "⇧ 2", "Shift is drawn the same on every keyboard");
+  assert.equal(platformKeyCaps("⇧ 2", false), "Shift 2");
+  assert.equal(platformKeyCaps("⇧ ⌘ Z", false), "Ctrl Shift Z");
   assert.equal(platformKeys("⌘", true) + "Enter", "⌘Enter");
   assert.equal(platformKeys("⌘", false) + "Enter", "Ctrl+Enter");
   assert.equal(`hold ${platformKeys("⌥", true)}Space`, "hold ⌥Space");
   assert.equal(`hold ${platformKeys("⌥", false)}Space`, "hold Alt+Space");
+  assert.equal(platformKeys("⇧⌘Z", true), "⇧⌘Z");
+  assert.equal(platformKeys("⇧⌘Z", false), "Ctrl+Shift+Z", "Windows writes Ctrl first");
+  assert.equal(platformKeys("⌘⇧Z", false), "Ctrl+Shift+Z");
+});
+
+test("a file manager and a settings page are named only on the system that has them", () => {
+  const dialog = read("components/applications/export-dialog.tsx");
+  assert.doesNotMatch(dialog, /reveal it in Finder/);
+  assert.match(dialog, /show it in \$\{mac \? "Finder" : "the file manager"\}/);
 });
 
 test("the platform is read from the browser, and a page with none is not macOS", () => {
@@ -58,9 +68,9 @@ test("no file decides the platform or writes a Mac-only key by itself", () => {
     if (path === "lib/shortcut-keys.ts") continue;
     const text = code(read(path));
     if (/navigator\.platform/.test(text)) offenders.push(`${path}: reads navigator.platform`);
-    // A literal ⌘/⌥/⌃ outside a platform branch reaches Windows and Linux as is.
+    // A literal ⌘/⌥/⌃/⇧ outside a platform branch reaches Windows and Linux as is.
     for (const line of text.split("\n")) {
-      if (!/[⌘⌥⌃]/.test(line)) continue;
+      if (!/[⌘⌥⌃⇧]/.test(line)) continue;
       if (/mac|platformKey|ELSEWHERE|tilingKeys/i.test(line)) continue;
       // The tiling table's keys are shown through `describe`, on macOS only.
       if (path.endsWith("canvas-controls.tsx") && /keys: "⌃⌥/.test(line)) continue;

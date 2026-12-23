@@ -54,8 +54,8 @@ export function PluginTrustWarning({ name, currentLevel, onDone, onCancel }: Pro
             {text("Current level: ", "当前等级：")}
             <strong>{levelLabel(currentLevel)}</strong>
             {text(
-              ". You must upgrade to community or verified before first enabling it. Verified loads in-process; community will use a subprocess sandbox in the future (currently still in-process).",
-              "。首次启用前必须升级至“社区”或“已验证”。“已验证”会在主进程内加载；“社区”后续将运行在子进程沙箱中（当前仍在进程内加载）。",
+              ". You must upgrade to community or verified before first enabling it. The hook commands of a community plugin run only in the OS sandbox; those of a verified plugin run without it on a computer that has none.",
+              "。首次启用前必须升级至“社区”或“已验证”。“社区”插件的 hook 命令只在操作系统沙箱中运行；电脑没有沙箱时，“已验证”插件的 hook 命令不经沙箱直接运行。",
             )}
           </p>
           <RadioGroup

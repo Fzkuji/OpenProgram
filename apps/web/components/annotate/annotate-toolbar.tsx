@@ -102,7 +102,7 @@ export function AnnotateToolbar({
   const keyOf = (value: Tool) => Object.entries(TOOL_KEYS).find(([, t]) => t === value)?.[0].toUpperCase();
   const mac = useIsMacPlatform();
   const undoKeys = platformKeys("⌘Z", mac);
-  const redoKeys = mac ? platformKeys("⇧⌘Z", true) : `${platformKeys("⌘", false)}Shift+Z`;
+  const redoKeys = platformKeys("⇧⌘Z", mac);
   const colorRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const widthRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const colorNames = [

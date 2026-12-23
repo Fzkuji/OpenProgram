@@ -35,11 +35,11 @@ export function renderMarkdown(
   }
 }
 
-const FILE_SCHEME_LINK = /^\]\(\s*(<)?file:\/\/(?:localhost)?\//i;
+const FILE_SCHEME_LINK = /^\]\(\s*(<)?file:\/\/(?:localhost)?(?:\/(?=[A-Za-z]:[\\/])|(?=[A-Za-z]:[\\/])|(\/))/i;
 const FENCE_OPEN = /^[ ]{0,3}(`{3,}|~{3,})/;
 
 /** Rewrite Markdown `[text](file:///abs/path)` links to root-relative
- *  `/abs/path` links before `renderMd` sanitizes URLs, skipping fenced code
+ *  `/abs/path` links, and `file:///C:/path` to `C:/path`, before `renderMd` sanitizes URLs, skipping fenced code
  *  blocks and inline backtick code spans so `ProseFileLinks` can confirm and
  *  style them without allowing raw HTML `<a href="file://...">`. */
 function normalizeFileLinks(src: string): string {
@@ -95,7 +95,7 @@ function normalizeLineFileLinks(line: string): string {
     if (line[i] === "]" && line[i + 1] === "(") {
       const m = FILE_SCHEME_LINK.exec(line.slice(i));
       if (m) {
-        result += `](${m[1] ?? ""}/`;
+        result += `](${m[1] ?? ""}${m[2] ?? ""}`;
         i += m[0].length;
         continue;
       }

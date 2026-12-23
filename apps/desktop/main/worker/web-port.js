@@ -28,11 +28,22 @@ function validPort(value) {
   return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null;
 }
 
+/**
+ * The text of a JSON file as the worker decodes it (last_good.py): UTF-16 or
+ * UTF-8 by the byte order mark, which Windows PowerShell 5.1 writes and
+ * JSON.parse refuses, else UTF-8.
+ */
+function settingsText(bytes) {
+  const mark = bytes.toString("hex", 0, 2);
+  if (mark === "feff") bytes = Buffer.from(bytes).swap16();
+  return bytes.toString(mark === "fffe" || mark === "feff" ? "utf16le" : "utf8").replace(/^\uFEFF/, "");
+}
+
 // The port files are read synchronously at module init, before any window
 // exists, and are a few bytes each.
 function settingsPort(stateDir) {
   try {
-    const config = JSON.parse(fs.readFileSync(path.join(stateDir, "config.json"), "utf8"));
+    const config = JSON.parse(settingsText(fs.readFileSync(path.join(stateDir, "config.json"))));
     return validPort(config?.ui?.web_port);
   } catch {
     return null;

@@ -56,6 +56,8 @@
 ; outlive the App. Stop them here. The state directory is left as it is:
 ; conversations, settings and the version store are the user's to keep or
 ; delete. A worker that will not stop does not block the uninstall.
+; The openprogram:// registration goes with the App; the App's own data goes
+; only when the user says so.
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     DetailPrint "Stopping the OpenProgram background worker..."
@@ -77,6 +79,34 @@
         Pop $0
         Pop $1
       keep_runtime:
+    ${endif}
+    ; The App registers openprogram:// for the user each time it starts, so a
+    ; second install, or another program, may own the key by now. It is
+    ; deleted only when its command, with or without a quote at the start,
+    ; runs a program from this folder. The comparison ignores letter case.
+    ReadRegStr $0 HKCU "Software\Classes\openprogram\shell\open\command" ""
+    StrCpy $1 $0 1
+    StrCmp $1 '"' 0 +2
+    StrCpy $0 $0 "" 1
+    StrLen $1 "$INSTDIR\"
+    StrCpy $1 $0 $1
+    ${if} $1 == "$INSTDIR\"
+      DeleteRegKey HKCU "Software\Classes\openprogram"
+    ${endif}
+    ; Electron keeps the App's data in the user's %APPDATA% under the package
+    ; name, for an install for all users too, so two installs of one user share
+    ; it. The page's IndexedDB and localStorage there hold the only copy of file
+    ; drafts, unsent messages, bookmarks and appearance; the question names them.
+    ${if} $installMode == "all"
+      SetShellVarContext current
+    ${endif}
+    ${if} ${FileExists} "$APPDATA\openprogram-desktop\*.*"
+      MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "Also delete the data that the OpenProgram App keeps in this folder?$\r$\n$\r$\n$APPDATA\openprogram-desktop$\r$\n$\r$\nIt holds unsaved file edits, unsent messages, bookmarks, appearance and other App preferences, the window layout, browsing history and the sign-ins in browser tabs. They cannot be recovered. Another OpenProgram App installed for you uses the same folder.$\r$\n$\r$\nConversations, provider settings and credentials in $PROFILE\.openprogram are kept." /SD IDNO IDNO keep_app_data
+        RMDir /r "$APPDATA\openprogram-desktop"
+      keep_app_data:
+    ${endif}
+    ${if} $installMode == "all"
+      SetShellVarContext all
     ${endif}
   ${endif}
 !macroend

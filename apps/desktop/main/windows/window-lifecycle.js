@@ -49,11 +49,28 @@ function focusExistingWindow(win) {
 }
 
 /**
+ * Destroy the hidden windows that remain once no App window is open.
+ *
+ * Quick Entry and the screenshot overlays hide after use and keep their page
+ * loaded. Electron counts them as open windows, so with one of them left
+ * `window-all-closed` never fires and the process keeps running with nothing
+ * on screen. A visible one (a pinned screenshot) keeps the App open.
+ */
+function closeHiddenWindows(BrowserWindow, appWindows) {
+  if (appWindows().some(windowIsLive)) return;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (windowIsLive(win) && !win.isVisible()) win.destroy();
+  }
+}
+
+/**
  * Wire the Electron app so every "open a window" path shares one gate.
  * `onReady` runs once, after the process is the primary instance and
  * before the first ensureMainWindow().
  * `afterFirstWindow` runs once the launch's main window exists (it reopens
  * the torn-off windows that were open at quit).
+ * `appWindows` lists the main and torn-off windows; `getAllWindows()` also
+ * holds the hidden helper windows, which are never the App's own window.
  *
  * @returns {{ primary: boolean }}
  */
@@ -65,6 +82,7 @@ function registerSingleMainWindow({
   onReady,
   afterFirstWindow,
   onSecondInstance,
+  appWindows = () => BrowserWindow.getAllWindows(),
   singleInstance = true,
   platform = process.platform,
 }) {
@@ -80,16 +98,24 @@ function registerSingleMainWindow({
   }
 
   app.on("second-instance", (_event, argv = []) => {
-    const existing = BrowserWindow.getAllWindows();
+    const existing = appWindows().filter(windowIsLive);
     if (existing.length === 0) {
-      void ensureMainWindow();
+      // A chat to open is recorded first, so the new window starts on it.
       if (typeof onSecondInstance === "function") onSecondInstance(argv);
+      void ensureMainWindow();
       return;
     }
     if (typeof recoverErroredWindows === "function") recoverErroredWindows();
-    focusExistingWindow(BrowserWindow.getFocusedWindow() || existing[0]);
+    const focused = BrowserWindow.getFocusedWindow();
+    focusExistingWindow(existing.includes(focused) ? focused : existing[0]);
     if (typeof onSecondInstance === "function") onSecondInstance(argv);
   });
+
+  if (platform !== "darwin") {
+    app.on("browser-window-created", (_event, win) => {
+      win.on("closed", () => closeHiddenWindows(BrowserWindow, appWindows));
+    });
+  }
 
   app.whenReady().then(async () => {
     if (
@@ -104,7 +130,7 @@ function registerSingleMainWindow({
       return undefined;
     }).catch(() => {});
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (!appWindows().some(windowIsLive)) {
         void ensureMainWindow();
       } else if (typeof recoverErroredWindows === "function") {
         recoverErroredWindows();
@@ -119,5 +145,6 @@ module.exports = {
   windowIsLive,
   createMainWindowGate,
   focusExistingWindow,
+  closeHiddenWindows,
   registerSingleMainWindow,
 };

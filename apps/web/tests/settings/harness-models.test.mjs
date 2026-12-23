@@ -187,6 +187,22 @@ test("a follow synchronization failure is visible on the desktop row", async () 
 });
 
 
+test("how to start Codex on its settings stays on the row while it is true", async () => {
+  const cli = { ...base, id: "codex_cli", label: "Codex CLI", harness: false, fields: [], notice: "Restart open sessions.", startNotice: "typing codex uses Codex's own settings" };
+  let row = cli;
+  globalThis.request = async () => ({ harnesses: [row] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const view = await render(h(QueryClientProvider, { client }, h(HarnessModels))); await settle(view);
+  // shown with no change made here; advice for right after a change is not
+  assert.match(view.container.textContent, /typing codex uses Codex's own settings/);
+  assert.doesNotMatch(view.container.textContent, /Restart open sessions/);
+  row = { ...cli, startNotice: "" };
+  await view.act(async () => { await client.invalidateQueries(); await settle(view); });
+  assert.doesNotMatch(view.container.textContent, /typing codex uses/);
+  await view.unmount();
+});
+
+
 test("a permission to use the macOS keychain says what for before it is given", async () => {
   const permission = (key) => ({ key, label: "Permission", quiet: true, kept: true, follows: "", keychain: true, options: [{ value: "on", label: "On" }] });
   const zed = { ...base, id: "zed", label: "Zed", harness: false, model: "", fields: [permission("keychain")] };

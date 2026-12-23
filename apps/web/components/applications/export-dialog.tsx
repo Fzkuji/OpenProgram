@@ -103,7 +103,7 @@ export function ExportDialog({ row, onClose, pickFolder }: {
             <DialogHeader>
               <DialogTitle>{text(`Installed ${row.title}`, `已生成 ${row.title}`)}</DialogTitle>
               <DialogDescription>{text(
-                `${name} (${Math.round(done.size / 1e6)} MB) is saved in ${where}. Open it directly or reveal it in Finder.`,
+                `${name} (${Math.round(done.size / 1e6)} MB) is saved in ${where}. Open it directly or show it in ${mac ? "Finder" : "the file manager"}.`,
                 `${name}（${Math.round(done.size / 1e6)} MB）已保存到 ${where}，可直接打开或定位文件。`)}</DialogDescription>
             </DialogHeader>
             {error && <p role="alert" className={styles.dialogError}>{error}</p>}

@@ -34,6 +34,15 @@ async function main() {
   const configured = webPort.resolveWebPort(files);
   assert.deepEqual(configured, { port: 18555, source: "settings" });
   assert.equal(webPort.portIsFixed(configured), true);
+  // Saved by Windows PowerShell 5.1, the file starts with a byte order mark:
+  // UTF-8 from `Set-Content -Encoding utf8`, UTF-16 from `>`. The worker reads
+  // every one of them.
+  const marked = "\uFEFF" + JSON.stringify({ ui: { web_port: 18555 }, note: "\u4E2D" });
+  const utf16 = Buffer.from(marked, "utf16le");
+  for (const saved of [Buffer.from(marked), utf16, Buffer.from(utf16).swap16()]) {
+    fs.writeFileSync(path.join(state, "config.json"), saved);
+    assert.deepEqual(webPort.resolveWebPort(files), configured);
+  }
   fs.writeFileSync(path.join(state, webPort.RECORD_FILE), "18102\n");
   assert.equal(webPort.movedWebPort(configured, files), null);
 

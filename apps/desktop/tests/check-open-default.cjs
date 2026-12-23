@@ -27,6 +27,19 @@ test("only a plain, non-runnable file at an absolute path opens", () => {
   assert.equal(openableFile(42, env), false);
 });
 
+test("on Windows nothing the system would run opens, whatever its name looks like", () => {
+  const env = { fs: { statSync: () => ({ isFile: () => true, mode: 0o666 }) }, path: path.win32, platform: "win32" };
+  for (const name of ["plan.pptx", "report.pdf", "chart.png", "clip.mp4", "data.csv", "notes.md", "Q3 v1.2 final.docx", "deck.pptm", "stock.accdb", "README"]) {
+    assert.equal(openableFile(`C:\\work\\${name}`, env), true, name);
+  }
+  for (const name of ["a.exe", "a.bat", "a.application", "a.appref-ms", "a.jnlp", "a.pyz", "a.PYC", "a.chm", "a.xll", "a.diagcab",
+    "a.scf", "a.settingcontent-ms", "a.library-ms", "a.search-ms", "a.iso", "a.vhd", "a.msix", "a.appinstaller",
+    "a.ppa", "a.ppam", "a.accde", "a.mde", "a.ade", "a.ahk", "a.au3", "a.osd", "a.msu",
+    "a.exe.", "a.pyz . ", "a.exe::$DATA", "a.txt:b.exe"]) {
+    assert.equal(openableFile(`C:\\work\\${name}`, env), false, name);
+  }
+});
+
 test("the handler answers only the window's own page", async () => {
   const handlers = new Map();
   const opened = [];

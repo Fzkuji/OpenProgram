@@ -3,6 +3,7 @@ import { discardFileDraft, loadFileDraft } from "../drafts/file-drafts";
 import { invalidateFileRead } from "../files-shared";
 import type { DocumentControllerOptions, DocumentHistoryPage, DocumentIdentity, DocumentSnapshot, RichDocumentEditor } from "./document-types";
 import { documentControllers as controllers } from "./document-controller-registry";
+import { classifyDocument } from "./text-encoding";
 
 export type DocumentStatus = "idle" | "dirty" | "saving" | "error" | "conflict" | "closed";
 export interface DocumentControllerState {
@@ -199,22 +200,14 @@ export class DocumentController {
     if (!response.ok) throw new Error(`Unable to read document (${response.status}).`);
     if (identity.kind === "attachment") {
       const bytes = await response.blob();
-      let binary = false;
-      try { binary = new TextDecoder("utf-8", { fatal: true }).decode(await bytes.arrayBuffer()).includes("\0"); }
-      catch { binary = true; }
-      return { bytes, revision: "", binary, diskVersion };
+      return { bytes, revision: "", ...await classifyDocument(bytes), diskVersion };
     }
     const revision = response.headers.get("x-document-revision");
     if (!revisionValid(revision)) throw new Error("The document revision is missing or invalid.");
     const bytes = await response.blob();
     // A text suffix does not make arbitrary bytes safely editable. Decode
     // strictly before allowing an editor to rewrite their encoding.
-    let binary = false;
-    try {
-      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(await bytes.arrayBuffer());
-      binary = decoded.includes("\0");
-    } catch { binary = true; }
-    return { bytes, revision, binary, diskVersion };
+    return { bytes, revision, ...await classifyDocument(bytes), diskVersion };
   }
 
   load(): Promise<DocumentSnapshot> {
@@ -340,10 +333,12 @@ export class DocumentController {
         const operation = this.pending;
         this.setState({ status: "saving", error: null });
         const result = await this.send(operation);
+        // A retained version can be in another encoding than what an editor writes.
+        const restored = operation.kind === "restore" ? await classifyDocument(operation.bytes) : {};
         this.baselineRevision = result.revision;
         this.pending = undefined;
         const newer = this.state.generation !== operation.generation;
-        this.setState({ snapshot: { bytes: operation.bytes, revision: result.revision, mtime: result.mtime },
+        this.setState({ snapshot: { bytes: operation.bytes, ...restored, revision: result.revision, mtime: result.mtime },
           draft: newer ? this.state.draft : null, status: newer ? "dirty" : "idle", error: null });
         if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
         await this.persistCurrent();

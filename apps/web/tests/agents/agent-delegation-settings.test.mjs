@@ -17,7 +17,8 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.endsWith(".module.css")) return stub("export default new Proxy({}, { get: (_, name) => String(name) })");
     if (specifier === "@/lib/net/fetch-client") return stub("export const jsonFetch = () => new Promise(() => {})");
-    if (specifier === "@/components/animated-icons") return stub("const icon = () => null; export const FileTextIcon = icon; export const CopyIcon = icon;");
+    if (specifier === "@/components/animated-icons") return stub("const icon = () => null; export const FileTextIcon = icon;");
+    if (specifier === "@/components/ui/copy-button") return passThrough(["CopyButton"]);
     if (specifier === "@/components/avatar") return passThrough(["AvatarPicker"]);
     if (specifier === "./model-picker") return passThrough(["ModelPicker"]);
     if (specifier === "./agent-controls") return passThrough(["AgentButton"]);
@@ -55,6 +56,7 @@ const { act, createElement, useState } = await import("react");
 globalThis.createPart = createElement;
 const { createRoot } = await import("react-dom/client");
 const { AdvancedPanel, OverviewPanel } = await import("../../components/agents/agent-panels.tsx");
+const { forgetKept, keep } = await import("../../lib/abilities/kept-read.ts");
 const { configuration, delegationOn } = await import("../../components/agents/agent-types.ts");
 
 const english = value => value;
@@ -132,6 +134,17 @@ test("Advanced chooses where a delegated Agent works with the page's select", as
     await page.click(page.host.querySelector("[data-option='none']"));
     assert.equal(page.handles.draft.isolation, "none");
   } finally { await page.close(); }
+});
+
+test("Advanced heads each AGENTS.md with its folder, with either separator", async () => {
+  keep("/api/agents-md", {
+    global: { path: "C:\\Users\\me\\AGENTS.md", exists: true }, working_dir: "C:\\work\\app",
+    loaded: ["C:\\Users\\me\\AGENTS.md", "C:\\work\\AGENTS.md", "/work/app/AGENTS.md"],
+  });
+  const page = await render(AdvancedPanel, agent({}));
+  try {
+    assert.deepEqual([...page.host.querySelectorAll("strong")].map(node => node.textContent), ["Every project", "C:\\work\\", "/work/app/"]);
+  } finally { forgetKept(); await page.close(); }
 });
 
 test("both settings read in Chinese", async () => {

@@ -40,7 +40,7 @@
 // surface) in a comment on the same line.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { extname, join, relative, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -214,9 +214,11 @@ function literalSize(value) {
   return rest !== "";
 }
 
+// Paths below `baseDir` with "/" on every system, as the lists above and the
+// layout baseline name them.
 function* walk(dir, baseDir = root) {
   for (const name of readdirSync(join(baseDir, dir))) {
-    const path = join(dir, name);
+    const path = `${dir}/${name}`;
     if (statSync(join(baseDir, path)).isDirectory()) yield* walk(path, baseDir);
     else if ([".css", ".ts", ".tsx"].includes(extname(name))) yield path;
   }
@@ -443,9 +445,8 @@ export function runDesignTokensCheck(baseDir = root, { writeLayoutBaseline = fal
   const problems = [];
   for (const dir of ["app", "components", "lib"]) {
     for (const path of walk(dir, baseDir)) {
-      const rel = relative(baseDir, join(baseDir, path)).replaceAll("\\", "/");
       const source = readFileSync(join(baseDir, path), "utf8");
-      problems.push(...checkDesignTokensInFile(rel, source));
+      problems.push(...checkDesignTokensInFile(path, source));
     }
   }
 

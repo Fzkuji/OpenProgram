@@ -1,6 +1,7 @@
 "use client";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { fileName } from "@/lib/files/prose-file-paths";
 import { ImageZoomShell } from "./image-zoom-shell";
 
 /** SVG remains an image resource, never document-controlled inline markup. */
@@ -23,7 +24,7 @@ export function ImagePreview({
     <ImageZoomShell
       meta={meta}
       downloadUrl={hideDownload ? undefined : sourceUrl}
-      downloadName={path.split("/").pop()}
+      downloadName={fileName(path)}
       extraToolbar={extraToolbar}
     >
       {({ fit, scale }) => (
@@ -56,7 +57,7 @@ export function ImagePreview({
                   "无法显示此图片。文件可能已损坏，或格式不受支持。",
                 )}
               </p>
-              <a href={sourceUrl} download={path.split("/").pop()}>
+              <a href={sourceUrl} download={fileName(path)}>
                 {text("Download original", "下载原文件")}
               </a>
             </div>

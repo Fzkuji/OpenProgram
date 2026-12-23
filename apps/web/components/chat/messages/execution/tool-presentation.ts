@@ -66,8 +66,9 @@ function tellingLine(s: string): string {
 /** Shorten an absolute path to its last segments so the chip stays readable. */
 function shortPath(p: string | undefined): string | undefined {
   if (!p) return p;
-  const parts = p.split("/").filter(Boolean);
-  return parts.length > 3 ? "…/" + parts.slice(-3).join("/") : p;
+  const separator = p.includes("\\") ? "\\" : "/";
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length > 3 ? ["…", ...parts.slice(-3)].join(separator) : p;
 }
 
 /** Where a step lands, as the phrase after its verb: "in Calculator", "on the screen". */

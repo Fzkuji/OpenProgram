@@ -25,6 +25,21 @@ function resolveWindowsShell(env, existsSync) {
   return { command: "powershell.exe", kind: "powershell" };
 }
 
+/** The name that starts `program` in PowerShell without a script file.
+ * npm puts program.ps1 beside program.cmd; PowerShell prefers the .ps1 and
+ * the default execution policy refuses it. */
+function windowsProgramName(program, env, existsSync) {
+  const searchPath = Object.entries(env).find(([name]) => name.toUpperCase() === "PATH")?.[1] || "";
+  for (const entry of searchPath.split(";")) {
+    const folder = entry.trim().replace(/^"(.*)"$/, "$1");
+    if (!path.win32.isAbsolute(folder)) continue;
+    for (const extension of [".exe", ".cmd"]) {
+      if (existsSync(path.win32.join(folder, program + extension))) return program + extension;
+    }
+  }
+  return program;
+}
+
 function resolveTerminalCommand(
   preset,
   {
@@ -48,7 +63,7 @@ function resolveTerminalCommand(
     return {
       command: shell.command,
       args: preset === "claude"
-        ? ["-NoLogo", "-NoExit", "-Command", "claude"]
+        ? ["-NoLogo", "-NoExit", "-Command", windowsProgramName("claude", env, existsSync)]
         : ["-NoLogo"],
       useConpty: true,
     };

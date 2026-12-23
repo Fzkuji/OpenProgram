@@ -12,6 +12,7 @@
  * replaced by the next copy, forgotten after a day.
  */
 import { extractAttachmentMentions } from "../send/attachment-marker.ts";
+import { isAbsolutePath } from "../../files/prose-file-paths.ts";
 import { readLocal, removeLocal, writeLocal } from "../../storage/local-storage.ts";
 
 export interface CopiedFile {
@@ -36,7 +37,7 @@ const MODEL_ONLY = /<attachment-preview[^>]*>[\s\S]*?<\/attachment-preview>/g;
 
 function nameOf(source: string): string {
   const clean = source.split(/[?#]/)[0];
-  const name = clean.slice(clean.lastIndexOf("/") + 1);
+  const name = clean.split(/[\\/]/).pop() ?? "";
   try { return decodeURIComponent(name) || "image"; } catch { return name || "image"; }
 }
 
@@ -60,7 +61,7 @@ export function copiedParts(content: string): { text: string; files: CopiedFile[
   for (const pattern of [MARKDOWN_IMAGE, HTML_IMAGE]) {
     for (const found of text.matchAll(pattern)) {
       const source = found[1];
-      if (source.startsWith("/") || isRemote(source)) add(nameOf(source), source);
+      if (isAbsolutePath(source) || isRemote(source)) add(nameOf(source), source);
     }
   }
   return { text: text || files.map((file) => file.filename).join("\n"), files };

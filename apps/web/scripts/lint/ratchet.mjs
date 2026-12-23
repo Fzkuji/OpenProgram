@@ -22,7 +22,7 @@ import { compare, countViolations, formatBaseline, lower, raises } from "./ratch
 const WEB = fileURLToPath(new URL("../../", import.meta.url));
 const REPO = resolve(WEB, "../..");
 const BASELINE = join(WEB, "scripts/lint/baseline.json");
-const BASELINE_FROM_REPO = relative(REPO, BASELINE);
+const BASELINE_FROM_REPO = relative(REPO, BASELINE).split("\\").join("/"); // as Git names it
 const LINTED_DIRS = ["app", "pages", "components", "lib", "src"];
 const SOURCE = /\.(?:[cm]?[jt]sx?)$/;
 

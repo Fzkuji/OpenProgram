@@ -83,3 +83,10 @@ test("the remove control on a folder chip is a focusable, named button that Ente
   assert.equal(removers(container).length, 0);
   await view.unmount();
 });
+
+test("a chip is named by the last folder of its path, on a Windows drive too", async () => {
+  globalThis.store = { ...globalThis.store, additionalWorkingDirsBySession: { draft: ["C:\\Users\\me\\project", "/work/alpha"] } };
+  const view = await render(h(WorkingDirChips));
+  assert.deepEqual([...view.container.querySelectorAll(".workdir-badge .badge-short")].map((label) => label.textContent), ["project", "alpha"]);
+  await view.unmount();
+});

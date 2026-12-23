@@ -146,6 +146,24 @@ test('a recorder that fails half-way is released', () => fixture(async ({ probe,
   assert.equal(probe.toasts.length, 1);
 }));
 
+test('a refused microphone names the settings page of this system', async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    for (const [platform, page] of [['Win32', /Settings → Privacy & security → Microphone, let desktop apps/], ['MacIntel', /System Settings → Privacy → Microphone/]]) {
+      Object.defineProperty(globalThis, 'navigator', { value: { platform }, configurable: true });
+      await fixture(async ({ probe, status }) => {
+        status.resolve({ resolved_engine: 'local' });
+        await act(async () => { const run = probe.hook.start(); probe.mic.reject(new DOMException('denied', 'NotAllowedError')); await run; });
+        assert.equal(probe.toasts.length, 1);
+        assert.match(probe.toasts[0], page);
+      });
+    }
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'navigator', saved);
+    else delete globalThis.navigator;
+  }
+});
+
 test('releasing hold-to-talk before the microphone opens stops right after it does', () => fixture(async ({ probe, status, wrapperRef }) => {
   const box = document.createElement('div');
   const textarea = document.createElement('textarea');
