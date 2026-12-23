@@ -30,7 +30,7 @@
 <tr><th scope="row">只读在哪里执行</th><td><code translate="no">permission_decision</code>，在身份之后、用户规则之前</td><td>和 Plan 的只读承诺一样，Bypass 下也成立，并压过 allow 规则。写入目标取自调用参数或工具 profile 的 <code translate="no">written_paths</code>，所以 <code translate="no">write</code>、<code translate="no">edit</code>、<code translate="no">apply_patch</code> 都覆盖。</td></tr>
 <tr><th scope="row">嵌套</th><td>由包含目标的最近一层文件夹决定</td><td>只读引用里的项目仍可写；项目里的只读 <code translate="no">vendor</code> 仍受保护。</td></tr>
 <tr><th scope="row">沙箱</th><td>可写引用加入 <code translate="no">writable_roots</code>；只读引用不是根目录</td><td>沙箱本来就拒绝根目录之外的写入，所以只读不需要额外规则。读取禁止（凭据）不放开。</td></tr>
-<tr><th scope="row">仓库</th><td><code translate="no">https://</code>、<code translate="no">ssh://</code>、<code translate="no">git://</code>、<code translate="no">git@host:path</code>；只在要求时更新</td><td>OpenCode 克隆到按远端分的缓存，每天在后台更新。这里不经要求不联网；克隆是浅克隆、单分支。</td></tr>
+<tr><th scope="row">仓库</th><td><code translate="no">https://</code>、<code translate="no">ssh://</code>、<code translate="no">git://</code>、<code translate="no">git@host:path</code>；只在要求时更新</td><td>OpenCode 克隆到按远端分的缓存，每天在后台更新。这里不经要求不联网；克隆是浅克隆、单分支。克隆先写到目标位置旁边的文件夹，完成后再移到目标位置，因此进程中途结束的克隆会重新进行。</td></tr>
 <tr><th scope="row">克隆安全</th><td>URL 前加 <code translate="no">--</code>，关闭 <code translate="no">file</code> 和 <code translate="no">ext</code> 传输，不弹终端提示，检查分支名，主机和路径段变成文件夹前先检查</td><td>URL 是交给 Git 的用户文本，它的各段会变成 profile 下的文件夹名。</td></tr>
 <tr><th scope="row">删除</th><td>删掉名字；没有其他引用使用的克隆一并删除</td><td>克隆在 OpenProgram 的缓存里，可以重新克隆；用户自己的文件夹从不动。</td></tr>
 </tbody>

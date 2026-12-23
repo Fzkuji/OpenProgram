@@ -85,7 +85,8 @@ openprogram config set ui.web_port 8101</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEB_PORT</code></th><td>Single worker port (default 18100); below flags, above the stored preference</td><td><code translate="no">openprogram/operations/worker/lifecycle.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_WEB</code></th><td><code translate="no">1</code>: worker skips the frontend build gate and serves no web UI</td><td><code translate="no">openprogram/operations/worker/runner.py</code></td></tr>
-<tr><th scope="row"><code translate="no">OPENPROGRAM_UTILITY_HOST</code></th><td><code translate="no">off</code>: the jobs of the <a href="design/runtime/operations/worker-processes.html#utility-host">Utility host</a> run in the Worker instead of a process of their own</td><td><code translate="no">openprogram/operations/utility_host/service.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_UTILITY_HOST</code></th><td><code translate="no">off</code>: the jobs of the <a href="design/runtime/operations/worker-processes.html#utility-host">Utility host</a> run in the Worker instead of a process of their own, also the conversion of old conversations: the Worker then needs the memory for it, up to 1.2 GB for a log of 2.3 GB</td><td><code translate="no">openprogram/operations/utility_host/service.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_NO_CATALOGUE_FETCH</code></th><td><code translate="no">1</code>: the model catalogue of models.dev is not downloaded; the copy in <code translate="no">cache/models_dev.json</code> is used as it is, or none</td><td><code translate="no">openprogram/models/providers/catalog/sources/models_dev.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_BASE</code></th><td>Docs mount path (default <code translate="no">/docs/</code>; must start and end with <code translate="no">/</code>). The publishing workflow sets it to the path of the site address</td><td><code translate="no">scripts/docs_site/build.py</code></td></tr>
 </tbody>
 </table>
@@ -132,5 +133,5 @@ openprogram config set ui.web_port 8101</code></pre>
 </table>
 <details>
 <summary>Internal variables</summary>
-<p>HTTP and SSE timeouts <code translate="no">OPENPROGRAM_HTTPX_*</code>, <code translate="no">OPENPROGRAM_SSE_*</code>; TCP keepalive <code translate="no">OPENPROGRAM_TCP_*</code>; per-provider retries <code translate="no">OPENPROGRAM_&lt;PROVIDER&gt;_MAX_RETRIES</code>; <code translate="no">OPENPROGRAM_JOB_WORKERS</code>; <code translate="no">OPENPROGRAM_IMAGE_DIR</code>. Full list: <code translate="no">grep -rn "OPENPROGRAM_" openprogram/</code>.</p>
+<p>HTTP and SSE timeouts <code translate="no">OPENPROGRAM_HTTPX_*</code>, <code translate="no">OPENPROGRAM_SSE_*</code>; TCP keepalive <code translate="no">OPENPROGRAM_TCP_*</code>; per-provider retries <code translate="no">OPENPROGRAM_&lt;PROVIDER&gt;_MAX_RETRIES</code>; <code translate="no">OPENPROGRAM_JOB_WORKERS</code>; <code translate="no">OPENPROGRAM_IMAGE_DIR</code>. Full list: <code translate="no">git grep -n OPENPROGRAM_ -- openprogram</code>.</p>
 </details>

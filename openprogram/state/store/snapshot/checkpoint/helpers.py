@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from . import workspace_scan
+from .paths import names_one_file, recorded_path
 from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after
-from .store import CheckpointStore
+from .store import CheckpointStore, folder_modes, pair_moves
 from .workspace_scan import SeenFile
 
 _log = logging.getLogger(__name__)
@@ -57,7 +59,7 @@ def _project_locator(shim, abs_path: str) -> dict | None:
     try:
         root = Path(os.path.normpath(os.path.abspath(root)))
         target = Path(os.path.normpath(os.path.abspath(abs_path)))
-        relative = target.relative_to(root)
+        relative = Path(recorded_path(str(target))).relative_to(recorded_path(str(root)))
         resolved_root = root.resolve()
         resolved_target = target.resolve(strict=False)
         resolved_target.relative_to(resolved_root)
@@ -114,7 +116,7 @@ def _written_by_another_prompt(store: CheckpointStore, abs_path: str, follows=No
 
         def wrote(turn_ids, after: int) -> bool:
             return any(
-                row.get("path") == abs_path and int(row.get("mutation_sequence") or 0) > after
+                names_one_file(str(row.get("path") or ""), abs_path) and int(row.get("mutation_sequence") or 0) > after
                 for turn in turn_ids for row in store.list_file_history(turn)
             )
 
@@ -190,6 +192,7 @@ def checkpoint_before_edit(abs_path: str, content_src: str | None = None) -> boo
     """Persist a prepared receipt before a trusted mutator writes."""
     if not abs_path or not os.path.isabs(abs_path):
         return False
+    abs_path = recorded_path(abs_path)
     with _locked_checkpoint() as active:
         if active is None:
             return False
@@ -207,6 +210,7 @@ def checkpoint_after_edit(abs_path: str, operation: str | None = None) -> bool:
     """Commit a prepared receipt after the filesystem mutation succeeds."""
     if not abs_path or not os.path.isabs(abs_path):
         return False
+    abs_path = recorded_path(abs_path)
     with _locked_checkpoint() as active:
         if active is None:
             return False
@@ -219,6 +223,7 @@ def checkpoint_after_edit(abs_path: str, operation: str | None = None) -> bool:
 def checkpoint_abort_edit(abs_path: str, error: str | None = None) -> None:
     if not abs_path:
         return
+    abs_path = recorded_path(abs_path)
     with _locked_checkpoint() as active:
         if active is None:
             return
@@ -252,14 +257,39 @@ def prepare_bash_checkpoint(
         if _checkpoint_owner.get() is None and (_store.get() is None or not _current_turn_id.get()):
             return None
         # Read first: a write by another conversation from here on is later.
-        sequence = current_mutation_sequence()
+        sequence, started_ns = current_mutation_sequence(), time.time_ns()
         workspace = workspace_scan.workspace(workdir)
         scan = workspace.scan(max_files)
         workspace.keep_contents(scan, max_total_bytes)
-        return {"scan": scan, "sequence": sequence, "max_files": max_files}
+        return {"scan": scan, "sequence": sequence, "started_ns": started_ns, "max_files": max_files}
     except Exception:
         _log.debug("prepare_bash_checkpoint skipped", exc_info=True)
         return None
+
+
+def _paired_by_file(before: workspace_scan.Scan, after: workspace_scan.Scan) -> workspace_scan.Scan:
+    """``before`` with each path as ``after`` spells it, also when only the case of a name changed."""
+    if os.name != "nt" or before.files.keys() == after.files.keys():
+        return before
+
+    def paths(scan: workspace_scan.Scan) -> set[str]:
+        found = {*scan.files, *scan.listings}
+        for listing in scan.listings.values():
+            found.update(listing.files, listing.folders, listing.skipped)
+        return found
+
+    now, then = paths(after), paths(before)
+    names = {os.path.normcase(path): path for path in now}
+    if len(names) < len(now) or len({os.path.normcase(path) for path in then}) < len(then):
+        return before  # A folder set to tell names apart by case.
+    spelled = {path: names.get(os.path.normcase(path), path) for path in then}
+    return before._replace(
+        files={spelled[path]: item for path, item in before.files.items()},
+        listings={spelled[folder]: listing._replace(**{
+            kind: tuple(sorted(spelled[path] for path in getattr(listing, kind)))
+            for kind in ("files", "folders", "skipped")
+        }) for folder, listing in before.listings.items()},
+    )
 
 
 def _bash_differences(
@@ -270,11 +300,13 @@ def _bash_differences(
     """``(changes, paths whose content before or after was not kept)``.
 
     ``from_git`` finds the earlier contents of files whose content was not
-    kept; ``learn`` is told what was read of a changed file.
+    kept; ``learn`` is told what was read of a changed file. New files come
+    last, so that the earlier contents are recorded before the limit is reached.
     """
     changes: list[tuple[str, bytes | None, bytes | None, str, str]] = []
     unsaved: list[str] = []
     unread: dict[str, tuple[SeenFile, SeenFile | None]] = {}
+    created: list[tuple[str, SeenFile]] = []
     left = workspace_scan.MAX_CONTENT_BYTES
 
     def compare(path: str, old: SeenFile | None, new: SeenFile | None, kept: bytes | None) -> None:
@@ -297,7 +329,11 @@ def _bash_differences(
             path, kept, content, old.mode if old else "0644", new.mode if new else "0644",
         ))
 
-    for path in after.changed_since(before):
+    changed = after.changed_since(before)
+    spelled = _earlier_spellings(before, after, changed)
+    for path in changed:
+        if path in spelled.values():
+            continue
         # A file missing in the later scan may be there: the scan was cut off,
         # or Git stopped tracking it in a folder that is left out.
         old, new = before.files.get(path), after.files.get(path) or workspace_scan.seen_now(path)
@@ -311,6 +347,9 @@ def _bash_differences(
             continue
         elif old is None and not before.covered(path):
             continue  # It may have been there before the command.
+        if old is None and new is not None:
+            created.append((path, new))
+            continue
         if old is not None and old.content is None:
             unread[path] = old, new
             continue
@@ -325,7 +364,120 @@ def _bash_differences(
             compare(path, old, new, found[path])
         else:
             unsaved.append(path)
+    for path, new in created:
+        old = before.files.get(spelled.get(path, ""))
+        if old is None or old.content is not None:
+            compare(path, old, new, old.content if old else None)
+        elif old.signature[:2] != new.signature[:2]:
+            unsaved.append(path)
     return changes, unsaved
+
+
+def _earlier_spellings(before: workspace_scan.Scan, after: workspace_scan.Scan, changed: list[str]) -> dict[str, str]:
+    """The earlier path of each new path that names the same file, when the earlier one still opens it.
+
+    A name changed only in case is one, on macOS and Windows; so is a folder
+    that was renamed and left a link under its old name. Nothing is gone and
+    nothing is new, so a rewind must not delete the file under its new path.
+    """
+    new = {
+        (after.files[path].device, after.files[path].signature[3]): path
+        for path in changed if path in after.files and path not in before.files
+    }
+    found: dict[str, str] = {}
+    for path in changed if new else ():
+        if path in after.files:
+            continue
+        now = workspace_scan.seen_now(path)
+        name = new.get((now.device, now.signature[3])) if now else None
+        # Through a linked folder the old path may open a file that was never there.
+        # A name changed in case stays the file's own, also when a program saved it anew.
+        if name and (before.files[path].signature[3] == now.signature[3]
+                     or path.casefold() == name.casefold() or names_one_file(path, name)):
+            found[name] = path
+    return found
+
+
+def _replaced(before: workspace_scan.Scan, after: workspace_scan.Scan) -> list[str]:
+    """The paths at which another file is now."""
+    now = after.files.get
+    return [path for path, item in before.files.items()
+            if (new := now(path)) is not None and new is not item and new.signature[3] != item.signature[3]]
+
+
+def _moved_files(
+    before: workspace_scan.Scan, after: workspace_scan.Scan, changes: list[tuple[str, bytes | None, bytes | None, str, str]],
+) -> dict[str, str]:
+    """The earlier path of each file that a command moved, by the file itself or else by its content.
+
+    The file may be new under its path or have taken the place of another one.
+    When the earlier content was not kept, a file with the same inode or of the
+    same size may be the earlier one, and is taken for it.
+    """
+    written = {path: new for path, _old, new, *_modes in changes if new is not None}
+    if not written:
+        return {}
+    contents = {path: old for path, old, *_rest in changes}
+    gone = [path for path in before.files if path not in after.files and workspace_scan.seen_now(path) is None]
+    replaced = _replaced(before, after)
+    unknown = {path: before.files[path] for path in (*gone, *replaced)
+               if contents.get(path) is None and before.files[path].content is None}
+
+    def same_file(item: SeenFile | None) -> tuple | None:
+        # An inode alone may have been given to a new file after the old one was deleted.
+        return item and (item.device, item.signature[3], *item.signature[:2])
+
+    return pair_moves(
+        {path: len(new) or None for path, new in written.items()}, {path: item.size or None for path, item in unknown.items()},
+    ) | pair_moves(
+        {path: (item.device, item.signature[3]) for path in written if (item := after.files.get(path))},
+        {path: (item.device, item.signature[3]) for path, item in unknown.items()},
+    ) | pair_moves(
+        {path: new or None for path, new in written.items()}, {path: contents.get(path) or None for path in gone},
+    ) | pair_moves(
+        {path: same_file(after.files.get(path)) for path in written},
+        {path: same_file(before.files[path]) for path in (*gone, *replaced)},
+    )
+
+
+def _moved_in(
+    before: workspace_scan.Scan, after: workspace_scan.Scan, moved: dict[str, str],
+    changes: list[tuple[str, bytes | None, bytes | None, str, str]], started_ns: int | None,
+) -> set[str]:
+    """The files that are older than the command and were not where the first scan looked.
+
+    A rewind cannot know where such a file came from, and it may be the only copy.
+    A copy that kept the times of its original in this folder is not one.
+    """
+    found: dict[str, bytes] = {}
+    for path, _old, new, *_modes in changes if started_ns else ():
+        item, earlier = after.files.get(path), before.files.get(path)
+        if (new and item is not None and path not in moved
+                and (earlier is None or earlier.signature[3] != item.signature[3])
+                and workspace_scan.older_than(path, item, started_ns, took_a_place=earlier is not None)):
+            found[path] = new
+    if not found:
+        return set()
+    identity = lambda item: (item.device, item.signature[3])
+    seen_before = {identity(item): item.signature[:2] for item in before.files.values()}
+    sizes = {len(new) for new in found.values()}
+    originals: dict[int, list[tuple[str, SeenFile]]] = {}
+    for path, item in after.files.items():
+        if item.size in sizes and seen_before.get(identity(item)) == item.signature[:2]:
+            originals.setdefault(item.size, []).append((path, item))
+
+    def is_copy(content: bytes) -> bool:
+        return any((item.content or workspace_scan.read_seen(path, item)) == content
+                   for path, item in originals.get(len(content), [])[:_BASH_MAX_RECORDED])
+
+    # A file that was written to and then moved keeps neither its time nor its content, but its inode.
+    return {path for path, new in found.items() if identity(after.files[path]) not in seen_before and not is_copy(new)}
+
+
+def _folder_modes(path: str, root: str, before: workspace_scan.Scan) -> dict[str, str]:
+    """The access rights the folders of a deleted file had before the command."""
+    return folder_modes(path, root, lambda folder: (
+        listing.mode_bits if (listing := before.listings.get(folder)) is not None else None))
 
 
 def record_bash_mutations(
@@ -343,14 +495,21 @@ def record_bash_mutations(
         return []
     recorded: list[str] = []
     try:
-        before: workspace_scan.Scan = pre_state["scan"]
         workspace = workspace_scan.workspace(workdir)
         after = workspace.scan(pre_state["max_files"])
+        before: workspace_scan.Scan = _paired_by_file(pre_state["scan"], after)
         truncated = before.truncated or after.truncated
         changes, unsaved = _bash_differences(
             before, after, learn=workspace.learn,
             from_git=lambda files: workspace_scan.contents_from_git(workspace.root, before.index, files),
         )
+        moved = _moved_files(before, after, changes)
+        # Without the earlier path a rewind could only delete the file at its new one.
+        saved = {change[0] for change in changes}
+        alone = {path for path, old, *_rest in changes if old is None and moved.get(path, path) not in saved}
+        unsaved += sorted(alone)
+        changes = [change for change in changes if change[0] not in alone]
+        moved_in = _moved_in(before, after, moved, changes, pre_state.get("started_ns"))
         workspace_scan.bound_kept()
         reasons = {name for name, holds in (
             ("scan_limit", truncated), ("background", still_running),
@@ -370,7 +529,7 @@ def record_bash_mutations(
                 """Whether an edit tool of another conversation or turn wrote it meanwhile."""
                 writers = {writer for writer, _ in writers_after(path, since)}
                 return bool(writers - {session}) or (session in writers and any(
-                    row.get("path") == path and row.get("recoverability") != "observed"
+                    row.get("recoverability") != "observed" and names_one_file(str(row.get("path") or ""), path)
                     and int(row.get("mutation_sequence") or 0) > since
                     for prompt in checkpoints.all() for turn in prompt.get("turn_ids") or []
                     if turn != turn_id for row in store.list_file_history(turn)
@@ -412,6 +571,10 @@ def record_bash_mutations(
                         operation="bash",
                         project_locator=_project_locator(shim, path),
                         observed=True,
+                        workspace_root=workspace.root,
+                        moved_from=moved.get(path),
+                        moved_in=path in moved_in,
+                        folder_modes=_folder_modes(path, workspace.root, before) if new is None else None,
                     )
                     recorded.append(path)
                 except Exception:

@@ -136,3 +136,25 @@ def test_a_version_the_runtime_ships_differently_is_refused_before_pip(layer):
         dependencies.build({"a_prog": ["httpx<0.25"]})
     assert "OpenProgram ships httpx 0.28.1" in str(failed.value) and not layer.calls
     assert dependencies.build({"a_prog": ["httpx>=0.27", "dep-probe-a==1.0"]}) is not None
+
+
+def test_a_generation_deleted_in_part_is_built_again(layer):
+    generation = dependencies.build({"a_prog": ["dep-probe-a==1.0"]})
+    (generation / dependencies.RECEIPT_FILE).unlink()
+    (generation / "left.py").write_text("", encoding="utf-8")
+    assert dependencies.build({"a_prog": ["dep-probe-a==1.0"]}) == generation
+    assert dependencies.installed_versions(generation) == {"dep-probe-a": "1.0"}
+    assert not (generation / "left.py").exists() and not (layer.root / ".removed").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows does not move a folder with an open file")
+def test_a_generation_in_use_is_kept_whole(layer, monkeypatch):
+    monkeypatch.setattr(dependencies, "_KEEP", 0)
+    generation = dependencies.build({"a_prog": ["dep-probe-a==1.0"]})
+    clock = iter(range(0, 10_000, 100))
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))
+    with open(generation / "dep_probe_a" / "__init__.py", encoding="utf-8"):
+        dependencies.publish(None)
+        assert (generation / dependencies.RECEIPT_FILE).is_file()
+    dependencies.publish(None)
+    assert not generation.exists() and not (layer.root / ".removed").exists()

@@ -88,7 +88,7 @@ def _json(path: Path, take) -> Any:
         stamp = (st.st_mtime_ns, st.st_size)
         if known is not None and known[0] == stamp:
             return known[1]
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError:
         return None
     except ValueError:

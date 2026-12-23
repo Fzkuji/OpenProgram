@@ -83,7 +83,7 @@ def test_compound_shell_command_never_matches_prefix_rule():
 
 def test_parse_command_write():
     import os
-    assert parse_command("write_file", {"path": "/tmp/x"}) == os.path.realpath("/tmp/x")
+    assert parse_command("write_file", {"path": "/srv/x"}) == os.path.realpath("/srv/x")
 
 
 def test_parse_command_no_field():
@@ -328,6 +328,25 @@ def test_path_safety(tmp_path):
     assert not check_path_safety("/etc/passwd", [d])["safe"]                    # outside cwd
     assert not check_path_safety(os.path.join(d, "a.txt::$DATA"), [d])["safe"]  # NTFS stream
     assert not check_path_safety("CON", [d])["safe"]                           # DOS device
+
+
+def test_the_root_of_a_file_system_as_working_directory_makes_no_write_safe(tmp_path):
+    import os
+
+    from openprogram.runtime.permissions.file_safety import check_path_safety
+    from openprogram.runtime.permissions.identity import path_is_safe
+    from openprogram.state.worktree.context import reset_worktree, set_worktree
+
+    root = os.path.abspath(os.sep)  # On Windows the root of a drive.
+    target = os.path.join(root, "work", "a.txt")
+    assert not check_path_safety(target, [root])["safe"]
+    assert not check_path_safety(target, [str(tmp_path), root])["safe"]
+    assert check_path_safety(target, [root, os.path.dirname(target)])["safe"]
+    token = set_worktree(root)
+    try:
+        assert not path_is_safe("write", {"file_path": target}, None)
+    finally:
+        reset_worktree(token)
 
 
 def test_path_is_safe_additional_dir_allows(tmp_path, monkeypatch):

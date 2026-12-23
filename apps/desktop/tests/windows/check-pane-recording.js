@@ -71,7 +71,7 @@ const ask = (frame, videoRequested = true) => {
 
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pane-recording-out-"));
   const linkDir = path.join(home, "escape-link");
-  fs.symlinkSync(outside, linkDir);
+  fs.symlinkSync(outside, linkDir, "junction"); // On Windows a junction, which any account may make.
   assert.equal(await handlers["pane-recording:open"](app, "abcdef14", path.join(linkDir, "evil.mp4")), false);
   fs.rmSync(outside, { recursive: true, force: true });
 

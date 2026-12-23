@@ -291,7 +291,7 @@ def test_an_antigravity_conversation_reads_as_its_turns(tmp_path) -> None:
                _step(3, "SYSTEM", "SYSTEM_MESSAGE", 3, content="a reminder"),
                _step(4, "MODEL", "PLANNER_RESPONSE", 4, model="gemini-test", content="There is a.py.")])
     [conversation] = antigravity.conversations([app.home])
-    assert (conversation.title, conversation.cwd) == ("Check the repo", "/work/my repo")
+    assert (conversation.title, conversation.cwd) == ("Check the repo", str(Path("/work/my repo")))
     assert [s.id for s in conversation.subagents] == ["sub-1"]
     session = antigravity.parse(conversation)
     [turn] = session.turns

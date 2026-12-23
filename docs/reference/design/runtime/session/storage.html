@@ -13,7 +13,7 @@
 │   │   ├── facts.json              derived: branch sizes, last texts
 │   │   └── work/                   its working folder, when it has no other
 │   ├── .deleted/&lt;id&gt;               what must not come back
-│   ├── .converting/                conversations of older versions: what waits
+│   ├── .converting/                conversations of older versions being converted
 │   └── .trash/                     folders that are being emptied
 ├── conversations-before/           old folders of converted conversations, unchanged
 ├── catalog.sqlite                  derived: the list
@@ -84,7 +84,7 @@
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">How it holds</th></tr></thead>
 <tbody>
 <tr><th scope="row">A message and its run change together</th><td>Admission stores the message in the transaction that admits the execution, and the commit that ends an execution writes how its reply ends. A process killed at any moment leaves both or neither</td></tr>
-<tr><th scope="row">Tables in memory</th><td>A process keeps the rows it asked for in plain Python tables (<code translate="no">runtime/execution/store/run_tables.py</code>), looked up by columns, with uniqueness rules, and undone together with a transaction that fails. Before it uses them it compares the two files of the record with what it saw last, and reads the rows with a later stamp when they differ</td></tr>
+<tr><th scope="row">Tables in memory</th><td>A process keeps the rows it asked for in Python tables (<code translate="no">runtime/execution/store/run_tables.py</code>), looked up by columns, with uniqueness rules, and undone together with a transaction that fails. Before it uses them it compares the two files of the record with what it saw last, and reads the rows with a later stamp when they differ. Windows may give two writes the same file times, so there it asks each time. A record put back from a backup is read whole</td></tr>
 <tr><th scope="row">Two processes change one run</th><td>The rows are brought up to date inside the write, which one process holds at a time. Who expected an older status version is refused</td></tr>
 <tr><th scope="row">Order of locks</th><td>The lock of the conversation, that of the tables, the write of the record. A thread that writes a conversation asks the tables for nothing</td></tr>
 <tr><th scope="row">What a start reads</th><td>The conversations for which the <a href="conversation-catalog.html">catalog</a> has something unfinished, or that another process has open. What the catalog missed is found by its comparison. The number of conversations does not matter</td></tr>
@@ -155,7 +155,7 @@
 <tr><th scope="row"><code translate="no">sort_at</code></th><td>float</td><td>Yes</td><td><a href="operations.html#place-in-project-list">Place in the project list</a>; 0 = none</td></tr>
 <tr><th scope="row"><code translate="no">sort_since</code></th><td>float</td><td>Yes</td><td><code translate="no">updated_at</code> when placed; later activity ends it</td></tr>
 <tr><th scope="row"><code translate="no">_auto_titled</code></th><td>bool</td><td>No</td><td>Internal, never returned to the frontend</td></tr>
-<tr><th scope="row"><code translate="no">preview</code></th><td>str</td><td>Only there</td><td>Last user message, at most 80 characters</td></tr>
+<tr><th scope="row"><code translate="no">preview</code></th><td>str</td><td>Only there</td><td>Words of the last user message without its attachments, at most 80 characters; the names of the files when there are no words</td></tr>
 </tbody>
 </table>
 

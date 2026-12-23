@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from openprogram.host._platform.filesystem import filesystem_path, plain_path
+
 from . import reading, schema
-from .database import WAIT, Database, Deleted, NeedsNewer, Watcher
+from .database import WAIT, Database, Deleted, NeedsNewer, Watcher, database_path
 from .files import Files, Kept, Packed
 from .nodes import Changes, Message, Node, Operation, Part, Row
 from .schema import FEATURES
@@ -77,15 +79,20 @@ def open_record(session_id: str, *, create: bool = False, root: str | os.PathLik
 
     It needs no closing: what is unused for 30 s is folded into its one file
     and closed. ``FileNotFoundError`` when there is none and ``create`` is not
-    set, :class:`Deleted` when its owner removed it.
+    set, :class:`Deleted` when its owner removed it. One that is there in the
+    old form only is converted first (``old_form.bring``).
     """
     folder = Path(root if root is not None else conversations_root()) / folder_name(session_id)
-    key = os.path.abspath(folder)
+    key = plain_path(os.path.abspath(folder))
     record = _open.get(key)
     if record is not None and os.path.exists(record.path):
         return record
-    if not (folder / RECORD).exists() and is_deleted(folder.parent, session_id):
-        raise Deleted(session_id)
+    if not os.path.exists(database_path(folder / RECORD)):
+        if is_deleted(folder.parent, session_id):
+            raise Deleted(session_id)
+        from .old_form import bring
+
+        bring(folder.parent, session_id)    # one of the form before this one gets its record now
     # Made outside `_opening`: another process may hold this one for a while, and the others must not wait for it.
     record = Record(folder, session_id=session_id, create=create)
     with _opening:
@@ -100,14 +107,14 @@ def open_record(session_id: str, *, create: bool = False, root: str | os.PathLik
 
 def record_at(folder: str | os.PathLike[str]) -> "Record":
     """The record in ``folder``: the object this process has for it, or one of its own for a :func:`visit`."""
-    key = os.path.abspath(folder)
+    key = plain_path(os.path.abspath(folder))
     record = _open.get(key)
     return record if record is not None and os.path.exists(record.path) else Record(key)
 
 
 def watch(root: str | os.PathLike[str], watcher: Watcher | None) -> None:
     """Have ``watcher`` told of every conversation in ``root`` this process writes, from ``open_record`` on."""
-    root = os.path.abspath(root)
+    root = plain_path(os.path.abspath(root))
     with _opening:
         if watcher is None:
             _watchers.pop(root, None)
@@ -120,7 +127,7 @@ def watch(root: str | os.PathLike[str], watcher: Watcher | None) -> None:
 
 def is_deleted(root: str | os.PathLike[str], session_id: str) -> bool:
     """Whether the owner removed this conversation. An import does not bring it back."""
-    return os.path.exists(os.path.join(root, ".deleted", folder_name(session_id)))
+    return os.path.exists(filesystem_path(os.path.join(root, ".deleted", folder_name(session_id))))
 
 
 class Record(Database):
@@ -130,11 +137,12 @@ class Record(Database):
     APPLICATION = schema.APPLICATION
     TRANSACTION = Write
 
-    def __init__(self, folder: str | os.PathLike[str], *, session_id: str | None = None, create: bool = False) -> None:
-        self.files = Files(os.path.abspath(folder))
+    def __init__(self, folder: str | os.PathLike[str], *, session_id: str | None = None, create: bool = False,
+                 scratch: bool = False) -> None:
+        self.files = Files(os.path.abspath(folder), scratch=scratch)
         #: What readers keep for each other while this is open.
         self.kept: Any = None
-        super().__init__(os.path.join(folder, RECORD), create=create)
+        super().__init__(os.path.join(folder, RECORD), create=create, scratch=scratch)
         if create and session_id is not None and self.item("field", "id") is None:
             with self.write(durable=False) as w:
                 w.put("field", "id", session_id)
@@ -185,7 +193,7 @@ class Record(Database):
 
     def _before_creation(self) -> None:
         # `delete` leaves its mark before it moves the folder away, so a new one is not made after it.
-        if os.path.exists(os.path.join(os.path.dirname(self.folder), ".deleted", os.path.basename(self.folder))):
+        if os.path.exists(filesystem_path(os.path.join(os.path.dirname(self.folder), ".deleted", os.path.basename(self.folder)))):
             raise Deleted(self.folder)
 
     def _begin_read(self, connection: sqlite3.Connection) -> None:

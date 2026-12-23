@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,28 +18,15 @@ import pytest
 from openprogram.host._platform import locking
 from openprogram.operations.convert_records import conversion, convert_some, waiting
 from openprogram.state.store.catalog import open_catalog
-from openprogram.state.store.record import Record, open_record
-from openprogram.state.store.record.record import folder_name
-from tests.support.old_conversations import folder, unpack
+from openprogram.state.store.record import Record, old_form, open_record
+from tests.support.conversation_record import user
+from tests.support.old_conversations import files, folder, old_files, unpack
 
 ROOT = Path(__file__).resolve().parents[4]
 
 
-def files(place: Path) -> dict[str, bytes]:
-    return {path.relative_to(place).as_posix(): path.read_bytes() for path in sorted(place.rglob("*")) if path.is_file()}
-
-
 def states(step: conversion.Step) -> dict[str, str]:
     return {result.id: result.state for result in step.results}
-
-
-def old_files(state: Path, id: str) -> dict[str, bytes]:
-    """The old conversation, with what its turns' files were before, wherever it is now."""
-    before = state / "conversations-before" / folder_name(id)
-    place = folder(state, id)
-    found = files(before if before.exists() else place)
-    beside = place.parent / ".file-recovery" / id
-    return {**{f".file-recovery/{name}": content for name, content in files(beside).items()}, **found}
 
 
 def test_the_old_folder_moves_away_complete_and_a_second_run_has_nothing_to_do(state: Path) -> None:
@@ -139,7 +129,7 @@ def test_one_that_differs_stays_and_is_named_with_the_reason(state: Path, monkey
     # It is tried again only once its logs or the converter changed.
     assert convert_some(state).results == []
     monkeypatch.undo()
-    monkeypatch.setattr(conversion, "RULE", conversion.RULE + 1)
+    monkeypatch.setattr(old_form, "RULE", old_form.RULE + 1)
     assert states(convert_some(state)) == {"helpers": "converted"} and waiting(state) == []
 
 
@@ -208,6 +198,22 @@ def test_a_record_is_in_use_while_its_old_folder_cannot_be_moved(state: Path, mo
     assert states(convert_some(state)) == {"helpers": "converted"} and not folder(state, "helpers").exists()
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="a folder that may not be written keeps its files here")
+def test_a_copy_with_a_read_only_folder_left_half_way_is_made_again(state: Path) -> None:
+    """The Go module cache in a working folder makes such folders."""
+    module = folder(state, "helpers") / "workdir/pkg/mod"
+    module.mkdir(parents=True)
+    (module / "go.mod").write_text("module x")
+    half = state / "conversations/.converting/helpers/work/pkg/mod"
+    half.mkdir(parents=True)
+    (half / "go.mod").write_text("module x")
+    module.chmod(0o555)
+    half.chmod(0o555)
+    assert states(convert_some(state, first=["helpers"], seconds=0))["helpers"] == "converted"
+    copied = state / "conversations/helpers/work/pkg/mod"
+    assert (copied / "go.mod").read_text() == "module x" and copied.stat().st_mode & 0o777 == 0o555
+
+
 def test_of_two_places_the_recorded_one_is_in_use(state: Path) -> None:
     stale = state / "projects/another/chats/helpers"
     shutil.copytree(folder(state, "helpers"), stale)
@@ -216,7 +222,7 @@ def test_of_two_places_the_recorded_one_is_in_use(state: Path) -> None:
     locations = state / "projects/.chats-locations.json"
     for place in (folder(state, "helpers"), stale):
         locations.write_text(json.dumps({"helpers": "/before/it/was/copied/" + str(place.relative_to(state))}))
-        assert conversion.places.old_conversations(state)["helpers"] == place
+        assert conversion.places.old_conversations(state).found["helpers"] == place
 
 
 def test_a_deletion_that_was_killed_is_ended_also_for_a_conversation_that_waits(state: Path) -> None:
@@ -232,11 +238,10 @@ def test_a_deletion_that_was_killed_is_ended_also_for_a_conversation_that_waits(
 
 def test_a_conversation_that_appeared_under_the_same_id_is_not_touched(state: Path) -> None:
     root = state / "conversations"
-    with open_record("helpers", create=True, root=root).write() as w:
-        w.put("field", "title", "another one")
+    user(Record(root / "helpers", create=True), "u1", "another one")
     results = {result.id: result for result in convert_some(state).results}
     assert results["helpers"].state == "refused" and "another conversation" in results["helpers"].reason
-    assert open_record("helpers", root=root).item("field", "title") == "another one" and folder(state, "helpers").is_dir()
+    assert open_record("helpers", root=root).node("u1") and folder(state, "helpers").is_dir()
 
 
 def test_one_an_older_program_writes_waits(state: Path) -> None:
@@ -245,7 +250,7 @@ def test_one_an_older_program_writes_waits(state: Path) -> None:
     code = (f"import sys, time\nfrom openprogram.host._platform.locking import LOCK_EX, flock\nhandle = open({str(lock)!r}, 'a+b')\n"
             "flock(handle.fileno(), LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()")
     with subprocess.Popen([sys.executable, "-c", code], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as writer:
-        assert writer.stdout is not None and writer.stdin is not None and writer.stdout.readline() == b"held\n"
+        assert writer.stdout is not None and writer.stdin is not None and writer.stdout.readline().strip() == b"held"
         step = convert_some(state)
         assert states(step)["helpers"] == "busy" and not step.more
         assert [(about["id"], about["state"]) for about in waiting(state)] == [("helpers", "waiting")]
@@ -291,15 +296,27 @@ def test_a_conversation_in_the_folder_of_its_project_is_found_and_that_folder_st
 # -- killed --------------------------------------------------------------------
 
 
-def _killed(state: Path, at: int) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run([sys.executable, "-m", "tests.support.convert_worker", str(state), str(at)], cwd=ROOT, capture_output=True,
-                          timeout=60, check=False)
+@pytest.fixture(scope="module")
+def killed_at() -> Iterator[Callable[[Path, int], bool]]:
+    """Converts in a process of its own that is killed at its ``at``-th change; whether it came that far."""
+    worker = [sys.executable, "-m", "tests.support.convert_worker"]
+    if not hasattr(os, "fork"):
+        yield lambda state, at: subprocess.run([*worker, str(state), str(at)], cwd=ROOT, capture_output=True, timeout=60).returncode != 0
+        return
+    with subprocess.Popen([*worker, "--serve"], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as serving:
+        def killed(state: Path, at: int) -> bool:
+            assert serving.stdin is not None and serving.stdout is not None
+            print(json.dumps([str(state), at]), file=serving.stdin, flush=True)
+            ended = json.loads(serving.stdout.readline())["exit"]
+            assert ended in (0, -signal.SIGKILL), "the conversion failed by itself"
+            return ended != 0
+        yield killed
 
 
-def _survives(place: Path, at: int, whole: dict[str, dict[str, bytes]]) -> bool:
+def _survives(killed_at: Callable[[Path, int], bool], place: Path, at: int, whole: dict[str, dict[str, bytes]]) -> bool:
     """Kill the conversion at its ``at``-th change; whether it came that far."""
     state = unpack(place, *whole)
-    killed = _killed(state, at).returncode != 0
+    killed = killed_at(state, at)
     root = state / "conversations"
     for id, before in whole.items():
         # Nothing of the old one is lost, and what has the name of a conversation is a whole one.
@@ -322,10 +339,10 @@ def _survives(place: Path, at: int, whole: dict[str, dict[str, bytes]]) -> bool:
 
 @pytest.mark.parametrize("ids", [("everything",), ("helpers", "copied")], ids=lambda ids: ids[0])
 @pytest.mark.parametrize("part", range(4))
-def test_killed_at_any_change_it_goes_on_and_loses_nothing(tmp_path: Path, part: int, ids: tuple[str, ...]) -> None:
+def test_killed_at_any_change_it_goes_on_and_loses_nothing(killed_at, tmp_path: Path, part: int, ids: tuple[str, ...]) -> None:
     state = unpack(tmp_path / "whole", *ids)
     whole = {id: old_files(state, id) for id in ids}
     at = part + 1
-    while _survives(tmp_path / str(at), at, whole):
+    while _survives(killed_at, tmp_path / str(at), at, whole):
         at += 4
     assert at > 20

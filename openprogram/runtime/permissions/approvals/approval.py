@@ -251,6 +251,11 @@ def wrap_with_approval(
             scopes.append("always")
         shown = _shown_args(name, args, req)
         detail = _approval_detail(name, shown)
+        warning = _no_sandbox_warning(name)
+        if warning:
+            # The terminal UI and the chat channels show only the detail; the
+            # web card shows the reason above the arguments instead.
+            detail = f"{warning}\n\n{detail}"
         return {
             "kind": "approval",
             "prompt": f"允许执行 {tool_profiles.call_names(name, args)[-1]}？",
@@ -263,6 +268,7 @@ def wrap_with_approval(
                 **_asker_metadata(req),
                 "risk_level": _risk_level(name, args),
                 "approval_reason": reason,
+                **({"reason": warning} if warning else {}),
                 "allowed_scopes": scopes,
                 "permission_version": getattr(req, "_permission_version", 0),
                 "file_preconditions": capture_file_state(name, args),
@@ -594,6 +600,17 @@ def _json_form(value):
     """Compare an approval as stored: the wait keeps JSON, the live call may hold tuples."""
     import json
     return json.loads(json.dumps(value, default=str))
+
+
+def _no_sandbox_warning(tool_name: str) -> str:
+    """What the card says above code that nothing holds on this computer, or an empty string."""
+    if tool_name != "ptc_execute":
+        return ""
+    from openprogram.host.sandbox import code_isolation
+    if code_isolation() != "host":
+        return ""
+    return ("There is no sandbox for this code here: it runs with all your permissions.\n"
+            "这里没有沙箱：这段代码以你的全部权限运行。")
 
 
 def _approval_detail(tool_name: str, args: dict) -> str:

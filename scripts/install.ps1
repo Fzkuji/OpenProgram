@@ -277,6 +277,9 @@ function Install-CliLauncher {
   # then restore the caller's code page without losing Python's exit status.
   # Python runs in UTF-8 mode, as the released launchers start it, so text
   # with no encoding named reads the same on every Windows language.
+  # -P: the folder the command is typed in is not on the import path, as with
+  # the openprogram command of a virtual environment, so a json.py there is not
+  # taken for the module of that name.
   $content = @"
 @echo off
 setlocal DisableDelayedExpansion
@@ -284,7 +287,7 @@ set "_OPENPROGRAM_CODEPAGE=%_OPENPROGRAM_CALLER_CODEPAGE%"
 set "_OPENPROGRAM_CALLER_CODEPAGE="
 if not defined _OPENPROGRAM_CODEPAGE for /f "tokens=2 delims=:." %%P in ('chcp') do set "_OPENPROGRAM_CODEPAGE=%%P"
 chcp 65001 >nul
-"$quotedPython" -X utf8 -m openprogram %*
+"$quotedPython" -P -X utf8 -m openprogram %*
 set "_OPENPROGRAM_EXIT=%ERRORLEVEL%"
 chcp %_OPENPROGRAM_CODEPAGE% >nul
 exit /b %_OPENPROGRAM_EXIT%

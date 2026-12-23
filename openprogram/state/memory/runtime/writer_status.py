@@ -262,7 +262,7 @@ def _read_waiting_groups(
     session_store: Any, reading: _Reading,
 ) -> tuple[dict[str, list | None], bool]:
     ids = [
-        session_id for session in session_store.list_sessions(limit=10**9, include_archived=True)
+        session_id for session in session_store.list_sessions(limit=10**9, include_archived=True, with_record=True)
         if (session_id := str(session.get("id") or "").strip())
     ]
     facts = session_store.facts_for(ids, wait=_FACTS_WAIT_SECONDS)

@@ -268,6 +268,7 @@ def test_skill_paths_follow_the_active_profile(tmp_path, monkeypatch):
     # The dev instance (profile "dev") must read its own skills, not the
     # stable instance's ~/.openprogram/skills.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("OPENPROGRAM_PROFILE", "dev")
     from openprogram.extensions.skills import loader, tool
     from openprogram.interfaces.server.routes.catalog import skills as skills_route
@@ -284,6 +285,9 @@ def test_a_source_is_walked_again_only_when_it_changed(tmp_path, monkeypatch):
     root = tmp_path / "skills"
     _write_skill(root, "alpha", "first")
     (root / "notes" / "deep").mkdir(parents=True)
+    # A change time of just now does not yet tell a later change apart.
+    for path in [root, *root.rglob("*")]:
+        os.utime(path, (1_700_000_000, 1_700_000_000))
     walks = []
     real_walk = os.walk
     monkeypatch.setattr(L.os, "walk", lambda top: walks.append(top) or real_walk(top))

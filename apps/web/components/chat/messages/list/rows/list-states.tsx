@@ -99,6 +99,21 @@ export function TranscriptSkeleton({ sessionId }: { sessionId: string | null }) 
   );
 }
 
+/** In the place of a transcript that cannot be shown: the conversation is from
+ *  an earlier version and stays in the form that version wrote. */
+export function NotConverted({ reason }: { reason: string }) {
+  const { text } = useTranslation();
+  return (
+    <div className="transcript-on-its-way" role="status">
+      <span>{text(
+        "This conversation is from an earlier version and could not be brought into the present form. Its files are kept unchanged.",
+        "这条对话来自早期版本，无法转换为现在的格式，原文件保持不变。",
+      )}</span>
+      <p>{text(`Reason: ${reason}`, `原因：${reason}`)}</p>
+    </div>
+  );
+}
+
 function TranscriptOnItsWay({ sessionId }: { sessionId: string }) {
   const { text } = useTranslation();
   const nameOf = useMachineName();

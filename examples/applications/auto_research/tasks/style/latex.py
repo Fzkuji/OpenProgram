@@ -229,8 +229,8 @@ def cjk_font(language: str) -> str:
     if not shutil.which("fc-list"):
         return ""
     try:
-        out = subprocess.run(["fc-list", f":lang={language.lower()}", "family"], capture_output=True, text=True,
-                             timeout=30).stdout
+        out = subprocess.run(["fc-list", f":lang={language.lower()}", "family"], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=30).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     names = sorted({line.split(",")[0].strip() for line in out.splitlines() if line.strip()})

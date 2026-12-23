@@ -435,7 +435,7 @@ def main() -> None:
     for name, build, label in FIGURES:
         for theme, suffix in (("dark", ""), ("light", "-light")):
             path = OUT / f"{name}{suffix}.svg"
-            path.write_text(build(theme).svg(label), encoding="utf-8")
+            path.write_text(build(theme).svg(label), encoding="utf-8", newline="\n")
             print(f"{path.relative_to(ROOT)}  {path.stat().st_size // 1024} KB")
 
 

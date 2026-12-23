@@ -15,7 +15,7 @@ from openprogram.runtime.execution._schema import TABLES
 from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES, CapabilitySet, ExecutionStatus
 from openprogram.runtime.execution.store.run_tables import GLOBAL_TABLES, LOGGED_EVENT_KINDS, RunRecords, RunTables
 from openprogram.state.store.catalog import purge
-from openprogram.state.store.record import open_record, run_rows
+from openprogram.state.store.record import copy, open_record, put_in_place, run_rows, write as record_write
 from tests.support.run_rows import read_at_a_start, read_run_rows, write_run_rows
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -30,6 +30,24 @@ def _store(records: RunRecords) -> ExecutionStore:
     store = ExecutionStore(records.root.with_suffix(".sqlite3"))
     store.create_revision(revision_id="rev", manifest={"entrypoint": "agent"})
     return store
+
+
+def _reads(monkeypatch) -> list[str]:
+    """The conversations whose rows are read from the record, from now on.
+
+    Windows gives commits that follow each other closely one time, so there the
+    record is asked at each look for what changed since the last one: such a
+    question counts when it finds a row."""
+    read, found_in = RunRecords.read, []
+
+    def reads(self, session_id, tables, after):
+        found = read(self, session_id, tables, after)
+        if os.name != "nt" or after == 0 or found is None or found[1]:
+            found_in.append(session_id)
+        return found
+
+    monkeypatch.setattr(RunRecords, "read", reads)
+    return found_in
 
 
 def _started_anew(records: RunRecords) -> RunTables:
@@ -75,9 +93,7 @@ def test_a_start_reads_the_conversations_the_catalog_names_and_no_other(records,
         _runs(records, f"over{number}")
         assert not read_at_a_start(records, f"over{number}")
     _runs(records, "running", "running")
-    read, asked = RunRecords.read, []
-    monkeypatch.setattr(RunRecords, "read", lambda self, session_id, *more: asked.append(session_id) or read(
-        self, session_id, *more))
+    asked = _reads(monkeypatch)
     fresh = _started_anew(records)
     assert asked == ["running"]
     # A finished one is found by its name, and read once.
@@ -172,7 +188,7 @@ def test_two_processes_name_the_same_revision(records):
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env={**os.environ, "PYTHONPATH": str(ROOT)}) for _ in range(2)]
     for process in running:
-        assert process.stdout.readline() == b"ready\n"
+        assert process.stdout.readline().strip() == b"ready"
     for process in running:
         process.stdin.write(b"go\n")
         process.stdin.flush()
@@ -237,16 +253,71 @@ def test_a_purged_message_takes_the_texts_its_run_was_asked_with(records):
 def test_a_record_nobody_wrote_is_not_read_again(records, monkeypatch):
     _runs(records, "s", "running")
     tables = _started_anew(records)
-    read, asked = RunRecords.read, []
-    monkeypatch.setattr(RunRecords, "read", lambda self, *arguments: asked.append(1) or read(self, *arguments))
+    asked = _reads(monkeypatch)
     for _ in range(50):
         tables.ensure_session("s")
     assert asked == []
     _runs(records, "s", "running", number=2)
     for _ in range(50):
         tables.ensure_session("s")
-    assert asked == [1]
+    assert asked == ["s"]
     assert tables.handle.count("executions", session_id="s") == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only there a record is asked at each look")
+def test_changes_that_bear_the_same_time_are_all_seen(records, monkeypatch):
+    """A journal that was folded is written over at the same size, and times on Windows move in steps."""
+    _runs(records, "s", "running")
+    tables = _started_anew(records)
+    [row] = read_run_rows(records.sessions, "s", "executions")
+    monkeypatch.setattr(RunRecords, "content_of", lambda self, _session_id: ((1, 1, 1), (2, 2, 2)))
+    for version in (2, 3, 4):
+        write_run_rows(records.sessions, "s", [("executions", {**row, "status_version": version})])
+        tables.ensure_session("s")
+        assert tables.handle.get("executions", "s-e1")["status_version"] == version
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_a_change_in_the_millisecond_of_a_transaction_here_is_seen(records, monkeypatch, read_only):
+    """A transaction that changes no row leaves no stamp, and another process may write in the same millisecond."""
+    _runs(records, "s", "running")
+    tables = _started_anew(records)
+    [row] = read_run_rows(records.sessions, "s", "executions")
+    at = record_write.now() + 1000
+    monkeypatch.setattr(record_write, "now", lambda: at)
+    monkeypatch.setattr("openprogram.state.store.record.record.now", lambda: at)
+    with tables.transaction() as handle:
+        assert handle.get("executions", "s-e1")["status_version"] == 1
+        if not read_only:
+            handle.update("executions", {"status_version": 2}, execution_id="s-e1")
+    write_run_rows(records.sessions, "s", [("executions", {**row, "status_version": 3})])
+    tables.ensure_session("s")
+    assert tables.handle.get("executions", "s-e1")["status_version"] == 3
+
+
+@pytest.mark.parametrize("written_since", [False, True])
+def test_the_runs_of_a_record_that_was_put_back_are_those_in_it(records, tmp_path, written_since):
+    """A backup has older stamps than what was read here, and rows it lacks are gone."""
+    _runs(records, "s", "running")
+    tables = _started_anew(records)
+    record = open_record("s", root=records.sessions.conversations_path)
+    copy(record, tmp_path / "backup.sqlite")
+    [row] = read_run_rows(records.sessions, "s", "executions")
+    write_run_rows(records.sessions, "s", [("executions", {**row, "status": "completed", "status_version": 2})])
+    _runs(records, "s", "running", number=2)
+    tables.ensure_session("s")
+    assert tables.handle.count("executions", session_id="s") == 2
+    with tables.transaction() as handle:
+        handle.insert("execution_events", {"execution_id": "s-e1", "execution_sequence": 1, "kind": "execution.live",
+                                           "payload_json": "{}", "created_at": 1.0, "schema_version": 1})
+    put_in_place(tmp_path / "backup.sqlite", record.path)
+    if written_since:
+        _runs(records, "s", "running", number=3)
+    tables.ensure_session("s")
+    found = {row["execution_id"]: row["status"] for row in tables.handle.rows("executions", session_id="s")}
+    assert found == {"s-e1": "running", **({"s-e3": "running"} if written_since else {})}
+    assert tables.handle.count("execution_audit_events", execution_id="s-e2") == 0
+    assert tables.handle.count("execution_events", execution_id="s-e1") == 1      # the live feed is of this process
 
 
 def test_a_change_writes_one_row_however_many_runs_the_conversation_had(records):

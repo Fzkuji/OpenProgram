@@ -136,6 +136,8 @@ function createLiveControlBar({
   ownsPage = () => true,
   targetWindow = () => null,
   ensureMainWindow = null,
+  // Sends to a window whose page may still be loading (quick-entry.js).
+  deliver = async () => false,
   onCloseSession = null,
   platform = process.platform,
   morphMs = MORPH_MS,
@@ -652,18 +654,19 @@ function createLiveControlBar({
   function openSession(sessionId) {
     const sid = typeof sessionId === "string" ? sessionId.trim() : "";
     if (!sid) return false;
-    const deliver = (target) => {
-      if (!target || target.isDestroyed?.()) return false;
-      if (target.isMinimized?.()) target.restore();
-      target.show?.();
-      target.focus?.();
-      target.webContents?.send?.("live-control:open-session", { sessionId: sid });
-      return true;
-    };
     const existing = typeof targetWindow === "function" ? targetWindow() : null;
-    if (existing && !existing.isDestroyed?.()) return deliver(existing);
+    if (existing && !existing.isDestroyed?.()) {
+      if (existing.isMinimized?.()) existing.restore();
+      existing.show?.();
+      existing.focus?.();
+      existing.webContents?.send?.("live-control:open-session", { sessionId: sid });
+      return true;
+    }
     if (typeof ensureMainWindow === "function") {
-      return Promise.resolve(ensureMainWindow()).then(deliver, () => false);
+      // The gate resolves to the window's context, `{ win, ... }`.
+      return Promise.resolve(ensureMainWindow())
+        .then((context) => deliver(context?.win, "live-control:open-session", { sessionId: sid }))
+        .catch(() => false);
     }
     return false;
   }

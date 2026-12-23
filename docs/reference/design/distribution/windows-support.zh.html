@@ -21,7 +21,8 @@
 <li>优先能力检测。不支持的功能在入口失败，不在后期抛 <code translate="no">NotImplementedError</code>。</li>
 <li>对 POSIX 安全属性的弱化替代必须是明确记录的决定。</li>
 <li>Windows CI 契约覆盖之前，修复不算完成。</li>
-<li>POSIX <code translate="no">0600</code>、<code translate="no">0700</code> 不是 Windows 要求：保留配置文件继承的 ACL，任何步骤都不移除继承或改写条目。原子替换和跨进程锁仍然必需。</li>
+<li>POSIX <code translate="no">0600</code>、<code translate="no">0700</code> 不是 Windows 要求：保留配置文件继承的 ACL，任何步骤都不移除继承。原子替换和跨进程锁仍然必需。</li>
+<li>Python 会把 <code translate="no">0700</code> 变成一份 ACL；文件夹由提升权限的进程创建时，它会挡住同一用户的普通进程。所以私有文件夹用 <code translate="no">filesystem.PRIVATE_DIRECTORY_MODE</code> 创建，要移动到位的文件先放在 <code translate="no">filesystem.make_staging_directory</code> 里，pip 安装的包恢复为继承的条目。用户在配置文件夹之外选的文件夹，使用所在位置的访问权限。</li>
 </ul>
 
 <h2 id="w1">W1：原生 CLI 和服务端</h2>
@@ -32,35 +33,55 @@
 <tr><th scope="row">启动器</th><td>只有一个 <code translate="no">openprogram.cmd</code>：PowerShell 优先选同名 <code translate="no">.ps1</code>，而默认的 Restricted 策略会拒绝它，所以安装器会删除旧文件。PowerShell 脚本：带 BOM 的 UTF-8。批处理：不带 BOM 的 UTF-8，带 ASCII 代码页前导，关闭延迟展开，转义百分号，恢复调用方代码页，保留退出状态。安装器只对自身进程使用 <code translate="no">powershell.exe -ExecutionPolicy Bypass -File</code>；不改机器的执行策略或区域设置</td></tr>
 <tr><th scope="row">唯一的批处理写入</th><td>发布安装器写的每个 <code translate="no">.cmd</code> 都经过 <code translate="no">Write-CmdLauncher</code>；版本库的 <code translate="no">bin-openprogram.cmd</code> 和源码安装器用同样的前导，由测试保证三者一致。版本库前面那个在 PATH 上的启动器先切换控制台，再读版本库的路径，然后不经 <code translate="no">call</code> 启动版本库的启动器，免得带引号参数里的脱字符被加倍，并通过 <code translate="no">_OPENPROGRAM_CALLER_CODEPAGE</code> 把调用方代码页交给它恢复</td></tr>
 <tr><th scope="row">Ink</th><td>各系统都按能力判断。Windows Terminal 和 ConPTY 全屏运行；MinTTY 等恢复 stdio 后回退 Rich。分词器把控制字节和可打印片段分开；括号粘贴保持一个事件</td></tr>
-<tr><th scope="row">MCP 令牌</th><td>唯一临时文件加原子硬链接。读取时重新校验文件和祖先目录</td></tr>
-<tr><th scope="row">进程</th><td>PowerShell CIM，不用 WMIC。存活和创建时间来自只读原生查询；绝不用信号 0。<code translate="no">--print</code> 对 Ctrl-Break 和对 Ctrl-C 一样处理。那里阻塞的等待不会被信号唤醒，所以运行按最多半秒一次轮询等待，读 Worker 连接也一样</td></tr>
-<tr><th scope="row">停止 worker</th><td>信号到不了另一个进程，所以 <code translate="no">worker stop</code> 把 worker 的 PID 写进 <code translate="no">worker.stop</code>。文件事件（<code translate="no">ReadDirectoryChangesW</code>）立即报告它，worker 按顺序关停；主线程还为 Ctrl-C 每秒醒一次，那时也读这个文件。五秒没有回应就结束整棵进程树</td></tr>
+<tr><th scope="row">MCP 令牌</th><td>先写唯一的临时文件，再用重命名发布；Windows 的重命名不会覆盖已有文件，在没有硬链接的磁盘（exFAT、FAT32）上也能用。读取时重新校验文件和祖先目录</td></tr>
+<tr><th scope="row">进程</th><td>存活、创建时间、进程名和命令行来自只读原生查询，任何字符都能保留；读命令行失败时改用 PowerShell CIM，不用 WMIC。绝不用信号 0。<code translate="no">--print</code> 对 Ctrl-Break 和对 Ctrl-C 一样处理。那里阻塞的等待不会被信号唤醒，所以运行按最多半秒一次轮询等待，读 Worker 连接也一样</td></tr>
+<tr><th scope="row">停止 worker</th><td>信号到不了另一个进程，所以 <code translate="no">worker stop</code> 把 worker 的 PID 写进 <code translate="no">worker.stop</code>。文件事件（<code translate="no">ReadDirectoryChangesW</code>）立即报告它，worker 按顺序关停；主线程还为 Ctrl-C 每秒醒一次，那时也读这个文件。20 秒后仍在运行的 worker 连同整棵进程树一起结束</td></tr>
 <tr><th scope="row">识别 Worker</th><td>命令和 App 要从 Worker 外面认出它。msvcrt 拒绝读取被别的句柄锁住的字节，所以文件锁锁在远离数据的一个字节上，<code translate="no">worker.lock</code> 仍然可读，和 POSIX 一样写着持有者。锁是唯一的凭据：<code translate="no">worker.pid</code> 里写的进程即使还活着，也不当作 Worker。<code translate="no">web auth-url</code>、<code translate="no">worker status</code> 和 <code translate="no">worker stop</code> 都靠它</td></tr>
-<tr><th scope="row">登录时启动 worker</th><td>最小权限的按用户计划任务，每个 profile 一个，运行失败后重试。启动脚本自己设置 profile 和状态目录，因为任务不继承安装时那个 shell 的环境。装上后 worker 归它管：start 和 restart 按当前运行时重写启动脚本并启动任务；stop 先请求 worker 关停，再结束任务的这次运行，重试就不会把它带回来</td></tr>
+<tr><th scope="row">登录时启动 worker</th><td>最小权限的计划任务，每个 profile 一个，触发器指明当前用户。<code translate="no">conhost.exe --headless</code> 以普通优先级运行它的启动脚本，不打开窗口。启动脚本设置任务不会继承的 profile 和状态目录，运行失败后重试三次，每次间隔一分钟，并在每次运行前把超过 16 MB 的日志移入编号的历史文件</td></tr>
+<tr><th scope="row">worker 归任务管</th><td>start 和 restart 按当前运行时重写启动脚本并启动任务；stop 先请求 worker 关停，再结束任务的这次运行和它的启动脚本，重试就不会把它带回来。首次注册被任务计划程序拒绝时，正在运行的 worker 不受影响。任务无法启动时，worker 改用普通方式启动</td></tr>
 <tr><th scope="row">文件日志</th><td>共用跨进程锁。应用和回滚用不同的 guard 文件</td></tr>
-<tr><th scope="row">文本与字节</th><td>文本打开都写明 UTF-8，仓库契约计数的六处除外；<code translate="no">openprogram/state</code> 下每个文本模式的子进程也是。应用环境的 <code translate="no">.pth</code> 文件按区域编码写入，Python 的 <code translate="no">site</code> 模块在每个受支持的版本上都读这种编码。用 <code translate="no">os.write</code> 写入的描述符是二进制的，所以行尾是 LF，字节偏移保持准确</td></tr>
+<tr><th scope="row">文本与字节</th><td>文本打开都写明 UTF-8，仓库契约计数的五处除外；<code translate="no">openprogram/state</code> 下每个文本模式的子进程也是。应用环境的 <code translate="no">.pth</code> 文件按区域编码写入，Python 的 <code translate="no">site</code> 模块在每个受支持的版本上都读这种编码。用 <code translate="no">os.write</code> 写入的描述符是二进制的，所以行尾是 LF，字节偏移保持准确</td></tr>
+<tr><th scope="row">其他程序写的文本</th><td>先看字节顺序标记，包括 Windows PowerShell 的 <code translate="no">&gt;</code> 写出的 UTF-16；没有标记的按 UTF-8，不是 UTF-8 的按 ANSI 代码页。<code translate="no">read</code>、<code translate="no">grep</code> 和 <code translate="no">edit</code>、指令文件、技能、插件和 MCP 配置都这样读取</td></tr>
 <tr><th scope="row">UTF-8 模式</th><td>每个 launcher 和安装器都用 <code translate="no">-X utf8</code> 启动 Python：<code translate="no">openprogram-launcher.exe</code>、每个 <code translate="no">openprogram.cmd</code>、seed 安装器、命令行安装器的校验脚本，以及从这样的 Python 重启的 Worker。发布工作流不设 <code translate="no">PYTHONUTF8</code>。<code translate="no">-I</code> 会丢掉 <code translate="no">PYTHONUTF8</code>，所以模式作为参数传递。<code translate="no">.pth</code> 文件在这个模式下仍用区域编码。<code translate="no">netstat</code>、<code translate="no">schtasks</code> 和任务服务用的 PowerShell 按 OEM 代码页输出，所以它们的输出按字节读取，再用这个代码页解码</td></tr>
 <tr><th scope="row">状态文件替换</th><td><code translate="no">filesystem.replace_file</code> 发布每个先写临时文件再重命名的文件：配置、凭据、定时任务、Agent 注册表、项目、检查点、更新记录。目标被另一个句柄、索引器或杀毒扫描占用时，它重试一秒。不加锁的配置读取以同样方式重试。有七处重命名保持直接调用，仓库契约逐一写明原因</td></tr>
+<tr><th scope="row">新文件和完成的文件夹</th><td><code translate="no">publish_new_file</code> 从不替换已有文件，也不需要硬链接，所以文档可以保存在 exFAT 和 FAT32 磁盘上。文件夹里有文件被扫描程序或正在结束的进程占用时，<code translate="no">move_folder</code> 最多等 30 秒</td></tr>
+<tr><th scope="row">Windows 会改变的名称</th><td>含冒号、以点或空格结尾，或者是设备名（<code translate="no">nul</code>）的名称，文件面板、<code translate="no">write</code> 和 <code translate="no">apply_patch</code> 都会拒绝，因为 Windows 会打开另一个条目。来自另一台计算机的技能库不收录名称无法在 Windows 上保存的技能，并说明是哪些</td></tr>
 <tr><th scope="row">对话文件夹重命名</th><td>文件夹里有文件开着时，Windows 拒绝重命名这个文件夹。只有删除对话时才重命名。其他进程占用其中的文件时，对话照样删除，文件夹由 <code translate="no">finish_deletions</code> 稍后移除。见<a href="../runtime/session/operations.zh.html#held-folder">被占用的对话文件夹</a></td></tr>
 <tr><th scope="row">影子仓库</th><td>每条 Git 命令固定自己的设置：不转换行尾、文件名不加引号转义、开启长路径、不做提交签名。用户的 Git 配置影响不到它。恢复出的文件就是提交时的字节</td></tr>
-<tr><th scope="row">检查点、备份、恢复</th><td>没有基于描述符的操作时走路径回退：拒绝符号链接和联接点，重新校验父目录，二进制原子写</td></tr>
+<tr><th scope="row">与配对计算机同步的文件夹</th><td>名称不被 Windows 允许的文件，或者名称在 Windows 上与那里另一个文件无法区分的文件（<code translate="no">README.md</code> 和 <code translate="no">readme.md</code>），只留在另一台计算机上；其他文件照常同步。基线不记录它，所以它的缺失不会被当成删除。同步对的状态为 <code translate="no">incomplete</code>，并在 <code translate="no">refused_files</code> 中列出该文件和原因。如果对方的版本不认识 <code translate="no">refused_files</code>，整次同步返回错误。文件或文件夹名称只改大小写时按重命名处理</td></tr>
+<tr><th scope="row">检查点、备份、恢复</th><td>没有基于描述符的操作时走路径回退：拒绝符号链接和联接点，重新校验父目录，二进制原子写。内容只存在线上的文件（OneDrive）在命令运行前不读取，否则会触发下载：它的改动列为未保存，回退不能撤销</td></tr>
 <tr><th scope="row">工作区审查</th><td>分批读取 Git 元数据和对象；Git 调用次数不随变更文件增长</td></tr>
-<tr><th scope="row">Shell 工具</th><td>装了 Git Bash 就用它，否则先用 PowerShell 7，再用 Windows PowerShell；绝不用 <code translate="no">cmd.exe</code>。由一个函数决定：见<a href="#command-shell">命令 shell</a>。系统提示写明正在用的那个和它的语法，不取 <code translate="no">COMSPEC</code>；沙箱开着时写的是 WSL 的 bash 和 Linux 路径，本机 shell 只用于获准离开沙箱的命令。每条命令是一个 Job Object，停止会结束整棵进程树。无窗口进程。Git Bash 的源码经临时环境变量传递；Python 子进程默认 UTF-8</td></tr>
-<tr><th scope="row">PowerShell 命令</th><td>UTF-16 源码放在一个 base64 参数里，不经过任何引号层。不加载 profile、非交互、文本输出，执行策略只对这个进程设为 <code translate="no">Bypass</code>：<code translate="no">npm</code>、<code translate="no">pnpm</code> 会解析到 <code translate="no">.ps1</code> 垫片，默认策略拒绝运行它；组策略仍然优先。输入、输出和管道都是 UTF-8；关闭进度记录。最后一个程序的退出码原样传出，PowerShell 自己只报 0 或 1</td></tr>
-<tr><th scope="row">钩子</th><td><code translate="no">config.json</code> 里的钩子和命令工具用同一个 shell，不用 <code translate="no">cmd.exe</code>；事件以 UTF-8 从标准输入送入，不弹控制台窗口。程序以 2 退出仍然算拒绝</td></tr>
-<tr><th scope="row">权限规则里的路径</th><td>规则和调用按同一个解析后的名字比较：正反斜杠都行，去掉 <code translate="no">\\?\</code> 和 <code translate="no">\\.\</code> 前缀，短文件名展开，去掉结尾的点、空格和 <code translate="no">::$DATA</code>。拒绝和询问规则不分大小写，覆盖文件的命名流，并按对话的工作目录解析相对路径；允许规则按完整路径和磁盘上保存的大小写比较。网络共享写成全程反斜杠的 <code translate="no">\\server\share</code> 或 <code translate="no">//server/share</code>；拒绝和询问规则也覆盖混用斜杠的写法</td></tr>
+<tr><th scope="row">Shell 工具</th><td>装了 Git Bash 就用它，否则先用 PowerShell 7，再用 Windows PowerShell；绝不用 <code translate="no">cmd.exe</code>。由一个函数决定：见<a href="#command-shell">命令 shell</a>。系统提示写明正在用的那个和它的语法，不取 <code translate="no">COMSPEC</code>；沙箱开着时写的是 WSL 的 bash 和 Linux 路径，本机 shell 只用于获准离开沙箱的命令</td></tr>
+<tr><th scope="row">命令怎样启动</th><td>不打开控制台窗口。Git Bash 的源码经临时环境变量传递。控制台设为 UTF-8，Windows 自带程序能输出任何语言的名称；Python 子进程默认 UTF-8</td></tr>
+<tr><th scope="row">命令的结束</th><td>每条命令是一个 Job Object，停止会结束整棵进程树。命令随它的 shell 和连接到其控制台的进程自行结束；已脱离的进程或有窗口的程序继续运行，回复写明有几个。没有终端时，除非用户自己设置了编辑器，Git 会得到一个会失败并给出说明的编辑器。见<a href="../runtime/execution/command-sessions.zh.html">命令会话</a></td></tr>
+<tr><th scope="row">终端</th><td><code translate="no">tty=true</code> 的 <code translate="no">bash</code>、mesh 终端和本地沙箱的终端运行在没有窗口的伪控制台里（ConPTY，Windows 10 1809 或更高版本），优先用 <code translate="no">pywinpty</code> 自带的控制台宿主。会话启动的进程都在一个 Job Object 里，关闭会话会结束整棵进程树。输入里的换行符变成 Enter 键。没有伪控制台时拒绝 <code translate="no">tty=true</code>，另外两种改用管道</td></tr>
+<tr><th scope="row">批处理文件</th><td><code translate="no">terminal.cmd_script_arguments</code> 启动 <code translate="no">.cmd</code> 或 <code translate="no">.bat</code> 时每个参数原样传入，含换行的参数会被拒绝。npm 垫片则直接启动它指向的程序。命令的控制台里，<code translate="no">cmd</code> 按 UTF-8 读取批处理文件；文件用系统代码页保存时，系统提示告诉模型先运行 <code translate="no">chcp.com</code></td></tr>
+<tr><th scope="row">命令的时限</th><td><code translate="no">run_with_deadline</code> 把有时限的命令（git、gh、钩子、编辑后的检查、凭据助手）作为一棵进程树管理，因为 <code translate="no">git.exe</code>、<code translate="no">bash.exe</code> 和 <code translate="no">.cmd</code> 文件只是启动程序。到时限或按 Ctrl-C 会结束整棵树。只读的 git 命令不取索引锁；被提前结束的 git 命令，它自己的 <code translate="no">index.lock</code> 或 <code translate="no">shallow.lock</code> 在 Windows 上会被删除；在其他系统上先请 git 自行结束，由它删除自己的锁，不从外部删除，因为那可能是另一个 git 持有的锁。git 和 ssh 不在隐藏的控制台里提问</td></tr>
+<tr><th scope="row">PowerShell 命令</th><td>源码放在一个环境变量里，由固定的 <code translate="no">-Command</code> 命令行读出、删除该变量并执行，因此不经过任何引号层，长度不受命令行限制，错误是纯文本而不是 CLIXML。不加载 profile、非交互，执行策略只对这个进程设为 <code translate="no">Bypass</code>：<code translate="no">npm</code>、<code translate="no">pnpm</code> 会解析到 <code translate="no">.ps1</code> 垫片，默认策略拒绝运行它；组策略仍然优先。输入、输出和管道都是 UTF-8；关闭进度记录。最后一个程序的退出码原样传出，PowerShell 自己只报 0 或 1</td></tr>
+<tr><th scope="row">钩子</th><td><code translate="no">config.json</code> 里的钩子和命令工具用同一个 shell，不用 <code translate="no">cmd.exe</code>；事件以 UTF-8 从标准输入送入，不弹控制台窗口。程序以 2 退出仍然算拒绝。带 <code translate="no">args</code> 时，命令也可以是批处理或 PowerShell 文件，例如 <code translate="no">npx</code>。时限会结束钩子的整棵进程树。<a href="windows-command-shell.zh.html#hook-shell">钩子用哪个 shell</a>；插件的钩子见 <a href="#w4">W4</a></td></tr>
+<tr><th scope="row">权限规则里的路径</th><td>规则和调用按同一个解析后的名字比较：正反斜杠都行，去掉 <code translate="no">\\?\</code> 和 <code translate="no">\\.\</code> 前缀，短文件名展开，去掉结尾的点、空格和 <code translate="no">::$DATA</code>。拒绝和询问规则不分大小写，覆盖文件的命名流，并按对话的工作目录解析相对路径；允许规则按完整路径和磁盘上保存的大小写比较。网络共享写成全程反斜杠的 <code translate="no">\\server\share</code> 或 <code translate="no">//server/share</code>；拒绝和询问规则也覆盖混用斜杠的写法。Git Bash 的写法（<code translate="no">/c/Users/me</code>）和本机的共享（<code translate="no">\\localhost\C$\Users\me</code>）在规则和文件工具里都当作本地路径；<a href="windows-command-shell.zh.html#tmp">命令在 Git Bash 里运行时</a>，<code translate="no">/tmp</code> 也是</td></tr>
 <tr><th scope="row">允许规则里的命令</th><td>规则按 POSIX shell 读命令。命令可能在 PowerShell 里运行时，含 <code translate="no">{</code>、<code translate="no">}</code> 或 <code translate="no">,</code> 的命令不会被前缀或通配的允许规则放行，因为这些符号在 PowerShell 里的含义这种读法看不到。对这样的命令选“始终允许”，存下的是命令原文，只放行一字不差的同一条命令。拒绝和询问规则照常命中</td></tr>
-<tr><th scope="row">SSH 环境</th><td>Windows 的 OpenSSH 客户端不支持连接复用，每次调用各开一条连接。远端文本按 UTF-8 读取；客户端不弹控制台窗口</td></tr>
+<tr><th scope="row">拒绝和询问规则里的程序</th><td>写 <code translate="no">git</code> 的规则也覆盖 <code translate="no">git.exe</code>、<code translate="no">git.cmd</code>、完整路径，以及 <code translate="no">cmd /c</code>、<code translate="no">start</code>、<code translate="no">call</code> 和 <code translate="no">powershell -Command</code> 里的命令。PowerShell 命令无法读懂、又可能删除、移动或复制文件时，写 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的规则会询问。<code translate="no">cmd /c</code> 里的 <code translate="no">del</code> 和 <code translate="no">rd</code> 按 <code translate="no">rm</code> 读取，在 <code translate="no">if</code>、<code translate="no">else</code> 和 <code translate="no">for … do</code> 后面也一样。<code translate="no">Start-Process</code> 不展开。允许规则只匹配写下的命令</td></tr>
+<tr><th scope="row">SSH 环境</th><td>Windows 的 OpenSSH 客户端不支持连接复用，每次调用各开一条连接。超过 4,000 字节的命令写入客户端的标准输入，因为 Windows 限制命令行长度，Git 自带的 <code translate="no">ssh</code> 还会截断长参数。远端文本按 UTF-8 读取；客户端不弹控制台窗口</td></tr>
+<tr><th scope="row">来自已配对电脑的命令</th><td>收到的 shell 文本在 Git Bash 里运行，没有时用 PowerShell。POSIX 语法和远程文件工具需要 Git Bash，缺少时错误信息会说明。只有 PowerShell 时，参数列表形式的命令不经过 shell 启动，可以指定 <code translate="no">npm</code> 这类批处理文件。发送方 <code translate="no">ptc_execute</code> 的代码由 OpenProgram 自带的 Python 运行。超时会结束命令启动的所有进程</td></tr>
 <tr><th scope="row">复制进工作树的链接</th><td><code translate="no">.worktreeinclude</code> 点名的链接指向目录时，重建为目录链接。没有创建链接的权限时，这个文件记为未复制</td></tr>
+<tr><th scope="row">文件夹链接</th><td>账号没有创建符号链接的权限时，OpenProgram 建的文件夹链接（从文件夹安装的插件、<code translate="no">transcript --state</code>、独立应用的语音模型）改用目录联接；目录联接只能指向本地磁盘。文件面板，以及转换旧版对话的工作文件夹时，都把目录联接复制为目录联接，指向被复制文件夹内部的，在副本里指向对应位置。搜索不进入目录联接</td></tr>
+<tr><th scope="row">AppData 里的链接</th><td>在 MSIX 打包的应用里（在 26200 版系统的 Claude Desktop 中测到），每次经过 <code translate="no">AppData</code> 里的文件夹链接打开文件，都会在非分页内存池里留下两三个约 350 字节的块，标签是 <code translate="no">NtFC</code>，直到 Windows 重启。在普通终端里做同样的操作，或者用真实路径打开，都不会留下。OpenProgram 不建这样的链接。uv 按 3.12 这样的版本号创建的环境会经过一个：每次启动 Python 约 0.7 MB，跑测试套件会达到数 GB。按 3.12.16 这样的完整版本号创建的环境不会</td></tr>
+<tr><th scope="row">长路径</th><td>壳和 launcher 自己能打开长路径。Python 通过 <code translate="no">filesystem_path</code> 或 <code translate="no">deep_directory</code> 给路径加上 <code translate="no">\\?\</code>：文件工具、文件面板、文档历史、恢复数据、回收站、影子仓库、回退、备份、旧版对话的转换、更新。界面显示普通路径。工作树，以及引用、插件、Program 和 Forge 仓库的克隆，检出时都带 <code translate="no">core.longpaths</code>，确实需要它的仓库会保留这项设置。不改注册表开关</td></tr>
+<tr><th scope="row">用户自己的文件夹</th><td>打开着的文档所在的文件夹、状态文件夹之外的程序和技能、与另一台电脑共享的工作区都不设监视，因为监视会使它们的所有上级文件夹无法重命名。Worker 每 2 秒查看一次那里的文件，大的目录树隔得更久：<a href="../runtime/reliability/change-notification.zh.html#file-events">变更通知</a></td></tr>
+<tr><th scope="row">按需安装的包</th><td>进程结束之前，Windows 不允许删除它已加载的库文件。所以卸载或替换功能时先把它移到 <code translate="no">extras/.removed</code>；仍在使用的文件之后再删除，最迟在服务器下次启动之后</td></tr>
+<tr><th scope="row">其他 Agent 的程序</th><td>每次都从注册表读取 PATH 来查找，所以 OpenProgram 运行期间安装的 Agent 也能找到。一条 Windows 命令行（32,767 个字符）放不下的消息，改带较短的交接内容；消息本身就太长时，这一轮失败并说明原因：<a href="../integrations/harness-engines.zh.html">Harness 引擎</a></td></tr>
+<tr><th scope="row">Claude 套餐的运行</th><td>Claude Code 的交互模式在没有窗口的伪控制台里运行。它没能启动，或新运行的 Claude Code 没有接收第一条消息时，原因写入日志，由 <code translate="no">claude -p</code> 回答，这一行的运行在之后十分钟内都用 <code translate="no">claude -p</code>，套餐对它的计量约为两倍：<a href="../integrations/model-gateway.zh.html#agents">模型网关</a></td></tr>
 <tr><th scope="row">Program 发现</th><td>直接查元数据，不为每次连接重建完整的导入到发行包映射</td></tr>
-<tr><th scope="row">会话存储关闭</th><td>取消定时器，在锁外等待进行中的写入，刷出最新快照。失败的写入保持脏状态。没有线程时同步保存</td></tr>
-<tr><th scope="row">LF 编辑</th><td>可匹配 CRLF 文件并保留行尾；重复匹配拒绝；混合行尾需要精确文本</td></tr>
+<tr><th scope="row">会话存储关闭</th><td>进程结束时刷新它的对话记录、合并日志并关闭文件；Worker 在仍持有 <code translate="no">worker.lock</code> 时完成这一步。30 秒没有使用的记录也会关闭；在此之前 Windows 不移动它的文件夹。见<a href="../runtime/session/conversation-record.zh.html#processes">多个进程</a></td></tr>
+<tr><th scope="row">LF 编辑</th><td>可匹配 CRLF 文件并保留行尾；重复匹配拒绝；混合行尾需要精确文本。推测修复、Forge 修复和会话移交里，使用 LF 换行的补丁也能应用到 CRLF 文件</td></tr>
 </tbody>
 </table>
 <details>
 <summary>自更新和 CI</summary>
-<p>日志读取可移植，但对话内控制器只有 macOS 版。对话的 prepare 和 retry 在创建状态前检查 <code translate="no">host/_platform/environment.py</code> 里的能力，并指向 CLI 和 Desktop 更新器。status 和 cancel 不受限。原生候选测试和激活尚未实现。</p>
-<p>push 和 PR 检查会取代同分支的旧运行。安装验收和定时冒烟使用唯一分组。每个矩阵都包含两种架构。core 任务覆盖兼容层、检查点、备份、升级、安装器契约和计划任务；smoke 任务完成 PowerShell 完整安装，启动 worker，运行 <code translate="no">doctor</code> 后停止。</p>
+<p>对话内更新走版本库的控制器，在 Windows 上是一个计划任务（见<a href="#release-decisions">发布方面的决定</a>）。就地重新构建并签名 App 的控制器只有 macOS 版，所以版本库之外的已安装运行时在创建任何状态之前就被拒绝，并指向 CLI 和 Desktop 更新器。</p>
+<p>status 和 cancel 不受限。</p>
+<p><code translate="no">ci.yml</code> 和 <code translate="no">windows-install-smoke.yml</code> 只在手动启动时运行。同一分支上较新的 CI 运行会取消旧的；每次冒烟运行有自己的分组。每个矩阵都包含两种架构。core 任务覆盖兼容层、检查点、备份、升级、安装器契约、计划任务和全部单元测试；smoke 任务完成 PowerShell 完整安装，启动 worker，运行 <code translate="no">doctor</code> 后停止。</p>
 </details>
 
 <h2 id="w2">W2：发布安装器</h2>
@@ -80,7 +101,6 @@
 <li>各版本留在各自目录，保留上一份启动器。缓存的版本会重新校验。</li>
 <li>启动器先准备并做快照。替换失败时恢复；恢复也失败时，把原文件保留在报告的路径。</li>
 <li>写入前校验 ZIP 名称；文件经扩展长度路径流式写入，检查展开字节数和长度。检查和清理用同样的 API。不改长路径注册表值。</li>
-<li>.NET 替换时传 <code translate="no">NullString</code>，否则 PowerShell 5 把 <code translate="no">$null</code> 绑定成无效的空路径。</li>
 <li>构建辅助脚本恢复工作区、工具链、下载和浏览器缓存环境，失败时也恢复。</li>
 <li><code translate="no">doctor</code> 以只读建议报告长路径和 Defender 状态。</li>
 </ul>
@@ -102,6 +122,7 @@
 <tr><th scope="row">从终端安装种子</th><td>Windows 的 <code translate="no">tar.exe</code> 按 ANSI 代码页读参数，所以安装程序在目标目录里运行它，只给它一条到压缩包的 ASCII 相对路径；profile 文件夹含代码页之外的字符（英文 Windows 上的中文用户名）也能正常解包，装好后留在 PATH 上的 <code translate="no">openprogram</code> 命令在这样的文件夹里、任何控制台代码页下都能运行。<code translate="no">tar.exe</code> 按 <code translate="no">System32</code> 路径调用</td></tr>
 <tr><th scope="row">安装钩子</th><td>全新安装在安装前不运行 PowerShell。覆盖一个有 <code translate="no">OpenProgram.exe</code> 和 <code translate="no">resources\app.asar</code> 的安装时，先停掉其下的进程，只有它们一直不退才中止安装。每个钩子把脚本文本交给 <code translate="no">powershell.exe -Command</code>，路径放在环境变量里：执行策略只管脚本文件，而组策略设的执行策略 <code translate="no">-ExecutionPolicy Bypass</code> 也绕不过。发布门禁在只允许签名脚本的组策略下安装</td></tr>
 <tr><th scope="row">卸载</th><td>卸载 App 时先请 Worker 停止，再移除它的登录任务；升级和重装两样都不做。状态文件夹原样保留：对话、设置和版本库。Worker 停不下来也不阻止卸载，原地运行的卸载程序自身不在被结束的进程之内</td></tr>
+<tr><th scope="row">卸载时的 App 数据</th><td><code translate="no">openprogram://</code> 注册指向本安装文件夹时一并删除。卸载程序询问是否删除 <code translate="no">%APPDATA%\openprogram-desktop</code>：未保存的文件修改、未发送的消息、书签、外观和 App 的其他偏好设置、浏览历史以及浏览器标签页里的登录状态只保存在这里，同一用户安装的另一个 OpenProgram App 也使用它。默认选“否”；静默卸载会保留</td></tr>
 <tr><th scope="row">应用标识</th><td>外壳在打开任何窗口前设置应用 ID <code translate="no">ai.openprogram.desktop</code>，即安装器写在开始菜单快捷方式上的那个。通知、任务栏按钮及其固定项都归属这个 ID</td></tr>
 <tr><th scope="row">更新器</th><td>通过 <code translate="no">openprogram upgrade --json</code> 接收封存版本。只有 App 无法从外壳层取新外壳时才提供 <code translate="no">OpenProgram-&lt;version&gt;-win-&lt;arch&gt;.exe</code>（或 <code translate="no">-unsigned.exe</code>）。运行中 App 的签名决定更新线：仅未签名构建接受 NotSigned；已签名 App 要求 Valid 且发布者相同，并异步校验。失败时删除候选。见<a href="automatic-updates.zh.html">自动更新</a></td></tr>
 <tr><th scope="row">更新 ACL 与钩子</th><td><code translate="no">C:\Program Files</code> 等安装目录用排他文件写入探测（<code translate="no">_writable</code> / <code translate="no">writableDirectory</code>，不用 <code translate="no">W_OK</code>）判断可写性，避免普通用户遇到 <code translate="no">[WinError 5]</code>：兼容更新照常写入版本库，需新外壳的更新回退到 NSIS 安装包。PowerShell 调换和 Authenticode 钩子经环境变量（<code translate="no">OPENPROGRAM_SWAP_*</code>、<code translate="no">OPENPROGRAM_AUTH_PATH</code>、<code translate="no">OPENPROGRAM_SIGNATURE_PATH</code>）传路径</td></tr>
@@ -131,6 +152,7 @@
 <summary>事务契约</summary>
 <ul>
 <li>路径不得重叠；拒绝驱动器相对路径和被重定向的祖先。使用扩展路径，不改 ACL 或机器设置。</li>
+<li>.NET 替换时传 <code translate="no">NullString</code>，否则 PowerShell 5 把 <code translate="no">$null</code> 绑定成无效的空路径。</li>
 <li>第一个目标的父目录里一把排他 OS 锁。载荷检查在锁内进行。</li>
 <li>四个回调：静默旧安装、校验已发布、静默失败的替换、恢复旧服务。每个都必须恰好返回布尔 true。</li>
 <li>刷盘的 JSON 日志记录每个源、目标和备份。按序发布，反序补偿。</li>
@@ -147,11 +169,20 @@
 <tbody>
 <tr><th scope="row"><code translate="no">off</code>（默认）</th><td>只在打开沙箱开关的对话中启用</td></tr>
 <tr><th scope="row"><code translate="no">auto</code></th><td>探测成功后所有对话都启用；否则原生、无沙箱</td></tr>
-<tr><th scope="row"><code translate="no">workspace-write</code></th><td>在入口报告缺少 WSL2 或 bubblewrap；只有 <code translate="no">sandbox.unavailable_policy=refuse</code> 时拒绝执行，否则在主机 shell 里运行</td></tr>
+<tr><th scope="row"><code translate="no">workspace-write</code></th><td>在入口报告缺少 WSL2 或 bubblewrap；<code translate="no">sandbox.unavailable_policy=refuse</code>，或策略把网络限制在指定域名时，拒绝执行；否则在主机 shell 里运行，并在结果里写明没有使用沙箱</td></tr>
 </tbody>
 </table>
 <p class="note">探测不改 ACL、所有权、权限、Defender 或 WSL 设置。AppContainer 需要按应用做能力和 ACL 工作。Job Object 能限 CPU 和进程，但没有文件系统和网络边界。</p>
-<p>没有 WSL2 时，沙箱开关不可用，它的提示写 <strong>Sandbox unavailable: needs WSL2</strong>、缺什么和 <code translate="no">wsl --install</code>；<code translate="no">doctor</code> 也这样写。<code translate="no">sandbox.unavailable_policy</code> 在 Windows 上默认 <code translate="no">warn</code>，其他平台默认 <code translate="no">refuse</code>，所以命令在主机 shell 里运行，不会全部失败。</p>
+<p>没有 WSL2 时，沙箱开关不可用，它的提示写 <strong>Sandbox unavailable: needs WSL2</strong>、缺什么和 <code translate="no">wsl --install</code>；<code translate="no">doctor</code> 也这样写。<code translate="no">sandbox.unavailable_policy</code> 在 Windows 上默认 <code translate="no">warn</code>，其他平台默认 <code translate="no">refuse</code>，所以命令在主机 shell 里运行，不会全部失败。沙箱开着时，启动文件夹和 PowerShell 的配置文件夹始终只读。</p>
+<table class="stack fixed" id="not-isolated">
+<caption>不经过命令工具运行的代码</caption>
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>它的 Python 代码以用户自己的权限运行，装了 WSL2 也一样。工具说明、批准卡片和结果（<code translate="no">isolation_mode: "host"</code>）都写明这一点。Job Object 把解释器及其启动的每个程序的内存限制为 512 MB，数值计算库使用 4 个线程，因为每个线程都要占用缓冲区；这只是限制，不是隔离。停止或超时会结束代码启动的程序</td></tr>
+<tr><th scope="row"><code translate="no">verified</code> 插件的钩子</th><td>在沙箱里运行；没有 WSL2 时在主机 shell 里运行，环境变量不含凭据</td></tr>
+<tr><th scope="row"><code translate="no">community</code> 插件的钩子</th><td>只在沙箱里运行。没有 WSL2 时不加载，插件显示原因；<code translate="no">sandbox.unavailable_policy=refuse</code> 时，门禁钩子会加载并拒绝。沙箱里没有 Windows PowerShell，所以写了 <code translate="no">"shell": "powershell"</code> 的钩子有 WSL2 也不加载</td></tr>
+</tbody>
+</table>
 <details>
 <summary>为什么这样设计</summary>
 <p>Claude Code（srt-win 加 WFP sublayer）和 Codex（<code translate="no">windows-sandbox-rs</code>，RestrictedToken 和 Elevated 两级）都做原生沙箱，MiniMax Code 内置了 srt-win。原生沙箱是 ACL、令牌和过滤规则组成的 Rust 或 C 子系统，所以暂时保留 WSL2，原生沙箱以后照 Codex 的 RestrictedToken 级别做。</p>
@@ -183,11 +214,11 @@
 <tr><th scope="row">命令沙箱</th><td>Seatbelt</td><td>默认 WSL2 发行版里的 bubblewrap；没有时各模式的行为见 <a href="#w4">W4</a></td><td>bubblewrap；用户命名空间被禁用时说明原因并拒绝</td></tr>
 <tr><th scope="row">沙箱按域名的网络规则</th><td>可用</td><td>拒绝：需要 macOS</td><td>拒绝：需要 macOS</td></tr>
 <tr><th scope="row">电脑操作：应用窗口</th><td>辅助功能与 ScreenCaptureKit</td><td>UI Automation 与 <code translate="no">PrintWindow</code>；需要 <code translate="no">comtypes</code></td><td>X11 下的 AT-SPI 与 <code translate="no">xdotool</code>。Wayland 和无桌面会话拒绝</td></tr>
-<tr><th scope="row">电脑操作：整个屏幕</th><td>ScreenCaptureKit，指针和按键事件发到 HID 层</td><td>报告与应用窗口相同；不提供 <code translate="no">screen</code> 目标</td><td>同 Windows</td></tr>
+<tr><th scope="row">电脑操作：整个屏幕</th><td>ScreenCaptureKit，指针和按键事件发到 HID 层</td><td>GDI 截图和 <code translate="no">SendInput</code>，需 Windows 10 2004 或更高版本；打开 <code translate="no">computer_use.whole_screen</code> 前关闭</td><td>X11 会话里用 GDK 截图、<code translate="no">xdotool</code> 输入；Wayland 拒绝。打开同一设置前关闭</td></tr>
 <tr><th scope="row">电脑操作：<code translate="no">code</code></th><td>可用</td><td>不提供</td><td>不提供</td></tr>
 <tr><th scope="row">录制某个应用的声音</th><td>ScreenCaptureKit</td><td>WASAPI 进程回环</td><td><code translate="no">parec</code> 与 <code translate="no">pactl</code>；没有则拒绝</td></tr>
-<tr><th scope="row">从截图读文字</th><td>Vision</td><td>装了 tesseract 就用，否则没有</td><td>装了 tesseract 就用，否则没有</td></tr>
-<tr><th scope="row">工作流录制</th><td>可用</td><td>拒绝：仅 macOS</td><td>拒绝：仅 macOS</td></tr>
+<tr><th scope="row">从截图读文字</th><td>Vision</td><td>电脑操作：装了 tesseract 就用，否则没有。截图工具：<code translate="no">Windows.Media.Ocr</code></td><td>装了 tesseract 就用，否则没有</td></tr>
+<tr><th scope="row">工作流录制、实时控制</th><td>可用</td><td>拒绝：仅 macOS</td><td>拒绝：仅 macOS</td></tr>
 <tr><th scope="row">会议</th><td>麦克风和电脑声音；区分说话人</td><td>只有麦克风；会议状态里写明电脑声音不支持</td><td>只有麦克风；同样写明</td></tr>
 <tr><th scope="row">没有 App 窗口时的通知</th><td>运行时应用包，否则 <code translate="no">osascript</code></td><td>通过 Windows PowerShell 发出的 toast，显示它的名字</td><td><code translate="no">notify-send</code>；没有就不发</td></tr>
 <tr><th scope="row">凭据</th><td>profile 里的 JSON 文件，权限 <code translate="no">0600</code>；不用钥匙串</td><td>同样的文件，沿用 profile 继承的 ACL；不用凭据管理器</td><td>同样的文件，权限 <code translate="no">0600</code>；不用 libsecret</td></tr>
@@ -203,15 +234,16 @@
 </tbody>
 </table>
 <p class="note">不能运行电脑操作的电脑上，工具列表里没有它，它的参数里也没有 <code translate="no">code</code>。沙箱模式和原因通过对话的沙箱状态到达输入框。</p>
+<p class="note">在 Windows 上，拒绝或询问规则写了应用的任何一个名字（Paint、mspaint），对它的所有名字都生效；写了程序名（cmd）的规则，对启动这个程序的开始菜单条目也生效：<a href="../integrations/computer-use/approval.zh.html">电脑操作的批准</a>。</p>
 
 <h2 id="background-tray">托盘里的后台 Worker</h2>
 <p>Assistant 和 Butler 让 Worker 在所有窗口关闭后继续运行，所以 App 把它显示在菜单栏（macOS）或通知区域（Windows、Linux），用系统原生菜单：</p>
 <ul>
 <li>一行状态，来自健康检查，每 10 秒刷新。</li>
-<li><strong>Open OpenProgram</strong>。</li>
+<li><strong>Open OpenProgram</strong> 和 <strong>Take Screenshot</strong>；macOS 上还有 <strong>Live Control</strong>。</li>
 <li><strong>Stop background</strong>：像切换版本时那样停止 Worker，然后退出，因为 App 的窗口会再把它启动起来。</li>
 </ul>
-<p>关闭窗口和 Quit 的行为不变，也不多问。图标是单色的 App 图标 <code translate="no" data-claim="example">apps/desktop/main/worker/tray/trayTemplate.png</code>；没有这个文件就不创建托盘。</p>
+<p>关闭窗口和 Quit 的行为不变，也不多问。图标是单色的 App 图标 <code translate="no" data-claim="example">apps/desktop/main/worker/tray/trayTemplate.png</code>；没有这个文件就不创建托盘。Windows 任务栏为深色时改用白色的 <code translate="no">trayLight.png</code>；左键单击打开 App，右键打开菜单。</p>
 <details>
 <summary>为什么这样设计</summary>
 <p>Claude Code 和 Codex 没有常驻进程，OpenCode 的 server 跟随 CLI。常驻的桌面助手 Alma 靠菜单栏或托盘常驻，OpenProgram 的常驻 Agent 也需要这样。每次退出都询问，会给日常动作加一个弹窗。原生菜单不是新面板，唯一的提示放在 Stop 这一项上。</p>
@@ -241,8 +273,8 @@
 <tr><th scope="row">Windows 包失败</th><td>发布里只缺这个包，<strong>Check every planned package</strong> 写明它，和 macOS、Linux 一样。Codex 以“构建并签名成功”为门禁，全有或全无；这里一个平台失败不挡住其他平台的修复版本</td></tr>
 <tr><th scope="row">发布冒烟</th><td>每个 Windows 分支安装自己的包，先把提示用管道传给 <code translate="no">openprogram --print</code>，再经替身模型跑一次工具调用（<code translate="no">scripts/release/smoke-tool-call.py</code>）；Windows 契约包括 PowerShell 规则测试和 <code translate="no">--print</code> 的 Ctrl-Break 停止</td></tr>
 <tr><th scope="row">签名</th><td>Azure Trusted Signing，和 Codex 一样：不用保管硬件证书，按月付费，SmartScreen 不再挡首次安装</td></tr>
-<tr><th scope="row">Windows on Arm</th><td>五个锁定的依赖有 arm64 wheel 之前，发 x64 包在模拟下运行；之后照 Codex 的安装器出原生包。模拟下 <code translate="no">platform.machine()</code> 对 x64 Python 也回答 ARM64，所以凡是挑 wheel、内置 Git、发布资产或按需安装包目录的地方，都问解释器自己的构建（<code translate="no">openprogram/host/_platform/architecture.py</code>），从不问机器</td></tr>
-<tr><th scope="row">对话内更新</th><td>版本库的控制器：构建新版本、移动指针、保留上一版用于回滚，Windows 和其他平台一样。要退役的版本有文件被进程占用时留在原处，之后的一轮再移进 <code translate="no">trash</code></td></tr>
+<tr><th scope="row">Windows on Arm</th><td>锁定的依赖都有 arm64 wheel 之前，发 x64 包在模拟下运行；之后照 Codex 的安装器出原生包。模拟下 <code translate="no">platform.machine()</code> 对 x64 Python 也回答 ARM64，所以凡是挑 wheel、内置 Git、发布资产或按需安装包目录的地方，都问解释器自己的构建（<code translate="no">openprogram/host/_platform/architecture.py</code>），从不问机器</td></tr>
+<tr><th scope="row">对话内更新</th><td>版本库的控制器：构建新版本、移动指针、保留上一版用于回滚，Windows 和其他平台一样。要退役的版本有文件被进程占用时留在原处，之后的一轮再移进 <code translate="no">trash</code>。任务计划程序拒绝注册控制器的任务时，由一个不在 Worker 进程树里的进程完成更新</td></tr>
 </tbody>
 </table>
 <details>
@@ -255,27 +287,31 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">等级</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">W1</th><td>已有；Windows 任务是合并门禁。worker 的停止请求、计划任务的 start、stop、restart 和 Ctrl-Break 处理用注入的平台名测试；停止请求还在 Windows 单元测试任务里对真实子进程运行。没有任务会安装计划任务，所以启动脚本（包括它设置的 profile）只按生成的文本检查</td></tr>
-<tr><th scope="row">W2</th><td>已实现。Release 任务在 Windows runner 上构建 x64 ZIP，并在 Windows PowerShell 5.1 下用 <code translate="no">install-release.ps1</code> 安装；v1.1.0 发布了它。公开的 <code translate="no">install.ps1</code> 引导脚本和从已发布 ZIP 启动 worker 只由 Windows install smoke 工作流检查，该工作流还没有运行过</td></tr>
-<tr><th scope="row">W3</th><td>已实现。Release 任务在 Windows runner 上构建未签名的 x64 安装包；v1.1.0 因 Windows 更新文件构建失败而没有带上它，v1.2.0 是第一个按带上它来构建的版本。App 从未在 Windows 上启动。安装、启动并跑一次工具调用的门禁还没有运行过；在 <code translate="no">main</code> 上的一次演练是它的第一次验证。比较版本时去掉 electron-builder 加上的为零的第四段（1.2.0.0）</td></tr>
-<tr><th scope="row">W4</th><td>已实现；原生 AppContainer 和配额是未来工作</td></tr>
+<tr><th scope="row">W1</th><td>已有。契约测试在 Release 工作流构建 Windows 包之前运行，也和全部单元测试一起在 <code translate="no">ci.yml</code> 的 Windows 任务里运行。停止请求、Ctrl-Break 处理、终端、批处理文件和钩子在测试里以真实进程运行。登录启动脚本经真实的控制台宿主和 <code translate="no">cmd.exe</code> 运行；没有测试注册这个任务，注册命令只按文本检查</td></tr>
+<tr><th scope="row">W2</th><td>已实现并发布。Release 任务在 Windows PowerShell 5.1 下用 <code translate="no">install-release.ps1</code> 安装 x64 ZIP，并做一次工具调用；安装冒烟工作流在 x64 和 Arm runner 上都从它启动过健康的 worker。在 Restricted 策略下用管道运行公开的 <code translate="no">install.ps1</code>，这一步只用于已发布的版本，还没有运行过</td></tr>
+<tr><th scope="row">W3</th><td>已实现并发布，x64，未签名。Release 任务在上传前安装 App、启动它、做一次工具调用并卸载。冒烟脚本比较版本时去掉 electron-builder 加上的为零的第四段</td></tr>
+<tr><th scope="row">W4</th><td>已实现；原生 AppContainer 是未来工作。<code translate="no">OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX=1</code>（默认关闭）在缺少 WSL2 时改用 Job Object：清理环境变量，结束命令留下的进程，并限制进程数、内存和处理器时间（<code translate="no">OPENPROGRAM_SANDBOX_MAX_*</code>）。此时 OpenProgram 视沙箱为可用，但文件和网络不受限制</td></tr>
 <tr><th scope="row">签名</th><td>从未实际运行：仓库没有 Windows 证书，至今所有安装包都未签名。已决定用 Azure Trusted Signing，等账号开通；要加的是 <code translate="no">release.yml</code> Windows 分支里的 <code translate="no">azure/trusted-signing-action</code>，凭据放 secrets</td></tr>
-<tr><th scope="row">Windows on Arm</th><td>默认关闭，从未在 Release 运行中构建。锁定的依赖里有四个包没有 arm64 Windows wheel（<code translate="no">cryptography</code>、<code translate="no">httptools</code>、<code translate="no">tiktoken</code>、<code translate="no">torch</code>），构建要靠编译它们。runner 标签 <code translate="no">windows-11-vs2026-arm</code> 存在。命令行安装器在 Windows 11 on Arm 上回退到 x64 安装包，从安装器带有这项回退的第一个版本起生效；这个包和 x64 App 安装包在那里靠模拟能否运行，没有测过</td></tr>
-<tr><th scope="row">Arm 上的 x64</th><td>Windows install smoke 工作流也在 Arm runner 上安装 x64 文件；它还没有运行过</td></tr>
-<tr><th scope="row">薄壳</th><td>已实现。launcher 可交叉编译到 x64 和 arm64；它的控制台、Unicode 和 UTF-8 模式测试只在 Windows core 任务里运行。Release 的 Windows 任务和安装冒烟工作流把 App 装到中文名的用户文件夹下并启动，检查 Worker 的控制台、日志、UTF-8 模式、快捷方式 id 和路径长度，做一次工具调用，然后卸载</td></tr>
+<tr><th scope="row">Windows on Arm</th><td>原生构建默认关闭，从未在 Release 运行中构建。锁定的依赖里有三个包没有 arm64 Windows wheel（<code translate="no">cryptography</code>、<code translate="no">httptools</code>、<code translate="no">tiktoken</code>，见 <code translate="no">product-runtime.json</code> 的 <code translate="no">sourceBuilds</code>），构建时要编译它们。命令行安装器在 Windows 11 on Arm 上安装 x64 包</td></tr>
+<tr><th scope="row">Arm 上的 x64</th><td>安装冒烟工作流在 Arm runner 上安装 x64 的 ZIP 和 App；两者在模拟下都通过，包括工具调用和卸载</td></tr>
+<tr><th scope="row">薄壳</th><td>已实现。launcher 可交叉编译到 x64 和 arm64；它的控制台、Unicode 和 UTF-8 模式测试需要 C 编译器，在 Windows core 任务和 Release 契约测试里运行。Release 的 Windows 任务和安装冒烟工作流把 App 装到中文名的用户文件夹下并启动，检查 Worker 的控制台、日志、UTF-8 模式、快捷方式 id 和路径长度，做一次工具调用，然后卸载</td></tr>
 <tr><th scope="row">冒烟里的 App 窗口</th><td>Worker 健康还不够：冒烟要等到 <code translate="no">web auth-url</code> 给出已登录的地址、并且经 DevTools 端口读到的 App 窗口显示 <code translate="no">/chat</code>。然后关掉 App、留着 Worker、重新打开 App，确认 DevTools 端口属于新的 App</td></tr>
-<tr><th scope="row">App 冒烟首次运行</th><td>1.2.0 演练，x64：安装、首次启动到健康的 Worker、版本库（没有链接，最长路径 239 个字符）和工具调用都通过。冒烟脚本自己有三项检查出错，已修好：Worker 带引号的命令行、开始菜单位置（现在向 shell 询问，并写出在别处找到的位置）、用 cp1252 输出。快捷方式是否存在、卸载、校验和与上传步骤以及 Arm 上的运行都尚未证实</td></tr>
-<tr><th scope="row">卸载</th><td>使用者列表、安装程序的登记和最后一个卸载程序的询问已经做好；询问是默认“否”的是/否对话框，不是自定义页面上的复选框。命令行安装只在它的 Worker 启动时登记，也没有卸载程序来移除自己，所以两者都装过的电脑上，CLI 那一条不去掉，版本库就一直保留。两种回答都没有在 Windows 上运行过。命名 profile 的 Worker 和任务不会被停止</td></tr>
-<tr><th scope="row">长路径</th><td>壳和 launcher 自己能打开长路径；Python 需要系统开关或扩展长度路径。安装的文件里最深的在用户文件夹下约 218 个字符，文件夹名不超过 32 个字符时在 260 的限制内，冒烟工作流会测量它。文件恢复数据和文档历史更深（约 250），所以由 <code translate="no">deep_directory</code> 给它们的文件夹加上 <code translate="no">\\?\</code>，其下任意深度都能打开</td></tr>
-<tr><th scope="row">文本与文件</th><td>编码、替换和二进制描述符这几条规则由仓库契约和注入平台名的测试守住；都没有在 Windows 上运行过。<code translate="no">openprogram/state</code> 之外还有 94 处文本模式的子进程调用在发布的模式下按 UTF-8 解码，遇到按 OEM 代码页输出的工具会失败。用 <code translate="no">-I</code> 启动的辅助进程和 App 的短命令仍按系统代码页运行。<code translate="no">OPENPROGRAM_STATE_DIR</code> 只移动安装的运行时：配置、会话和凭据仍在用户主目录下</td></tr>
-<tr><th scope="row">文件替换</th><td>发布和对话文件夹重命名都会等过共享冲突；测试注入这种拒绝，都没有在 Windows 上运行过。等待只有一秒，所以文件夹被仍在其中运行的命令占用时会被拒绝。删除对话是就地删除文件，Windows 占用的文件会留下。Provider 录制通过文本模式的描述符写入</td></tr>
-<tr><th scope="row">系统相关功能</th><td>Windows 的电源请求、toast、剪贴板和资源管理器命令，Linux 的睡眠锁，以及 PNG 读取器，都在平台边界用替身测试；没有在 Windows 或 Linux 上运行过。还没有客户端读取 <code translate="no">/api/system/features</code>，所以录制按钮、会议页和空闲睡眠开关仍在使用时才知道功能缺失。macOS 之外，会议不录电脑声音，工作流录制没有后端</td></tr>
+<tr><th scope="row">App 冒烟</th><td>在 Release 工作流的 x64 上、安装冒烟工作流的 x64 和 Arm 上都通过：在只允许签名脚本的组策略下安装、首次启动、版本库、工具调用、静默卸载</td></tr>
+<tr><th scope="row">卸载</th><td>使用者列表、安装程序的登记和最后一个卸载程序的询问已经做好；每个询问都是默认“否”的是/否对话框，不是自定义页面上的复选框。静默卸载按“否”处理，所以测试还没有运行过“是”。删除 <code translate="no">openprogram://</code> 注册和关于 App 数据的询问只按文本检查过。命名 profile 的 Worker 和任务不会被停止</td></tr>
+<tr><th scope="row">命令行安装的卸载</th><td>命令行安装只在它的 Worker 启动时登记，也没有卸载程序来移除自己，所以两者都装过的电脑上，CLI 那一条不去掉，版本库就一直保留</td></tr>
+<tr><th scope="row">长路径</th><td>安装的文件里最深的在用户文件夹下约 218 个字符，文件夹名不超过 32 个字符时在 260 的限制内，冒烟工作流会测量它。文件夹名更长时，服务器要打开超过限制的自带 Web 文件，这种情况没有测过</td></tr>
+<tr><th scope="row">文本与文件</th><td>编码、替换、二进制描述符和私有文件夹这几条规则由仓库契约守住。<code translate="no">openprogram/state</code> 之外约有 75 处文本模式的子进程调用没有写明编码，在发布的模式下按 UTF-8 解码。其中能在 Windows 上运行的都写明了错误处理方式，所以工具按 OEM 代码页输出的文字会丢失非 ASCII 字符，调用仍会继续。用 <code translate="no">-I</code> 启动的辅助进程按系统代码页运行，自己设置编码的除外，例如本地听写</td></tr>
+<tr><th scope="row">状态文件夹</th><td>早先以限制性 ACL 创建的文件夹不会被修复。<code translate="no">OPENPROGRAM_STATE_DIR</code> 只移动安装的运行时：配置、会话和凭据仍在用户主目录下</td></tr>
+<tr><th scope="row">文件替换</th><td>发布，以及移除已删除对话的文件夹时开头的那次重命名，都会等过共享冲突，等待一秒。之后仍被占用的文件夹稍后移除。在没有硬链接的磁盘上保存，用模拟的拒绝测试过，没有在 exFAT 磁盘上测过</td></tr>
+<tr><th scope="row">系统相关功能</th><td>Windows 的电源请求、toast、剪贴板和资源管理器命令，以及 Linux 的睡眠锁，都只在平台边界用替身测试过。还没有客户端读取 <code translate="no">/api/system/features</code>，所以录制按钮、会议页和空闲睡眠开关仍在使用时才知道功能缺失。macOS 之外，会议不录电脑声音，工作流录制没有后端</td></tr>
 <tr><th scope="row">本地刷新</th><td>只有底层能力：编排、崩溃恢复、已安装 App 验收待完成</td></tr>
 <tr><th scope="row">命令 shell</th><td>见 <a href="windows-command-shell.zh.html#implementation-status">Windows 命令 shell</a></td></tr>
-<tr><th scope="row">托盘</th><td>已做好，缺图标：图标等用户看过前后对比稿并批准，加上之前不出现托盘。状态行只说在不在运行；正在跑的任务数需要带认证的读取，没有显示</td></tr>
-<tr><th scope="row">没有 WSL2 时的沙箱</th><td><code translate="no">warn</code> 默认值和 WSL2 原因用注入的平台测试；都没有在 Windows 上运行过。原生沙箱照 Codex 的 RestrictedToken 级别做，是未来工作</td></tr>
+<tr><th scope="row">托盘</th><td>显示图标，按任务栏的深浅使用白色或黑色。状态行只说在不在运行；正在跑的任务数需要带认证的读取，没有显示</td></tr>
+<tr><th scope="row">没有 WSL2 时的沙箱</th><td><code translate="no">warn</code> 默认值、WSL2 原因和 community 插件缺少的钩子都有测试。在 WSL2 里运行、使用插件文件夹 Linux 路径的插件钩子，只用替身沙箱测试过。原生沙箱照 Codex 的 RestrictedToken 级别做，是未来工作；<code translate="no">ptc_execute</code> 的隔离要等它</td></tr>
 <tr><th scope="row">浏览器里的快捷键</th><td>被浏览器留用的键在 Windows 和 Linux 上没有第二套绑定，语音输入也没有一个 Windows 不占用的键。尚未决定</td></tr>
-<tr><th scope="row">权限规则里的路径</th><td>用 Windows 路径规则和模拟的磁盘测试，没有在 Windows 上运行过。macOS 上允许规则按写下的大小写比较，大小写不同的规则会再次询问</td></tr>
+<tr><th scope="row">权限规则里的路径</th><td>在 Windows 上测试过。macOS 上允许规则按写下的大小写比较，大小写不同的规则会再次询问</td></tr>
+<tr><th scope="row">已配对的电脑</th><td>命令、终端和会话移交的测试，接收方在同一台 Windows 电脑上，没有在两台电脑之间测过。没有 Git Bash 的接收方不能用远程文件工具</td></tr>
+<tr><th scope="row">没有在真实电脑上运行过的</th><td>非英文的 Windows；提升权限的会话；真实的 Windows 凭据窗口（电脑操作会拒绝它）；由 Release 工作流构建的当前安装程序和卸载程序；使用真实程序而不是替身的 Claude Code 交互模式；一次完整的对话内更新</td></tr>
 </tbody>
 </table>
 

@@ -17,6 +17,8 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from openprogram.state.files.text_encoding import decoded_or_none
+
 from .models import EvidenceAnnotation, MEMORY_ID, MemoryUnit, TopicFormatError
 from .syntax import (
     ANY_BLOCK_SUFFIX,
@@ -244,7 +246,7 @@ def _parse_topic_file(
     *,
     strict: bool,
 ) -> None:
-    lines = without_front_matter(path.read_text(encoding="utf-8").splitlines())
+    lines = without_front_matter(read_topic_text(path).splitlines())
     known_definitions = definitions(lines)
     used_definitions: set[str] = set()
     for start, end, headings in paragraph_spans(lines):
@@ -314,12 +316,29 @@ def topic_files(topics: Path) -> list[Path]:
 
 def decode_topic(data: bytes) -> str | None:
     """A Topic file's text: a byte-order mark dropped, line ends made
-    newlines. None when the bytes are not UTF-8 text."""
+    newlines. None when the bytes are not text.
+
+    An editor or a shell may have written the file in UTF-16 with a mark,
+    or on Windows in the ANSI code page."""
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return None
+        return decoded_or_none(data)
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_topic_text(path: Path, *, lossy: bool = False) -> str:
+    """The text of a memory file, as ``decode_topic`` reads it.
+
+    Bytes that are no text raise ``UnicodeError``; ``lossy`` shows them
+    with replacement characters, for a reader that writes nothing back."""
+    data = Path(path).read_bytes()
+    text = decode_topic(data)
+    if text is not None:
+        return text
+    if lossy:
+        return data.decode("utf-8", errors="replace")
+    raise UnicodeError(f"{Path(path).name} is {NOT_TEXT}")
 
 
 def without_front_matter(lines: list[str]) -> list[str]:
@@ -529,7 +548,7 @@ def read_checked_tree(
             if relative in str(exc):
                 raise
             raise TopicFormatError(f"{exc} (in topics/{relative})") from exc
-        except (OSError, UnicodeDecodeError) as exc:
+        except (OSError, UnicodeError) as exc:
             raise TopicFormatError(f"{exc} (in topics/{relative})") from exc
     return tree.units
 
@@ -538,7 +557,7 @@ def topic_prose(topics: Path) -> str:
     """Return normalized non-structural Topic prose, including unbound text."""
     values = []
     for path in sorted(Path(topics).rglob("*.md")):
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_topic_text(path).splitlines()
         for paragraph, _headings in paragraphs(lines):
             value = SINGLE_CITATION.sub("", paragraph)
             value = BLOCK_SUFFIX.sub("", value)

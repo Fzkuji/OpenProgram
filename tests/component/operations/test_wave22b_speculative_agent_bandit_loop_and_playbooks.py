@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
+import shutil
 import subprocess
 from typing import Any
 
@@ -64,6 +66,7 @@ from openprogram.runtime.evals.statistics_and_judge import build_pairwise_arena_
 from openprogram.runtime.execution.speculative_agent_executor import (
     SpeculativeAgentExecutor,
     build_sandbox_winner_promoter,
+    git_apply,
 )
 from openprogram.runtime.execution.speculative_search import (
     SpeculativeSearchConfig,
@@ -168,7 +171,7 @@ def test_wave22b_live_cow_speculative_executor_arena_and_winner_promoter(tmp_pat
         bid = str(ctx["branch_id"])
         sbx_id = f"sbx-{bid}"
         dest = tmp_path / f"fork_{bid}"
-        subprocess.run(["cp", "-R", str(base_repo), str(dest)], check=True)
+        shutil.copytree(base_repo, dest)
         sandbox_dirs[sbx_id] = dest
         return {"sandbox_id": sbx_id, "workspace_id": str(ctx["workspace_id"])}
 
@@ -196,6 +199,10 @@ def test_wave22b_live_cow_speculative_executor_arena_and_winner_promoter(tmp_pat
                 return {"exit_code": 1, "stdout": "", "stderr": f"SyntaxError: {exc}"}
         proc = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True)
         return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+
+    def _sandbox_patch(sbx_id: str, patch: str, check: bool, _ws: str) -> dict[str, Any] | None:
+        # As SandboxManager.apply_patch: a command applies the patch except on Windows.
+        return git_apply(sandbox_dirs[sbx_id], patch, check) if os.name == "nt" else None
 
     good_patch = "--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n"
     leaked_patch = (
@@ -226,10 +233,11 @@ def test_wave22b_live_cow_speculative_executor_arena_and_winner_promoter(tmp_pat
     executor = SpeculativeAgentExecutor(
         model_caller=_model_caller,
         sandbox_exec_fn=_sandbox_exec,
+        sandbox_patch_fn=_sandbox_patch,
         test_command="run_checks",
         execution_mode="live",
     )
-    promoter = build_sandbox_winner_promoter(sandbox_exec_fn=_sandbox_exec)
+    promoter = build_sandbox_winner_promoter(sandbox_exec_fn=_sandbox_exec, sandbox_patch_fn=_sandbox_patch)
     arena_judge = build_pairwise_arena_judge()
 
     orch = SpeculativeSearchOrchestrator(store=SpeculativeRunStore(tmp_path / "spec.sqlite"))

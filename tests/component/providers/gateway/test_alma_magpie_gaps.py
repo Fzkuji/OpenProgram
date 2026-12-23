@@ -159,7 +159,8 @@ def test_installed_is_the_app_not_the_data_folder(state, tmp_path, monkeypatch) 
     from openprogram.models.gateway.agents import alma as module
     home = tmp_path / "home"
     (home / ".config" / "alma").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "sys"))

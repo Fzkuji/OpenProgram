@@ -1,4 +1,4 @@
-/** Run every Web unit test, including feature subdirectories, on Node 20+. */
+/** Run every Web unit test, including feature subdirectories. */
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,9 +18,11 @@ if (process.argv.includes('--list')) {
 } else {
   // The spec reporter ends with the list of failing tests; node's default when
   // stdout is a pipe (TAP) buries each failure among 1400 "ok" lines.
+  // A pattern, because the names of all files are longer than the 32,767
+  // characters a command line may have on Windows.
   const result = spawnSync(
     process.execPath,
-    ['--no-warnings', '--experimental-strip-types', '--test', '--test-reporter=spec', '--test-reporter-destination=stdout', ...files],
+    ['--no-warnings', '--experimental-strip-types', '--test', '--test-reporter=spec', '--test-reporter-destination=stdout', 'tests/**/*.test.mjs'],
     { cwd: root, stdio: 'inherit' },
   );
   if (result.error) throw result.error;

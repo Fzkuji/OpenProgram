@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from ..types import IterationMode
 from ..types import _validate_changed_path
 from ..candidate_source import (
@@ -153,7 +154,9 @@ def _test_environment(home, temporary) -> dict:
                   HOME=str(home), TMPDIR=str(temporary), CI="1", PYTHONDONTWRITEBYTECODE="1",
                   GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     if os.name == "nt":
-        values.update(USERPROFILE=str(home), TEMP=str(temporary), TMP=str(temporary), SystemRoot=system)
+        # Without SystemDrive, Windows makes folders of that literal name in the working directory.
+        values.update(USERPROFILE=str(home), TEMP=str(temporary), TMP=str(temporary), SystemRoot=system,
+                      SystemDrive=os.environ.get("SystemDrive", "C:"))
     return values
 
 
@@ -208,7 +211,7 @@ def _test(command, candidate, scratch, remaining, check, *, verification=False, 
         command = _resolved_python(shlex.split(command))
     home, temporary = scratch / "home", scratch / "tmp"
     for directory in (home, temporary):
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=PRIVATE_DIRECTORY_MODE)
     if platform.system() != "Darwin":
         return _test_elsewhere(command, candidate, scratch, home, temporary, remaining, check, output_limit)
     from ..control.supervisor import _sandbox_executable
@@ -298,7 +301,7 @@ def materialize(store, record, frozen, repair_request, output, check):
     root = store.root.parent / "worktrees"
     if root.is_symlink() or root.resolve() != root:
         raise ValueError("repair worktree root is not canonical")
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.mkdir(mode=PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
     candidate = root / f"wt_{suffix}-source-repair"
     branch = f"op/self-update/{record.request.update_id}/{record.state.attempt}"
     worktree = Worktree(id=f"wt_{suffix}", source_repo=str(source), worktree_path=str(candidate),
@@ -342,7 +345,7 @@ def materialize(store, record, frozen, repair_request, output, check):
     for index, command in enumerate(record.request.iteration_policy.required_tests):
         remaining = check()
         scratch = store.root / record.request.update_id / f"repair-test-{record.state.attempt}-{index}"
-        scratch.mkdir(mode=0o700)
+        scratch.mkdir(mode=PRIVATE_DIRECTORY_MODE)
         code, log = _test(command, candidate, scratch, remaining, check)
         if (candidate / ".git").is_symlink() or (candidate / ".git").read_bytes() != git_file:
             raise ValueError("candidate Git binding changed during required tests")

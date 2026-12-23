@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 MASK = "***"
 #: A server's own words in an error, at most.
 _MAX_WORDS = 300
+#: The first error number of Windows sockets.
+_WINSOCK = 10000
 
 #: Text that reads as a key, whatever characters it has (``bot123:AAE…``,
 #: Base64 with a coded slash): long with digits, letters and digits in one
@@ -162,12 +164,24 @@ def _system_words(exc: BaseException) -> str | None:
             return f"TLS failed: {error.reason or 'handshake'}"
         if isinstance(error, socket.gaierror):
             return "host name not found"
-        if isinstance(error, OSError) and error.errno and error.errno > 0:
-            return os.strerror(error.errno)
+        if isinstance(error, OSError) and (words := _error_words(error)):
+            return words
         if isinstance(error, BaseExceptionGroup):
             waiting.extend(error.exceptions)
         waiting.extend(e for e in (error.__cause__, error.__context__) if e is not None)
     return None
+
+
+def _error_words(error: OSError) -> str | None:
+    """The system's text for the error's number. ``strerror`` can name an address."""
+    if os.name == "nt" and (code := getattr(error, "winerror", None) or error.errno or 0):
+        if getattr(error, "winerror", None) or code >= _WINSOCK:
+            # The errno beside a Windows error can be a mere EINVAL, and the C
+            # library has no text for the numbers of Windows sockets.
+            import ctypes
+
+            return ctypes.FormatError(code).strip().rstrip(".")
+    return os.strerror(error.errno) if error.errno and error.errno > 0 else None
 
 
 def _without_credentials(config: "MCPServerConfig", words: str) -> str:

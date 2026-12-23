@@ -42,7 +42,8 @@ def _native_catalog(binary: str, native: Path, private: Path) -> tuple[Path, lis
     path = private / f"native-models-{stat.st_mtime_ns}.json"
     if path.is_file():
         return path, json.loads(path.read_bytes())["models"]
-    result = subprocess.run([binary, "debug", "models", "--bundled"], capture_output=True, timeout=15)
+    from openprogram.host._platform.process_ownership import run_with_deadline
+    result = run_with_deadline([binary, "debug", "models", "--bundled"], timeout=15)
     if result.returncode:
         raise ValueError("This Codex version could not provide its bundled model catalog")
     entries = json.loads(result.stdout)["models"]
@@ -63,7 +64,8 @@ def _openai_url(binary: str, native: dict) -> str:
         return os.environ["OPENAI_BASE_URL"]
     # Ask the binary that owns the credentials. No keychain or auth.json
     # secrets are ever read, copied or passed to the launcher.
-    reply = subprocess.run([binary, "login", "status"], capture_output=True, timeout=15)
+    from openprogram.host._platform.process_ownership import run_with_deadline
+    reply = run_with_deadline([binary, "login", "status"], timeout=15)
     status = (reply.stderr + reply.stdout).decode(errors="replace").casefold()
     if "chatgpt" in status:
         base = str(native.get("chatgpt_base_url") or "https://chatgpt.com/backend-api").rstrip("/")
@@ -175,7 +177,10 @@ def main(argv: list[str]) -> int:
             prefix.extend(("-c", key + "=" + json.dumps(value, ensure_ascii=False)))
         args = prefix + args
     if os.name == "nt":
-        return subprocess.call([binary, *args], env=env)
+        # npm installs codex.cmd, which cmd.exe would read the arguments for:
+        # a prompt would end at its first line break, and % and & act in it
+        from openprogram.host._platform.terminal import executable_cmd
+        return subprocess.call(executable_cmd([binary, *args]), env=env)
     os.execve(binary, [binary, *args], env)
     return 1
 

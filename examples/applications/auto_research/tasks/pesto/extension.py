@@ -280,7 +280,7 @@ def code_context(folder: Path) -> tuple[dict[str, str], list[str]]:
     """The .py and .sh files of the folder in sorted order with line numbers, up to
     CODE_CHARS; evaluation code is listed but not shown. The second value is what was left out."""
     listed = subprocess.run(["git", "-C", str(folder), "ls-files", "-co", "--exclude-standard", "-z"],
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, encoding="utf-8", errors="replace", check=False)
     names = (listed.stdout.split("\0") if listed.returncode == 0
              else [str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()])
     shown, left, size = {}, [], 0

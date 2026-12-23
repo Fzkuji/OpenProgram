@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Iterator
 
 from .management.config import load_memory_config
+from .markdown.parser import read_topic_text
 
 PROJECT = "project"
 PERSONAL = "personal"
@@ -108,7 +109,7 @@ def has_notes(root: Path) -> bool:
             return True
         return any(
             (Path(root) / name).is_file()
-            and bool((Path(root) / name).read_text(encoding="utf-8").strip())
+            and bool(read_topic_text(Path(root) / name, lossy=True).strip())
             for name in ("MEMORY.md", "core.md")
         )
     except OSError:

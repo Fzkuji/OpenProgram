@@ -23,7 +23,8 @@ def repo(paper_dir: str) -> Path:
     paper = Path(paper_dir).expanduser().resolve()
     if not paper.is_dir():
         raise ValueError(f"{paper} is not a directory")
-    done = subprocess.run(["git", "-C", str(paper), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", str(paper), "rev-parse", "--show-toplevel"],
+                          capture_output=True, encoding="utf-8", errors="replace")
     if done.returncode != 0:
         raise ValueError(f"{paper} is not a Git repository")
     return paper

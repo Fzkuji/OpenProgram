@@ -1,6 +1,8 @@
 """SessionStore service operations."""
 from __future__ import annotations
 
+import os
+
 from openprogram.state.store.catalog.search import Search, open_search
 from openprogram.state.store.record import Deleted
 
@@ -444,4 +446,8 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         return deepest_id
 
     def close(self) -> None:
-        """Nothing is open for longer than it is used (``Record``); kept for who made a store of its own."""
+        """For who made a store of its own. Files stay open for a moment after their use (``Record``), and
+        Windows removes no folder that holds one, so there they are closed now."""
+        if os.name == "nt":
+            from openprogram.state.store.record.database import close_below
+            close_below(self.root_path)

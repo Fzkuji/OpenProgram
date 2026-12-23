@@ -27,6 +27,8 @@ if test "$force" -eq 0 && test -f "$stamp"; then
 fi
 for hook in pre-commit pre-push post-merge; do
   test -f "$here/$hook" || continue
+  # macOS checks every new executable file when it first runs, for up to a second.
+  if test -x "$hooks_dir/$hook" && cmp -s "$here/$hook" "$hooks_dir/$hook"; then continue; fi
   incoming="$hooks_dir/.$hook.$$"
   cp "$here/$hook" "$incoming"
   chmod 0755 "$incoming"

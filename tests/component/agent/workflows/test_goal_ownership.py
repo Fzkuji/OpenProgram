@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -82,8 +83,15 @@ def test_abrupt_owner_exit_releases_lock(tmp_path):
             assert not acquired
         process.kill()
         process.wait(timeout=5)
-        with goal_owner(db, "s") as acquired:
-            assert acquired
+        # A virtual environment's python.exe on Windows only starts the
+        # interpreter, which ends just after it.
+        deadline = time.monotonic() + 5
+        while True:
+            with goal_owner(db, "s") as acquired:
+                if acquired or time.monotonic() >= deadline:
+                    break
+            time.sleep(0.05)
+        assert acquired
     finally:
         if process.poll() is None:
             process.kill()
@@ -91,3 +99,40 @@ def test_abrupt_owner_exit_releases_lock(tmp_path):
         process.stdin.close()
         process.stdout.close()
 
+
+def test_an_open_refused_during_a_removal_is_tried_again(tmp_path, monkeypatch):
+    """Windows refuses to open a lock file that is being removed."""
+    from pathlib import Path
+
+    from openprogram.host._platform import filesystem
+    from openprogram.programs.tools.planning.goal.ownership import goal_owner
+    from openprogram.state.store.session.files import session_lock
+
+    db = SessionDB(tmp_path / "sessions")
+    monkeypatch.setattr(filesystem, "is_sharing_violation", lambda error: isinstance(error, PermissionError))
+    refused = []
+    path_open = Path.open
+
+    def flaky(self, *args, **kwargs):
+        if self.suffix == ".lock" and self not in refused:
+            refused.append(self)
+            raise PermissionError(13, "Permission denied", str(self))
+        return path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky)
+    with goal_owner(db, "s") as owned:
+        assert owned
+    with session_lock.registry_file_lock(tmp_path, "registry"):
+        pass
+    assert len(refused) == 2
+
+    def flaky_builtin(path, *args, **kwargs):
+        if path not in refused:
+            refused.append(path)
+            raise PermissionError(13, "Permission denied", str(path))
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(session_lock, "open", flaky_builtin, raising=False)
+    with session_lock.session_interprocess_lock("conversation", root=tmp_path / "locks"):
+        pass
+    assert len(refused) == 3

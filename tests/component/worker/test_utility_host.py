@@ -15,9 +15,11 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from openprogram.host._platform.filesystem import retry_sharing_violation
 from openprogram.host._platform.processes import process_alive
 from openprogram.operations.utility_host import service
 from openprogram.operations.utility_host.jobs import JOBS
@@ -105,7 +107,7 @@ def test_no_child_is_left_when_the_worker_is_killed(tmp_path, beside):
         """)], env={**os.environ, service.SWITCH: "on"}, cwd=tmp_path)
     try:
         assert _until(pid_file.exists, 20)
-        pids = [int(pid) for pid in pid_file.read_text().split()]
+        pids = [int(pid) for pid in retry_sharing_violation(pid_file.read_text).split()]
         assert len(pids) == 1 + beside and all(map(process_alive, pids))
         worker.kill()
         worker.wait(5)
@@ -142,7 +144,7 @@ def test_no_child_is_left_when_it_cannot_see_the_end_of_its_input(tmp_path, job,
     pids = []
     try:
         assert _until(pid_file.exists, 20)
-        pids = [int(pid) for pid in pid_file.read_text().split()]
+        pids = [int(pid) for pid in retry_sharing_violation(pid_file.read_text).split()]
         time.sleep(0.4)
         assert all(map(process_alive, pids))
         worker.kill()
@@ -161,7 +163,7 @@ def test_a_normal_stop_ends_a_busy_child_and_answers_who_waits(host, tmp_path):
     waiting = [_in_background(bulk.call, "spin", {"pid_file": str(pid_file), "beside": True}),
                _in_background(bulk.call, "where")]
     assert _until(pid_file.exists, 20)
-    pids = [int(pid) for pid in pid_file.read_text().split()]
+    pids = [int(pid) for pid in retry_sharing_violation(pid_file.read_text).split()]
     began = time.monotonic()
     bulk.begin_stop()
     for thread, out in waiting:
@@ -182,6 +184,13 @@ def test_a_stop_while_the_child_starts_leaves_none(host):
     bulk.stop()
     thread.join(1)
     assert out == ["stopping"] and time.monotonic() - began < 1.5
+
+
+def test_the_child_reads_files_as_utf8(monkeypatch):
+    """``-I`` drops PYTHONUTF8, and Windows then reads text in the ANSI code page."""
+    monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=1)))
+    command = service.child_command("bulk")
+    assert command[1:command.index("-m")] == ["-I", "-B", "-X", "utf8"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="nice values")
@@ -395,7 +404,7 @@ def test_a_job_over_its_time_limit_ends_the_child(host, quick, tmp_path, rows):
     with pytest.raises(JobFailed, match="crashed"):
         bulk.call("slow", {"pid_file": str(pid_file)})
     assert [row["outcome"] for row in rows] == ["time limit"] * 2
-    assert not process_alive(int(pid_file.read_text()))
+    assert not process_alive(int(retry_sharing_violation(pid_file.read_text)))
 
 
 def test_the_memory_limit_ends_the_child(host, quick):

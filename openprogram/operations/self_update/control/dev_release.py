@@ -210,7 +210,8 @@ def finish(releases: Releases, values: dict[str, str]) -> None:
 def _probe_terminal_ui(site: Path) -> None:
     """Start the release's terminal UI without a Worker or a terminal; a release it fails in is not finished."""
     bundle, node = dev_releases.terminal_ui(site)
-    probe = subprocess.run([str(node), str(bundle), "--probe"], check=True, capture_output=True, text=True, timeout=30)
+    probe = subprocess.run([str(node), str(bundle), "--probe"], check=True, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30)
     if probe.stdout.strip() != "OpenProgram Ink TUI ready":
         raise ValueError("the terminal UI of this release did not start")
 

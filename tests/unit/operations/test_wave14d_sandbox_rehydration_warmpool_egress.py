@@ -350,7 +350,8 @@ def test_wave14d_domain_proxy_evaluator_and_local_cow_inline_egress(tmp_path: Pa
         )
         res_dom = mgr.exec_command(
             sbx_dom["sandbox_id"],
-            'printf "%s" "$HTTP_PROXY"',
+            # Windows keeps one of the two spellings, the one set last.
+            'printf "%s" "$http_proxy"',
             workspace_id="ws-e",
         )
         assert res_dom["exit_code"] == 0

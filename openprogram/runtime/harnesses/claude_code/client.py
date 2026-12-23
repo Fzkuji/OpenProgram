@@ -35,6 +35,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.runtime.harnesses import launch
+
 _log = logging.getLogger(__name__)
 
 #: Environment a nested Claude Code must not inherit from one running OpenProgram.
@@ -97,8 +99,9 @@ def binary_path() -> Optional[str]:
 
 
 def binary_version(binary: str) -> str:
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([*command(binary), "--version"], capture_output=True, text=True, timeout=20).stdout
+        out = run_with_deadline([*command(binary), "--version"], text=True, errors="replace", timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     match = re.search(r"\d+\.\d+\.\d+", out or "")
@@ -116,14 +119,16 @@ def _login_dirs() -> list[str]:
     has a short one. On Windows, which has no login shell, the PATH the registry has now,
     the machine's then the user's: what a terminal opened now gets, while a Worker started
     before Claude Code's installer added ~/.local/bin has the old one (magpie
-    ``proc.LoginPath``). Asked at most once an hour."""
+    ``proc.LoginPath``), read each time. The login shell is asked at most once an hour."""
     global _login
     import sys
+    if sys.platform == "win32":
+        return _registry_path()
     with _login_lock:
         at, dirs = _login
         if at and time.monotonic() - at < LOGIN_PATH_SECONDS:
             return dirs
-    resolved = _registry_path() if sys.platform == "win32" else _shell_path()
+    resolved = _shell_path()
     with _login_lock:
         at, dirs = _login
         if at and time.monotonic() - at < LOGIN_PATH_SECONDS:
@@ -134,14 +139,28 @@ def _login_dirs() -> list[str]:
 
 def which_in_login_shell(name: str) -> Optional[str]:
     """Locate ``name`` on the cached login shell PATH (macOS/Linux) without spawning
-    a fresh login shell per harness."""
+    a fresh login shell per harness; on Windows, on the PATH the registry has now and in
+    the folders tools are installed in, for one installed since the Worker started."""
     import sys
-    if sys.platform == "win32" or not os.environ.get("SHELL"):
+    if sys.platform == "win32":
+        dirs = [*_login_dirs(), *_tool_dirs()]
+    elif not os.environ.get("SHELL"):
         return None
-    dirs = _login_dirs()
+    else:
+        dirs = _login_dirs()
     if not dirs:
         return None
     return shutil.which(name, path=os.pathsep.join(dirs))
+
+
+def node_path_env() -> dict[str, str]:
+    """A ``PATH`` with Node's folder for an npm-installed agent, which runs ``node``: only on
+    Windows, and only where this process' own PATH, older than Node's install, has none."""
+    import sys
+    if sys.platform != "win32" or shutil.which("node"):
+        return {}
+    node = which_in_login_shell("node")
+    return {"PATH": os.pathsep.join([os.environ.get("PATH", ""), os.path.dirname(node)])} if node else {}
 
 
 def _shell_path() -> list[str]:
@@ -150,7 +169,7 @@ def _shell_path() -> list[str]:
         return []
     try:
         out = subprocess.run([shell, "-lic", 'printf "\\n%s" "$PATH"'], capture_output=True, text=True,
-                             timeout=10, stdin=subprocess.DEVNULL).stdout
+                             encoding="utf-8", errors="replace", timeout=10, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     lines = (out or "").strip().splitlines()
@@ -158,39 +177,18 @@ def _shell_path() -> list[str]:
 
 
 def _registry_path() -> list[str]:
-    try:
-        import winreg
-    except ImportError:
-        return []
-    dirs: list[str] = []
-    for root, key_path in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
-                           (winreg.HKEY_CURRENT_USER, "Environment")):
-        try:
-            with winreg.OpenKey(root, key_path) as key:
-                value, _kind = winreg.QueryValueEx(key, "Path")
-        except OSError:
-            continue
-        value = os.path.expandvars(str(value or ""))
-        dirs += [d.strip() for d in value.split(";") if d.strip()]
-    return dirs
+    from openprogram.host._platform.tool_folders import registry_path
+    return registry_path()
 
 
 def _tool_dirs() -> list[str]:
     """Where a user's command-line tools are installed though PATH may not say so (magpie
-    ``proc.UserBinDirs``): the native installer's ~/.local/bin, npm's, bun's, Volta's,
-    pnpm's and mise's on Windows; ~/.local/bin elsewhere."""
+    ``proc.UserBinDirs``): on Windows ``tool_folders.windows_user_tools``; ~/.local/bin elsewhere."""
     import sys
-    home = Path.home()
     if sys.platform != "win32":
-        return [str(home / ".local" / "bin")]
-    roaming = _absolute_env("APPDATA") or str(home / "AppData" / "Roaming")
-    local = _absolute_env("LOCALAPPDATA") or str(home / "AppData" / "Local")
-    mise = _absolute_env("MISE_DATA_DIR") or os.path.join(_absolute_env("XDG_DATA_HOME") or local, "mise")
-    bun = _absolute_env("BUN_INSTALL")
-    dirs = [os.path.join(roaming, "npm"), str(home / ".local" / "bin"),
-            os.path.join(bun, "bin") if bun else "", str(home / ".bun" / "bin"),
-            os.path.join(local, "Volta", "bin"), os.path.join(local, "pnpm"), os.path.join(mise, "shims")]
-    return [d for d in dirs if d]
+        return [str(Path.home() / ".local" / "bin")]
+    from openprogram.host._platform.tool_folders import windows_user_tools
+    return windows_user_tools()
 
 
 #: npm's sh shim line that runs a program of its package directly (cmd-shim).
@@ -257,11 +255,9 @@ def installs() -> list[str]:
 
 
 def command(binary: str) -> list[str]:
-    """How to start ``binary``: npm's ``claude.cmd`` goes through ``cmd.exe``, which
-    Windows' CreateProcess needs for a batch file."""
-    if binary.lower().endswith((".cmd", ".bat")):
-        return [os.environ.get("COMSPEC") or "cmd.exe", "/c", binary]
-    return [binary]
+    """The start of the argv that runs ``binary``, which its arguments follow: for npm's
+    ``claude.cmd`` the program that batch file runs."""
+    return launch.command(binary)
 
 
 _SEMVER = re.compile(r"(?<![\d.])(\d+\.\d+\.\d+)(?![\d.])")
@@ -391,9 +387,14 @@ class ClaudeProcess:
 
     def start(self) -> None:
         from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+        env = child_env(self.env)
+        try:
+            argv = launch.start_argv(self.argv, env)
+        except launch.CommandLineError as exc:
+            raise ClaudeError(str(exc)) from exc
         self._process = subprocess.Popen(
-            self.argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=child_env(self.env), text=True, encoding="utf-8", errors="replace", bufsize=1,
+            argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
             **process_tree_popen_kwargs(),
         )
         self._stderr_reader = threading.Thread(target=self._read_stderr, name="claude-stderr", daemon=True)

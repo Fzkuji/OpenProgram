@@ -42,7 +42,7 @@
 <ul>
 <li><code translate="no">cache/</code>, <code translate="no">tool_results/</code>, <code translate="no">browser-states/</code>, <code translate="no">chrome-profile/</code>, <code translate="no">trash/</code>, <code translate="no">shadow-git/</code>, <code translate="no">logs/</code>, <code translate="no">references/</code> (repository clones, cloned again by <code translate="no">openprogram references refresh</code>)</li>
 <li><code translate="no">catalog.sqlite</code>, <code translate="no">search.sqlite</code>: the list of conversations and the search index, made again from <code translate="no">conversations/</code></li>
-<li><code translate="no">conversations-before/</code>: the old files of conversations that were <a href="../reference/design/runtime/session/conversation-record.html#conversion">converted</a></li>
+<li><code translate="no">conversations-before/</code>: the old files of conversations that were <a href="../reference/design/runtime/session/conversation-conversion.html">converted</a></li>
 <li><code translate="no">*.log</code>, <code translate="no">*.lock</code>, <code translate="no">*.pid</code>, <code translate="no">*.port</code>, <code translate="no">*.sock</code>, recovery copies of state files, the Web token</li>
 <li>Credential-writer temporaries such as <code translate="no">.env.tmp</code> and <code translate="no">*.json.tmp</code></li>
 <li><code translate="no">profiles/</code>, the folder the old per-account sign-ins used; nothing reads it now</li>
@@ -72,7 +72,7 @@
 <details>
 <summary>Archive and restore safety</summary>
 <ul>
-<li>POSIX applies mode <code translate="no">0600</code>. Windows source checkouts keep the state directory's inherited NTFS ACL.</li>
+<li>POSIX applies mode <code translate="no">0600</code>. Windows keeps the state directory's inherited NTFS ACL.</li>
 <li>An archive is written to a unique temporary file, flushed and published atomically; POSIX also flushes the directory.</li>
 <li>The whole archive is validated before any of it is visible: containment, member type, JSON shape of every registered secret file. Symlink, hardlink and traversal members are refused, and a rejected archive changes nothing.</li>
 <li>Files publish through the owner-only atomic writer and each publish is journalled. A restore stopped by a crash or full disk is reversed at the start of the next restore.</li>

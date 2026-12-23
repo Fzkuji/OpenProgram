@@ -5,6 +5,8 @@ import base64
 import json
 import unicodedata
 
+from openprogram.state.files.text_encoding import read_text
+
 from ..types import Credential
 
 MAX_ACCOUNT_LABEL_CHARS = 120
@@ -64,7 +66,7 @@ def file_identity(path: object) -> dict:
         return {}
     from pathlib import Path
     try:
-        data = json.loads(Path(str(path)).expanduser().read_text(encoding="utf-8"))
+        data = json.loads(read_text(Path(str(path)).expanduser()))
     except (OSError, ValueError):
         return {}
     if not isinstance(data, dict):

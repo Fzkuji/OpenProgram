@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 import uuid
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.runtime.evals.simulator import (
     MultiTurnSimulator,
     SimulationScenario,
@@ -188,7 +189,7 @@ class ClosedLoopOptimizer:
         if store is not None:
             self._store = store
         else:
-            resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            resolved.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             self._store = open_relational_store("evals_optimizer", resolved)
         self._store.apply_migrations("evals_optimizer", _OPT_MIGRATIONS)
         self._sim = MultiTurnSimulator()

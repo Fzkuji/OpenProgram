@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -122,6 +123,7 @@ def _here(store, sent=None):
             sent.append((list(args["changed"]), list(args["deleted"])))
         return reading.refresh(reader, args["changed"], args["deleted"], seconds=args["seconds"])
 
+    call.index = reader.get_search_index()
     return call
 
 
@@ -254,7 +256,7 @@ def test_without_the_child_the_worker_gives_the_same_answers(store, host, refres
     _say(store, "s", "m1", "zircon plan")
     _say(store, "t", "t1", "zircon in another", 2.0)
     with_child = store.search_sessions("zircon")
-    host.stop()
+    host.stop()     # First: Windows deletes no file the child has open.
     _without_index_file(store)
     monkeypatch.setattr(service, "bulk", UtilityHost())
     monkeypatch.setenv(service.SWITCH, "off")
@@ -299,6 +301,8 @@ def test_a_search_answers_without_the_index_file_and_recovers(store, refresher, 
         _say(store, f"s{i}", f"m{i}", "zircon", float(i))
     assert len(store.search_messages("zircon")) == 3
     held.clear()
+    if os.name == "nt":  # Windows deletes no file that is open.
+        here.index.close()
     _without_index_file(store)
     monkeypatch.setattr(reading, "QUERY_WAIT_SECONDS", 0.05)
     began = time.monotonic()

@@ -29,7 +29,7 @@ def test_it_runs_the_out_of_version_tool(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(command.subprocess, "call", lambda argv: seen.append(argv) or 0)
     assert command._cmd_versions(SimpleNamespace(versions_verb="use", version="v1")) == 0
-    assert seen[0][1:] == ["-I", "-B", str(root / "bootstrap/versions.py"), "--root", str(root), "use", "v1"]
+    assert seen[0][1:] == ["-I", "-B", "-X", "utf8", str(root / "bootstrap/versions.py"), "--root", str(root), "use", "v1"]
 
 
 def test_inside_a_version_it_uses_that_versions_root(tmp_path, monkeypatch):

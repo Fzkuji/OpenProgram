@@ -50,7 +50,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">设置</th><td><code translate="no">providers.&lt;id&gt;.server</code>：<code translate="no">autostart</code>（布尔，默认关）和 <code translate="no">command</code>（参数列表，或按 shell 规则拆分的一个字符串）。只有本地 Provider 接受。修改后清除记住的失败</td></tr>
+<tr><th scope="row">设置</th><td><code translate="no">providers.&lt;id&gt;.server</code>：<code translate="no">autostart</code>（布尔，默认关）和 <code translate="no">command</code>（参数列表，或按 shell 规则拆分的一个字符串；Windows 上按程序读取命令行的规则拆分，带空格的路径用双引号括起来）。只有本地 Provider 接受。修改后清除记住的失败</td></tr>
 <tr><th scope="row">默认命令</th><td><code translate="no">shutil.which</code> 找得到程序时，Ollama 用 <code translate="no">ollama serve</code>，LM Studio 用 <code translate="no">lms server start</code>。vLLM、llama.cpp 和自定义服务没有默认值：命令里要写模型</td></tr>
 <tr><th scope="row">什么时候运行</th><td>只在打开自动启动、地址是本机、缓存的探测结果（最多 2 秒前）显示没在运行时。远程地址从不启动。廉价检查先读 Provider 配置，没设这一项的 Provider 没有额外开销</td></tr>
 <tr><th scope="row">并发</th><td>每个 Base URL 一把锁；等过锁的调用启动前再探测一次，并行调用只启动一次</td></tr>

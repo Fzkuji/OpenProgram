@@ -17,6 +17,8 @@ import sys
 import threading
 from typing import Any, BinaryIO, TextIO
 
+from openprogram.host._platform.environment import ensure_utf8_stdio, private_stdin
+
 from .plugin import PLUGIN_NAME
 from .tools import INSTRUCTIONS, SERVER_NAME, tool_list
 
@@ -46,10 +48,12 @@ on:
 def run(args: list[str]) -> int:
     """``openprogram fast-tools …``: mcp serves the tools on stdin and
     stdout; session-start is the SessionStart hook."""
+    # Requests and replies are UTF-8 whatever the system's code page.
+    ensure_utf8_stdio()
     sub = args[0] if args else ""
     if sub == "mcp":
         try:
-            serve(sys.stdin.buffer, sys.stdout)
+            serve(private_stdin(), sys.stdout)
         except Exception as e:  # the scanner's error, as magpie returns it
             print(f"openprogram: {e}", file=sys.stderr)  # noqa: T201 - command output: the fast-tools mcp error
             return 1

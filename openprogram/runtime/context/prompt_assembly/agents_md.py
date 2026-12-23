@@ -29,6 +29,9 @@ import os
 from pathlib import Path
 from typing import Any, Iterable
 
+from openprogram.host._platform.filesystem import drive_path
+from openprogram.state.files.text_encoding import text_or_none
+
 FILENAME = "AGENTS.md"
 #: Read in a directory that has no AGENTS.md.
 FALLBACK = "CLAUDE.md"
@@ -128,10 +131,7 @@ def _block(path: Path, text: str) -> str:
 
 
 def _read(path: Path, limit: int) -> tuple[str, bool]:
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return "", False
+    data = (text_or_none(path) or "").encode("utf-8")
     truncated = len(data) > limit
     text = data[:limit].decode("utf-8", errors="ignore").strip()
     if truncated:
@@ -174,7 +174,7 @@ def nested_for(tool: str, args: Any, seen: "set[str]", cwd: Path | None = None) 
     if not isinstance(raw, str) or not raw.strip():
         return [], ""
     cwd = (cwd or working_dir()).resolve()
-    target = Path(os.path.expanduser(raw))
+    target = Path(drive_path(os.path.expanduser(raw)))
     if not target.is_absolute():
         target = cwd / target
     directory = target.resolve().parent

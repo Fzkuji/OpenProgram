@@ -193,7 +193,11 @@ class AsyncMeshSyncPairs(Resource):
         return res if isinstance(res, dict) else {}
 
     async def list(self, *, project_id: str | None = None, peer_node_id: str | None = None) -> list[dict[str, Any]]:
-        """List configured workspace Merkle sync pairs."""
+        """List configured workspace Merkle sync pairs.
+
+        ``refused_files`` of a pair maps each file that one of its computers
+        cannot hold to the reason; ``status`` is then ``incomplete``.
+        """
         import urllib.parse
 
         qs: dict[str, str] = {}

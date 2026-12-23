@@ -33,7 +33,7 @@ loop._load_agent_profile = lambda agent_id: {"id": agent_id, "system_prompt": ""
 '''
 
 _RUN_MODEL = r"""
-import asyncio, os, threading, time
+import asyncio, multiprocessing, os, threading, time
 from dataclasses import replace
 from pathlib import Path
 from openprogram.programs.applications.browser import tabs
@@ -74,7 +74,9 @@ def _close_now(execution_id):
 
 def _close_later(execution_id):
     def close():
-        time.sleep(2)
+        # In the run's own process, whose exit must not come first; the Worker stays.
+        if multiprocessing.parent_process() is not None:
+            time.sleep(2)
         _close_now("later:" + execution_id)
     threading.Thread(target=close, daemon=True).start()
 
@@ -206,7 +208,7 @@ def worker_takes_up_a_cut_off_ending(folder):
         default_control_service().recover_startup()
     (Path(folder) / "release").write_text("go")
     process.join(60)
-    assert process.exitcode == -9
+    assert process.exitcode == (9 if sys.platform == "win32" else -9)
     before = what_the_conversation_shows(store, execution_id)
     if sys.argv[3] == "relay":
         time_limits.end_runs_of_exited_processes(SESSION)
@@ -606,7 +608,8 @@ def _run(tmp_path, stage, *arguments):
     root = Path(__file__).resolve().parents[3]
     finished = subprocess.run(
         [sys.executable, str(program), stage, str(folder), *arguments], text=True, capture_output=True, timeout=180,
-        env={**os.environ, "HOME": str(tmp_path / "home"), "OPENPROGRAM_PROFILE": "", "RUN_FOLDER": str(folder),
+        env={**os.environ, "HOME": str(tmp_path / "home"), "USERPROFILE": str(tmp_path / "home"),
+             "OPENPROGRAM_PROFILE": "", "RUN_FOLDER": str(folder),
              "PYTHONPATH": os.pathsep.join((str(root), str(tmp_path)))},
     )
     assert finished.returncode == 0, finished.stdout + finished.stderr
@@ -640,7 +643,6 @@ def test_a_new_worker_sees_how_a_surviving_turn_ended(tmp_path):
     assert report == {"at_start": "running", "after_it_ended": "completed"}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="kills a process with SIGKILL")
 @pytest.mark.parametrize("found_by", ["watch", "relay"])
 def test_the_worker_applies_an_ending_its_process_was_killed_before_applying(tmp_path, found_by):
     report = _run(tmp_path, "worker_takes_up_a_cut_off_ending", found_by)

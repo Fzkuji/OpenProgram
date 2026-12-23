@@ -22,7 +22,7 @@ from typing import Any
 
 from openprogram.host._platform.filesystem import O_BINARY, replace_file
 from openprogram.host._platform.locking import advisory_lock
-from openprogram.state.store.record.database import flush_file
+from openprogram.state.store.record.database import database_path, flush_file
 from openprogram.state.store.record.record import RECORD, folder_name
 from openprogram.state.store.record.run_rows import RunWrite
 
@@ -73,7 +73,7 @@ class RunRecords:
 
     def content_of(self, session_id: str) -> tuple | None:
         """What tells one content of a record from another without opening it; ``None`` when there is no record."""
-        path = os.path.join(self.sessions.conversations_path, folder_name(session_id), RECORD)
+        path = database_path(os.path.join(self.sessions.conversations_path, folder_name(session_id), RECORD))
         file = _content(path)
         return None if file is None else (file, _content(path + "-wal"))
 

@@ -37,6 +37,8 @@ import stat
 from pathlib import Path
 from typing import Iterable, Optional
 
+from openprogram.host._platform.filesystem import drive_path, renamed_by_windows
+
 
 # ---------------------------------------------------------------------------
 # Path policy
@@ -332,6 +334,8 @@ def _moved(raw: Path, session_id: str) -> Optional[Path]:
     for folder in _session_repo_candidates(session_id):
         for converted in (True, False):
             try:
+                if not converted and rest and renamed_by_windows(Path(*rest)):
+                    return None     # Windows would open another file; the record was asked by the name as it was
                 candidate = _was(folder, raw, rest) if converted else folder.joinpath(*rest)
                 found = None if candidate is None else candidate.resolve()
                 if found is not None and found.is_file():
@@ -384,6 +388,7 @@ def resolve_session_attachment(
     conversation keeps that file now (:func:`_moved`), also while something
     lies at the old place.
     """
+    path = drive_path(path)
     roots = tuple(roots)
     if session_id:
         try:
@@ -424,14 +429,18 @@ def sendable_roots(session_id: str | None = None) -> list[Path]:
 
 
 def resolve_within(path: str | os.PathLike, roots: Iterable[Path]) -> Optional[Path]:
-    """``path`` fully resolved, or ``None`` when it lands outside ``roots``.
+    """``path`` fully resolved, or ``None`` when it lands outside ``roots``
+    or Windows would open another file by that name (``a`` for ``a.``).
 
     ``Path.resolve()`` runs FIRST so a symlink planted inside an allowed
     root cannot point the read at something outside it — containment is
     tested against the real target, never the name used to reach it.
     """
     try:
-        target = Path(os.path.expanduser(str(path))).resolve()
+        named = os.path.expanduser(str(path))
+        if renamed_by_windows(named):
+            return None
+        target = Path(named).resolve()
     except (OSError, ValueError):
         return None
     plain: set[Path] = set()

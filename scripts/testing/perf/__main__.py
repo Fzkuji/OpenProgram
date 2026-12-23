@@ -32,6 +32,8 @@ from .scenarios import FLOWS, declared
 ROOT = Path(__file__).resolve().parents[3]
 WEB = ROOT / "apps/web"
 PROFILING_OUT = WEB / "out-profiling"
+#: The locked Next.js, run by node: on Windows npx is a .cmd file, which subprocess does not find.
+NEXT = "../../node_modules/next/dist/bin/next"
 HISTORY = WEB / ".next/cache/perf-history.jsonl"
 
 
@@ -40,8 +42,9 @@ def build_profiling(web: Path) -> None:
     env = dict(os.environ, OPENPROGRAM_WEB_PROFILING="1", NEXT_IGNORE_INCORRECT_LOCKFILE="1",
                NEXT_TELEMETRY_DISABLED="1")
     # Its own cache in place first, as `npm run build` does for the production build.
-    for command in (["node", "scripts/runtime/bundler-cache.mjs"], ["npx", "--no-install", "next", "build", "--turbopack"]):
-        result = subprocess.run(command, cwd=web, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for command in (["node", "scripts/runtime/bundler-cache.mjs"], ["node", NEXT, "build", "--turbopack"]):
+        result = subprocess.run(command, cwd=web, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding="utf-8", errors="replace")
         if result.returncode != 0:
             sys.stdout.write(result.stdout[-4000:])
             raise SystemExit("the profiling build failed")

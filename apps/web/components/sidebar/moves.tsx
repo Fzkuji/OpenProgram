@@ -24,14 +24,19 @@ interface MovesOnProps {
 }
 
 /** Draws nothing. A class: only getSnapshotBeforeUpdate runs when the change
- *  is decided and the page still shows what was before. */
+ *  is decided and the page still shows what was before. A change before this
+ *  part's first frame moves nothing: no place it came from has been seen. */
 export class MovesOn extends Component<MovesOnProps> {
+  private drawn = false;
+  componentDidMount(): void {
+    requestAnimationFrame(() => { this.drawn = true; });
+  }
   getSnapshotBeforeUpdate(before: MovesOnProps): null {
-    if (before.form !== this.props.form) moves.capture(this.props.only);
+    if (this.drawn && before.form !== this.props.form) moves.capture(this.props.only);
     return null;
   }
   componentDidUpdate(before: MovesOnProps): void {
-    if (before.form !== this.props.form) moves.play(this.props.pace);
+    if (this.drawn && before.form !== this.props.form) moves.play(this.props.pace);
   }
   render(): null { return null; }
 }

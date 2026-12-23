@@ -63,7 +63,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from openprogram.host._platform.process_ownership import no_window_creation_flags
+from openprogram.host._platform.process_ownership import no_window_creation_flags, run_with_deadline
 from openprogram.host._platform.processes import kill_process_tree, process_start_token, same_start
 
 from openprogram.host.backend.local import _invocation
@@ -393,11 +393,22 @@ def _relay_delivery_notices(
 
     worker_call_server = _serve_worker_calls(is_alive, answers, caller)
 
+    def _something_came() -> bool:
+        """Wait for a notice or the end of the process, so that a run that
+        ended is taken up at once; False where the two cannot be waited for."""
+        from multiprocessing.connection import wait
+
+        ends = [getattr(notices, "_reader", None), getattr(proc, "sentinel", None)]
+        if None in ends:
+            return False
+        wait(ends, timeout=poll_s)
+        return True
+
     def _relay() -> None:
         while True:
             alive = is_alive()
             try:
-                frame = notices.get(timeout=poll_s if alive else 0.05)
+                frame = notices.get(timeout=0.05 if not alive or _something_came() else poll_s)
             except _queue.Empty:
                 if alive:
                     continue
@@ -1131,9 +1142,9 @@ def _run_watch(spec: dict[str, Any]) -> tuple[bool, str]:
     """Run the frozen check command under the conversation's Sandbox switch: (succeeded, output)."""
     try:
         args, use_shell, env, _sandboxed = _task_invocation(spec, spec["watch"])
-        done = subprocess.run(
+        done = run_with_deadline(
             args, shell=use_shell, cwd=spec["cwd"], env=env,
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=WATCH_TIMEOUT_S,
+            stdin=subprocess.DEVNULL, timeout=WATCH_TIMEOUT_S,
             creationflags=no_window_creation_flags(),
         )
     except subprocess.TimeoutExpired:

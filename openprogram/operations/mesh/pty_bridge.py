@@ -1,4 +1,4 @@
-"""Cross-Node Streaming Multiplayer PTY Manager (POSIX PTY + Windows pipe fallback + DLP scrubbing + instant revocation)."""
+"""Cross-Node Streaming Multiplayer PTY Manager (POSIX PTY, Windows pseudo console, DLP scrubbing, instant revocation)."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 import uuid
 
 if sys.platform != "win32":
@@ -26,19 +26,33 @@ else:  # pragma: no cover - Windows runtime guard
     pty = None  # type: ignore[assignment]
     termios = None  # type: ignore[assignment]
 
+from openprogram.host._platform.process_ownership import ProcessTreeOwner
+from openprogram.host._platform.terminal import interactive_pty_available
 from openprogram.operations.mesh.remote_ops import (
     _resolve_local_project_root,
     _scrub_dlp,
     _scrubbed_exec_env,
+    _windows_program,
 )
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
+
+if TYPE_CHECKING:
+    from openprogram.host._platform.terminal_process import TerminalProcess
 
 _log = logging.getLogger(__name__)
 
 _MAX_ACTIVE_PTYS = 16
 _SCROLLBACK_BYTES = 256 * 1024
 _MAX_INPUT_BYTES = 64 * 1024
-_DEFAULT_SHELL_ARGS = ("cmd.exe",) if sys.platform == "win32" else ("/bin/sh",)
+
+
+def default_shell_argv() -> list[str]:
+    """The shell a session opens when the caller names no command."""
+    if sys.platform != "win32":
+        return ["/bin/sh"]
+    from openprogram.host._platform import command_shell
+
+    return command_shell.host_shell().interactive_argv()
 
 
 @dataclass
@@ -58,7 +72,8 @@ class _LivePtyProcess:
     cols: int
     rows: int
     master_fd: int
-    proc: asyncio.subprocess.Process
+    #: None for a session in a Windows pseudo console, which is ``terminal``.
+    proc: asyncio.subprocess.Process | None
     loop: asyncio.AbstractEventLoop
     scrollback: deque[bytes] = field(default_factory=deque)
     scrollback_size: int = 0
@@ -67,6 +82,9 @@ class _LivePtyProcess:
     wait_task: asyncio.Task[None] | None = None
     read_tasks: list[asyncio.Task[None]] = field(default_factory=list)
     on_exit: Callable[[], None] | None = None
+    #: Holds everything the session started, on Windows.
+    tree: ProcessTreeOwner | None = None
+    terminal: TerminalProcess | None = None
     store: MeshStateStore | None = None
     write_lock: threading.Lock = field(default_factory=threading.Lock)
     decoders: dict[str, Any] = field(
@@ -76,6 +94,47 @@ class _LivePtyProcess:
         }
     )
     dlp_tails: dict[str, str] = field(default_factory=lambda: {"stdout": "", "stderr": ""})
+
+
+def _start_terminal(argv: list[str], env: dict[str, str], **options: Any) -> TerminalProcess:
+    """Start ``argv`` in a Windows pseudo console, off the event loop."""
+    from openprogram.host._platform.terminal_process import TerminalProcess
+
+    return TerminalProcess(argv, env, **options)
+
+
+def _follow_terminal(
+    terminal: TerminalProcess, loop: asyncio.AbstractEventLoop, take: Callable[[bytes], None],
+) -> asyncio.Future[int]:
+    """Pass a Windows terminal's output to ``take`` on ``loop``; the result is its exit code, after the last output."""
+    ended: asyncio.Future[int] = loop.create_future()
+    # At most this many chunks wait for the loop, so that a program that
+    # writes faster waits, as at a POSIX terminal.
+    room = threading.Semaphore(8)
+
+    def taken(chunk: bytes) -> None:
+        room.release()
+        take(chunk)
+
+    def end(code: int) -> None:
+        if not ended.done():
+            ended.set_result(code)
+
+    def follow() -> None:
+        try:
+            while chunk := terminal.read():
+                while not room.acquire(timeout=1):
+                    if loop.is_closed():
+                        raise RuntimeError("Event loop is closed")
+                loop.call_soon_threadsafe(taken, chunk)
+            loop.call_soon_threadsafe(end, terminal.wait())
+        except RuntimeError:  # the loop has closed
+            terminal.kill()
+            while terminal.read():
+                pass
+
+    threading.Thread(target=follow, name="mesh-pty-output", daemon=True).start()
+    return ended
 
 
 def _set_winsize(fd: int, cols: int, rows: int) -> None:
@@ -108,19 +167,6 @@ def _scrub_terminal_chunk(live: _LivePtyProcess, raw: bytes, *, stream_name: str
     else:
         emitted = clean_window
     return emitted.encode("utf-8", errors="replace")
-
-
-def _kill_win32_process_tree(pid: int) -> None:
-    """Terminate a Windows process and all descendants via taskkill /T /F."""
-    try:
-        subprocess.run(
-            ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
-            capture_output=True,
-            timeout=3.0,
-            check=False,
-        )
-    except Exception:
-        _log.debug("taskkill tree termination fallback skipped for pid %s", pid, exc_info=True)
 
 
 class MeshPtyManager:
@@ -163,14 +209,19 @@ class MeshPtyManager:
                 raise RuntimeError(f"maximum active mesh PTY limit ({_MAX_ACTIVE_PTYS}) reached")
 
         cwd = await asyncio.to_thread(self._resolve_project_cwd, project_id, ident.node_id, store=st)
-        cmd = tuple(str(x) for x in (command or _DEFAULT_SHELL_ARGS) if str(x))
-        if not cmd:
-            cmd = _DEFAULT_SHELL_ARGS
+        cmd = tuple(str(x) for x in (command or ()) if str(x))
+        # A sender asks for a plain shell as /bin/sh whatever computer it is
+        # for; Windows has no such file.
+        if not cmd or (sys.platform == "win32" and cmd == ("/bin/sh",)):
+            cmd = tuple(default_shell_argv())
         c_cols = max(20, min(int(cols), 400))
         c_rows = max(5, min(int(rows), 200))
         creator = str(created_by_node_id or ident.node_id).strip() or ident.node_id
         pty_id = f"pty_{uuid.uuid4().hex[:14]}"
 
+        tree: ProcessTreeOwner | None = None
+        terminal: TerminalProcess | None = None
+        proc: asyncio.subprocess.Process | None = None
         use_pty = pty is not None and fcntl is not None and termios is not None
         master_fd = -1
         slave_fd = -1
@@ -198,6 +249,10 @@ class MeshPtyManager:
                 os.close(master_fd)
                 raise
             os.close(slave_fd)
+        elif sys.platform == "win32" and interactive_pty_available():
+            tree = ProcessTreeOwner()
+            terminal = await asyncio.to_thread(
+                _start_terminal, _windows_program(list(cmd), cwd), env, cwd=str(cwd), cols=c_cols, rows=c_rows, tree=tree)
         else:
             spawn_kwargs: dict[str, Any] = {
                 "stdin": asyncio.subprocess.PIPE,
@@ -207,10 +262,11 @@ class MeshPtyManager:
                 "env": env,
             }
             if sys.platform == "win32":
-                spawn_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                tree = ProcessTreeOwner()
+                proc = await tree.create_subprocess_exec(
+                    *cmd, creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), **spawn_kwargs)
             else:
-                spawn_kwargs["start_new_session"] = True
-            proc = await asyncio.create_subprocess_exec(*cmd, **spawn_kwargs)
+                proc = await asyncio.create_subprocess_exec(*cmd, start_new_session=True, **spawn_kwargs)
 
         loop = asyncio.get_running_loop()
         live = _LivePtyProcess(
@@ -225,6 +281,8 @@ class MeshPtyManager:
             proc=proc,
             loop=loop,
             store=st,
+            tree=tree,
+            terminal=terminal,
         )
 
         def _broadcast(frame: dict[str, Any]) -> None:
@@ -279,9 +337,11 @@ class MeshPtyManager:
             except Exception:
                 _log.debug("pipe reader failed for %s", pty_id, exc_info=True)
 
+        ended = None if terminal is None else _follow_terminal(terminal, loop, _emit_chunk)
+
         async def _watch_exit() -> None:
             try:
-                rc = await proc.wait()
+                rc = await (proc.wait() if ended is None else ended)
             except asyncio.CancelledError:
                 return
             _broadcast({"type": "pty.exit", "pty_id": pty_id, "exit_code": int(rc)})
@@ -289,7 +349,7 @@ class MeshPtyManager:
 
         if master_fd >= 0:
             loop.add_reader(master_fd, _on_readable)
-        else:
+        elif proc is not None:
             for stream, tag in ((proc.stdout, "stdout"), (proc.stderr, "stderr")):
                 if stream is not None:
                     live.read_tasks.append(
@@ -339,6 +399,11 @@ class MeshPtyManager:
             if live.closed:
                 raise KeyError(f"unknown or closed pty_id: {pty_id}")
             fd = live.master_fd
+            if live.terminal is not None:
+                if live.terminal.waiting > 512 * 1024:
+                    raise RuntimeError("PTY input buffer full; try smaller write")
+                live.terminal.write(data)
+                return
             if fd < 0:
                 stdin = live.proc.stdin
                 if stdin is None or stdin.is_closing():
@@ -393,6 +458,8 @@ class MeshPtyManager:
             fd = live.master_fd
             subs = list(live.subscribers.values())
         _set_winsize(fd, c, r)
+        if live.terminal is not None:
+            live.terminal.resize(c, r)
         for sub in subs:
             try:
                 sub.queue.put_nowait({"type": "pty.resized", "pty_id": pty_id, "cols": c, "rows": r})
@@ -423,14 +490,20 @@ class MeshPtyManager:
                         live.loop.remove_reader(live.master_fd)
                     except Exception:
                         _log.debug("remove_reader skipped on %s", pty_id, exc_info=True)
-                if live.proc.returncode is None:
+                if live.tree is not None and (live.terminal is None or status != "exited"):
+                    # Programs left running by a shell that ended by itself go on.
+                    if status == "exited":
+                        live.tree.release()
+                    else:
+                        live.tree.terminate()
+                if live.terminal is not None:
+                    # After the shell's own end it closes with what the shell left running.
+                    if status != "exited":
+                        await asyncio.to_thread(live.terminal.close)
+                elif live.proc.returncode is None:
                     try:
                         if sys.platform != "win32" and hasattr(os, "killpg") and hasattr(os, "getpgid"):
                             os.killpg(os.getpgid(live.proc.pid), signal.SIGKILL)
-                        elif sys.platform == "win32":
-                            await asyncio.to_thread(_kill_win32_process_tree, live.proc.pid)
-                            if live.proc.returncode is None:
-                                live.proc.kill()
                         else:
                             live.proc.kill()
                     except Exception:
@@ -453,7 +526,7 @@ class MeshPtyManager:
                             os.close(live.master_fd)
                         except OSError:
                             _log.debug("master_fd already closed for %s", pty_id, exc_info=True)
-                    elif live.proc.stdin is not None and not live.proc.stdin.is_closing():
+                    elif live.proc is not None and live.proc.stdin is not None and not live.proc.stdin.is_closing():
                         try:
                             live.proc.stdin.close()
                         except Exception:

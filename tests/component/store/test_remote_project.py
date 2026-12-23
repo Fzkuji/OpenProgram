@@ -142,6 +142,37 @@ def test_the_files_panel_reads_and_changes_the_folder_on_the_host(host):
     assert os.listdir(os.path.join(entry["trash_path"], "")) == ["main.py"]
 
 
+def test_a_folder_on_the_host_does_not_go_into_itself(tmp_path):
+    from types import SimpleNamespace
+
+    from openprogram.host._platform.command_shell import host_shell
+    from openprogram.interfaces.server.websocket_actions.files import remote
+
+    profile = host_shell()
+    if profile.is_powershell:
+        pytest.skip("needs a POSIX shell")
+
+    def shell(command, timeout):
+        done = subprocess.run([profile.path, "-c", command], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout, cwd=tmp_path)
+        return done.returncode, done.stdout, done.stderr
+
+    source = tmp_path / "app" / "src"
+    (source / "deep").mkdir(parents=True)
+    (source / "main.py").write_text("print(1)", encoding="utf-8")
+    (tmp_path / "app" / "src-other").mkdir()
+    target = remote.Remote(SimpleNamespace(path="app"), SimpleNamespace(shell=shell))
+    for change in (remote.copy_entry, remote.rename_entry):
+        for destination in ("src/src", "src/deep/src"):
+            assert change(target, "src", destination)["error"] == \
+                "invalid destination: a folder cannot go into itself"
+    assert sorted(os.listdir(source)) == ["deep", "main.py"] and os.listdir(source / "deep") == []
+    # A folder whose name only begins the same is another folder, and a file goes anywhere.
+    assert remote.copy_entry(target, "src", "src-other/src") == {"ok": True}
+    assert remote.copy_entry(target, "src/main.py", "src/deep/main.py") == {"ok": True}
+    assert sorted(os.listdir(tmp_path / "app" / "src-other" / "src")) == ["deep", "main.py"]
+
+
 def test_a_local_project_never_goes_through_a_shell(host, tmp_path):
     from openprogram.interfaces.server.websocket_actions.files import remote
     folder = tmp_path / "here"

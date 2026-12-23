@@ -94,7 +94,8 @@ def test_token_create_failure_never_prints_generated_token(
     def fail_publish(*_args, **_kwargs):
         raise OSError(f"publish failed for {generated}")
 
-    monkeypatch.setattr(auth.os, "link", fail_publish)
+    # Windows publishes with a rename, which refuses an existing name there.
+    monkeypatch.setattr(auth.os, "rename" if auth.os.name == "nt" else "link", fail_publish)
 
     result = mcp_commands._cmd_mcp_token_create()
 

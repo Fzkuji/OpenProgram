@@ -34,6 +34,7 @@ import re
 from typing import Any
 
 from openprogram.programs._authoring.helpers import read_string_param
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import ToolReturn, function
 
 
@@ -94,7 +95,7 @@ _BLOCK_RE = re.compile(
 
 def _resolve_path(path: str | None) -> str:
     if path:
-        return os.path.abspath(path)
+        return os.path.abspath(drive_path(path))
     env = os.environ.get(DEFAULT_CANVAS_ENV)
     if env:
         return os.path.abspath(env)

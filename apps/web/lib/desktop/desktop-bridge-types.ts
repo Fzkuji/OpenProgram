@@ -371,6 +371,8 @@ export interface DesktopBrowserImportResult {
   history?: { imported: number; total: number };
   bookmarks?: DesktopBrowserImportBookmark[];
   cookies?: { imported: number; failed: number };
+  /** Items that were not imported, with an error code each. Older shells lack it. */
+  failed?: Partial<Record<"history" | "bookmarks" | "cookies", string>>;
 }
 
 export interface DesktopBrowserImportApi {

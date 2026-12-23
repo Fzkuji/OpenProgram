@@ -11,6 +11,7 @@ is not on the public allowlist in ``owner_auth.py``.
 """
 from __future__ import annotations
 
+import asyncio
 import re
 
 from fastapi import HTTPException, Request
@@ -32,7 +33,7 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 def register(app):
     @app.get("/api/sessions/{session_id}/export")
     async def export_session_file(session_id: str, request: Request, format: str = "md"):
-        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
         from openprogram.runtime.context.session_database import default_db

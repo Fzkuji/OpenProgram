@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import tempfile
 from typing import Iterable, Iterator
@@ -109,7 +110,7 @@ class _Paths(ast.NodeVisitor):
         if called in {"Path", "abspath", "realpath", "dirname", "str"} and len(node.args) == 1:
             only = node.args[0]
             if isinstance(only, ast.Constant):  # tests run from the repository root
-                path = os.path.normpath(only.value) if isinstance(only.value, str) and only.value else ".."
+                path = posixpath.normpath(only.value) if isinstance(only.value, str) and only.value else ".."
                 return "" if path == "." else None if path.startswith(("..", "/")) else path
             return self._up(self.value(only), 1) if called == "dirname" else self.value(only)
         if isinstance(node.func, ast.Attribute):
@@ -140,7 +141,7 @@ class _Paths(ast.NodeVisitor):
                 if text.split("/", 1)[0] not in TOP_FOLDERS:
                     return None
                 joined = ""
-            joined = os.path.normpath(f"{joined}/{text}" if joined else text)
+            joined = posixpath.normpath(f"{joined}/{text}" if joined else text)
             if joined.startswith(".."):
                 return None
             if isinstance(part, ast.JoinedStr):

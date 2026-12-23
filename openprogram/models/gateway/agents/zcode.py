@@ -56,6 +56,8 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.state.files.text_encoding import read_text
+
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
 from . import context_cap, model_rows
@@ -134,7 +136,7 @@ def data_home() -> Path:
     platform = _platform()
     user = home_on(platform, _user_home(platform))
     try:
-        setting = json.loads((user / ".zcode" / "v2" / "setting.json").read_text(encoding="utf-8"))
+        setting = json.loads(read_text(user / ".zcode" / "v2" / "setting.json"))
     except (OSError, ValueError):
         return user
     moved = setting.get("dataBaseDir") if isinstance(setting, dict) else None

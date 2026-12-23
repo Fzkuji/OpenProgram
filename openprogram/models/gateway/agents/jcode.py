@@ -26,6 +26,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from openprogram.state.files.text_encoding import read_text
+
 from . import model_rows
 from .base import Agent, Field, Pick, Wiring, Write
 
@@ -97,7 +99,7 @@ def _wire(at: Wiring) -> list[Write]:
 
 def _as_tables(path: Path) -> bool:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
     except OSError:
         return False
     return re.search(r'(?m)^\s*\[\[\s*providers\s*\.\s*"?' + PROVIDER + r'"?\s*\.\s*models\s*\]\]', text) is not None

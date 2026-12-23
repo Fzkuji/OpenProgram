@@ -30,6 +30,6 @@ docs/reference/design/runtime/operations/worker-processes.html
 - **`index_refresh.py`** — The Worker's side of the search index and the conversation facts
 - **`jobs.py`** — The jobs the Utility host runs, and what its two sides must agree on
 - **`service.py`** — The Worker's side of the Utility host: the queue, the child and what routes call
-- **`upkeep.py`** — What the bulk process does for the conversations when nobody asks: convert the old ones, and keep the records in order
+- **`upkeep.py`** — What child processes do for the conversations: convert the old ones, and keep the records in order
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

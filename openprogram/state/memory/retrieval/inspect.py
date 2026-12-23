@@ -19,6 +19,7 @@ from typing import Any
 from ..management.transaction import TransactionError, workspace_revision
 from ..workspace_layout import is_internal_path
 from ..markdown import read_topic_tree
+from ..markdown.parser import read_topic_text
 from .fusion import CANDIDATE_MULTIPLIER, embedding_weight, fuse
 
 DERIVED_DIRS = ("timeline",)
@@ -229,7 +230,7 @@ def read_file(
         raise TransactionError(
             "INVALID_ARGUMENT", "file does not exist", path=str(path)
         )
-    text = target.read_text(encoding="utf-8", errors="replace")
+    text = read_topic_text(target, lossy=True)
     if block_id:
         content = _read_paragraph(memory_dir, target, text, block_id.lstrip("^"), str(path))
         mode = "block"
@@ -390,8 +391,8 @@ def grep(
         if normalized and not relative.startswith(normalized):
             continue
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = read_topic_text(path)
+        except (OSError, UnicodeError):
             continue
         for number, line in enumerate(text.splitlines(), start=1):
             if not pattern.search(line):
@@ -553,7 +554,7 @@ def _has_core(root) -> bool:
     from ..runtime.memory_guide import GUIDE_FILE, split
 
     try:
-        text = (root / GUIDE_FILE).read_text(encoding="utf-8")
+        text = read_topic_text(root / GUIDE_FILE, lossy=True)
     except OSError:
         text = ""
     return bool(split(text)[1]) or (root / "core.md").is_file()

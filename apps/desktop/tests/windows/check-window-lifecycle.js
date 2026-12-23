@@ -128,6 +128,70 @@ function checkSecondInstanceReusesGate() {
   assert.deepEqual(secondArgs, [["OpenProgram", "--open-session=s1"]]);
 }
 
+// A hidden Quick Entry or screenshot window is not the App's own window.
+function checkHiddenHelperWindowsAreNotTheApp() {
+  const shell = (platform) => {
+    const listeners = new Map();
+    const helper = { ...liveWin("overlay"), visible: false, isVisible() { return this.visible; } };
+    const main = { ...liveWin("main"), isVisible: () => true, closed: [], on(event, fn) { if (event === "closed") this.closed.push(fn); } };
+    const state = { app: [main], ensures: 0, order: [] };
+    const app = {
+      requestSingleInstanceLock: () => true,
+      on(event, fn) { listeners.set(event, fn); },
+      whenReady: () => Promise.resolve(),
+      quit() {},
+    };
+    registerSingleMainWindow({
+      app,
+      BrowserWindow: { getAllWindows: () => [main, helper], getFocusedWindow: () => helper },
+      ensureMainWindow: () => { state.ensures += 1; state.order.push("create"); },
+      onSecondInstance: () => { state.order.push("session"); },
+      appWindows: () => state.app,
+      platform,
+    });
+    return { listeners, helper, main, state };
+  };
+
+  const open = shell("win32");
+  open.listeners.get("second-instance")({}, []);
+  assert.equal(open.main.focused, true, "the App's own window is shown, not the focused helper");
+  assert.equal(open.helper.shown, undefined);
+
+  const closed = shell("win32");
+  closed.state.app = [];
+  closed.listeners.get("second-instance")({}, ["OpenProgram", "--open-session=s1"]);
+  assert.equal(closed.helper.shown, undefined, "a hidden helper stays hidden");
+  assert.deepEqual(closed.state.order, ["session", "create"], "the new window can start on the session asked for");
+
+  // Closing the last App window destroys what is hidden, so window-all-closed can fire.
+  for (const [visible, left, destroyed] of [[false, false, true], [true, false, false], [false, true, false]]) {
+    const { listeners, helper, main, state } = shell("win32");
+    listeners.get("browser-window-created")({}, main);
+    helper.visible = visible;
+    if (!left) { main.destroy(); state.app = []; }
+    for (const fn of main.closed) fn();
+    assert.equal(helper.isDestroyed(), destroyed, `visible ${visible}, App window left ${left}`);
+  }
+  assert.equal(shell("darwin").listeners.has("browser-window-created"), false, "macOS keeps running without a window");
+}
+
+async function checkActivateIgnoresHiddenHelperWindows() {
+  const listeners = new Map();
+  let ensures = 0;
+  registerSingleMainWindow({
+    app: { requestSingleInstanceLock: () => true, on(event, fn) { listeners.set(event, fn); }, whenReady: () => Promise.resolve() },
+    BrowserWindow: { getAllWindows: () => [liveWin("overlay")], getFocusedWindow: () => null },
+    ensureMainWindow: () => { ensures += 1; },
+    recoverErroredWindows: () => {},
+    appWindows: () => [],
+    platform: "darwin",
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ensures, 1);
+  listeners.get("activate")();
+  assert.equal(ensures, 2);
+}
+
 async function checkMacEnablesAccessibilityBeforeWindowCreation() {
   const calls = [];
   const app = {
@@ -231,6 +295,8 @@ Promise.resolve()
   .then(checkRecreateAfterDestroy)
   .then(() => { checkFocusExisting(); })
   .then(checkSecondInstanceReusesGate)
+  .then(() => { checkHiddenHelperWindowsAreNotTheApp(); })
+  .then(checkActivateIgnoresHiddenHelperWindows)
   .then(checkMacEnablesAccessibilityBeforeWindowCreation)
   .then(checkOtherPlatformsLeaveAccessibilityUnchanged)
   .then(() => { checkSecondaryInstanceQuits(); checkTrialInstanceTakesNoLock(); checkTrialStartsChromiumOnlyWhereAllowed(); })

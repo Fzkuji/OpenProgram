@@ -44,6 +44,9 @@ import time
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
+from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
+
 _GIT_TIMEOUT = 10
 #: The commands that compare every tracked file, on a busy machine.
 _SCAN_TIMEOUT = 30
@@ -146,12 +149,16 @@ def _env() -> dict[str, str]:
     return env
 
 
+def _run(argv: list[str], timeout: float, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    return run_with_deadline(
+        argv, cwd=cwd, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, env=_env(),
+    )
+
+
 def _git(cwd: str, *args: str, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
     try:
-        proc = subprocess.run(
-            ["git", "-C", cwd, *args],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=_env(),
-        )
+        proc = _run(["git", *LONG_PATH_OPTIONS, "-C", cwd, *args], timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, "", str(exc)
     return proc.returncode, proc.stdout, proc.stderr.strip()
@@ -163,10 +170,7 @@ def _read(cwd: str, *args: str, timeout: int = _SCAN_TIMEOUT) -> tuple[int, str,
     Raises :class:`_GitTimeout` when git does not finish.
     """
     try:
-        proc = subprocess.run(
-            ["git", "-C", cwd, *args],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=_env(),
-        )
+        proc = _run(["git", *LONG_PATH_OPTIONS, "-C", cwd, *args], timeout)
     except subprocess.TimeoutExpired as exc:
         raise _GitTimeout() from exc
     except OSError as exc:
@@ -397,10 +401,8 @@ def _open_pr(root: str, branch: str) -> Optional[dict[str, Any]]:
             return entry[1]
     pr: Optional[dict[str, Any]] = None
     try:
-        proc = subprocess.run(
-            [gh, "pr", "view", branch, "--json", "number,url,state,title,isDraft,statusCheckRollup"],
-            cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, env=_env(),
-        )
+        proc = _run(
+            [gh, "pr", "view", branch, "--json", "number,url,state,title,isDraft,statusCheckRollup"], 8, cwd=root)
     except (OSError, subprocess.TimeoutExpired):
         with _cache_lock:
             _pr_cache[key] = (now + _PR_CACHE_TTL_S, None)
@@ -668,6 +670,7 @@ def create_worktree(path: object, branch: object) -> dict[str, Any]:
             _git_ok(root, "worktree", "add", "--", str(target), name, timeout=120)
         else:
             _git_ok(root, "worktree", "add", "-b", name, "--", str(target), "HEAD", timeout=120)
+        keep_long_paths(str(target), lambda *args: _git(str(target), *args)[:2])
     return folder_status(_folder_in(str(target), prefix))
 
 
@@ -701,10 +704,8 @@ def create_pull_request(path: object, *, base: object = None) -> dict[str, Any]:
         raise FolderGitError(f"no commits ahead of {target}; commit your changes first")
     _git_ok(root, "push", "-u", "origin", "HEAD", timeout=_NETWORK_TIMEOUT)
     try:
-        proc = subprocess.run(
-            [gh, "pr", "create", "--fill", "--head", branch, "--base", target],
-            cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_NETWORK_TIMEOUT, env=_env(),
-        )
+        proc = _run(
+            [gh, "pr", "create", "--fill", "--head", branch, "--base", target], _NETWORK_TIMEOUT, cwd=root)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise FolderGitError(str(exc)) from exc
     if proc.returncode:

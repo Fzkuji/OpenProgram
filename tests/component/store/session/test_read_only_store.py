@@ -55,6 +55,8 @@ def _held(folder: Path) -> dict[str, str]:
             with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
                 tables = [table for table, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
                 found[name] = repr([db.execute(f'SELECT * FROM "{table}"').fetchall() for table in sorted(tables)])
+        elif os.name == "nt" and path.suffix == ".lock":
+            found[name] = "lock"    # who takes it writes a byte there
         elif not path.name.startswith("record.sqlite"):
             found[name] = "folder" if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()
     return found
@@ -99,8 +101,9 @@ def test_a_store_without_a_folder_writes_no_conversation_and_a_lost_catalog_is_m
     assert not [path for path in tmp_path.rglob("*") if path.name.startswith("record.sqlite")]
     owner = SessionStore(root)
     _turns(owner, "s")
-    close_all()
-    for path in Path(owner.catalog.path).parent.glob("catalog.sqlite*"):
+    folder = Path(owner.catalog.path).parent
+    close_all()     # Windows deletes no open file, and asking the store for its catalog opens it
+    for path in folder.glob("catalog.sqlite*"):
         path.unlink()
     before = _held(tmp_path)
     assert [row["id"] for row in SessionStore(root, read_only=True).list_sessions()] == ["s"]

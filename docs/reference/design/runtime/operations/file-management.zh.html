@@ -239,7 +239,7 @@
 <li>普通文件快照在读取前后比较描述符元数据，在打开前和读取后比较路径元数据。</li>
 <li>设备号和 inode 必须一致；来自不同操作系统 API 的元数据绝不当作同类比较。任何变化都中止发布。</li>
 <li>存储的模式取自路径观测。</li>
-<li>Windows 上的旧版迁移在刷新前以可写方式打开暂存文件，并保留源文件直到发布成功。</li>
+<li><a href="../session/conversation-record.zh.html#conversion">转换</a>旧版对话时，在 Windows 上先以可写方式打开复制的文件再刷新，旧文件夹最后移动。</li>
 </ul>
 <p>旧清单和 <code translate="no">blob_ref</code> 无需批量重写即可读取。丢失的历史不重建。系统崩溃和无视锁的外部程序可能需要手动恢复：保留证据，拒绝不确定的覆盖。</p>
 </details>
@@ -272,6 +272,7 @@
 <tr><th scope="row">历史周期</th><td>连续编辑间隔约五分钟。切换文档、结束编辑或恢复也会结束周期。重启读取记录，绝不读当前文件。</td></tr>
 <tr><th scope="row">富编辑器</th><td>与标签无关：视图隐藏时导出引擎继续存活，最新内容进入持久草稿后才释放。Office iframe 不因 React 重挂载或 DOM 移动而重建。重命名和恢复等待最终导出；失败保留编辑器和草稿。预览和编辑共用实例；历史实例不能写。重命名期间禁用编辑，成功后重新打开新路径。</td></tr>
 <tr><th scope="row">关闭</th><td>从不等待：标签立即关闭，格子保持挂载但不可见，直到导出保存完。原生编辑器只为它报告过的改动导出：关闭、刷新或替换一个没人改过的编辑器，都不会写文件。还没导出的修改先询问：保存、不保存或取消。</td></tr>
+<tr><th scope="row">中断的保存</th><td>保存时先给当前文件改名，再让新文件使用它的名字。如果保存中断，文档还停在改过的名字上，worker 启动时，或者打开、保存该文档及打开它的历史时，会改回原名。其他程序写进改名后文件的内容会保留。</td></tr>
 <tr><th scope="row">读不全的文件</th><td>引擎读文件时漏掉幻灯片或工作表，导出就只会写回它读到的部分。所以可写的 PPTX 或 XLSX 编辑器，要等打开时做的一次导出（只比较、不保留）列出的幻灯片或工作表和文件一样多，才绑定到文档（<code translate="no">apps/web/lib/documents/office-fidelity.ts</code>）。列出更少的不打开：报错并给出两个数目，文件保持原样。</td></tr>
 <tr><th scope="row">实测</th><td>ONLYOFFICE 把一份 python-pptx 写的 10 页演示读成 0 页，关闭时用空文件替换了原文件</td></tr>
 </tbody>
@@ -281,11 +282,13 @@
 <h2 id="journal">修改日志</h2>
 <p>每轮一个清单，由 <code translate="no">CheckpointStore</code>（<code translate="no">openprogram/state/store/snapshot/checkpoint/</code>）管理。每个文件条目：</p>
 <dl class="pairs">
-<dt><code translate="no">path</code>、<code translate="no">operation</code></dt><dd><code translate="no">create</code>、<code translate="no">modify</code>、<code translate="no">delete</code>、<code translate="no">rename</code></dd>
+<dt><code translate="no">path</code>、<code translate="no">operation</code></dt><dd><code translate="no">create</code>、<code translate="no">modify</code>、<code translate="no">delete</code>、<code translate="no">rename</code>。Windows 上按磁盘上的名称记录和比较路径，分隔符、大小写或 8.3 短名不同仍是同一个文件；文件删除后，按不区分大小写比较它的路径。macOS 上按给出的写法记录，比较时忽略 Unicode 形式；除非该卷区分大小写，否则也忽略大小写</dd>
 <dt><code translate="no">before</code>、<code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> 或 <code translate="no">{kind: "absent"}</code>。在已配对的电脑上，kind 是 <code translate="no">mesh_file</code> 和 <code translate="no">mesh_absent</code>。</dd>
 <dt><code translate="no">status</code></dt><dd>prepared、committed 或 aborted，带 <code translate="no">prepared_at</code>、<code translate="no">committed_at</code></dd>
 <dt><code translate="no">stats</code>、<code translate="no">diff_state</code></dt><dd>增删行数（换行符变了也算）、是否二进制；available、large、binary 或 timeout</dd>
 <dt><code translate="no">recoverability</code></dt><dd>exact、observed，或带 <code translate="no">unavailable_reason</code> 的 unavailable。<code translate="no">observed</code> 是无法确定由谁写入的变化：Shell 命令前后两次扫描的差异，或同一轮两次编辑之间发现的变化。</dd>
+<dt><code translate="no">found</code></dt><dd>同一轮里后一次写入开始时文件的摘要和大小；<code translate="no">before</code> 仍是第一次写入之前的状态</dd>
+<dt><code translate="no">folder_modes</code></dt><dd>仅 macOS 和 Linux 上被删除的文件：它在项目文件夹或命令运行的文件夹之下各级文件夹的权限</dd>
 <dt><code translate="no">mutation_sequence</code></dt><dd>持久且单调；多轮折叠用它，而不是 DAG 顺序</dd>
 </dl>
 <details>
@@ -322,11 +325,12 @@
 <tbody>
 <tr><th scope="row">解析谱系</th><td>从 HEAD 沿 predecessor 到目标非根用户轮次；子树只通过显式归属纳入</td><td>不在活动分支上：拒绝</td></tr>
 <tr><th scope="row">目标状态</th><td>每个发起一轮的 prompt 有一个 checkpoint：<code translate="no">&lt;conversation&gt;/file-undo/checkpoints/&lt;user_msg_id&gt;.json</code> 记录每个被跟踪路径的状态，内容在共享的 <code translate="no">blobs/&lt;sha256&gt;</code>。没列出的路径取其后第一次编辑前记录的状态。没有 checkpoint 的 prompt（旧会话、运行中插入的消息）在读取时折叠 journal，不改写数据。</td><td>捕获失败不阻塞工具，该路径记为 <code translate="no">unavailable</code>。没有可用备份的 prompt（<code translate="no">evicted</code>、<code translate="no">journal_gap</code>、<code translate="no">no_checkpoint</code>）对代码模式返回 <code translate="no">unavailable</code>，仅对话仍可用。</td></tr>
-<tr><th scope="row">计划行</th><td>每个目标和磁盘上的文件比较：<code translate="no">restore</code>、<code translate="no">delete</code> 或带原因的 <code translate="no">skip</code>，附 +A &minus;D（单文件 1 MiB，总预算 3 秒）。只恢复撤回轮次实际写入的路径。范围外的后续修改受保护，包括 Bash、手动、hunk Revert 和 Undo 的修改。规划不写任何东西，session 有 run 时也不跑崩溃恢复。</td><td>任一跳过行都会在修改前阻止整个代码恢复：<code translate="no">other_session</code>（目标状态读取之后，另一会话开始或完成过可信写入；读自 <code translate="no">mutation-locks/last-writers/</code> 下各会话最新写入的按路径索引）、<code translate="no">changed_since_edit</code>（文件已和记录的写入不一致，或这些写入之间夹有其他修改）、<code translate="no">unsafe_path</code>、<code translate="no">parent_missing</code>、<code translate="no">no_backup</code>、<code translate="no">changed_while_reading</code>。自有 job 运行中时以 <code translate="no">job_running</code> 阻止。</td></tr>
+<tr><th scope="row">计划行</th><td>每个目标和磁盘上的文件比较：<code translate="no">restore</code>、<code translate="no">delete</code> 或带原因的 <code translate="no">skip</code>，附 +A &minus;D（单文件 1 MiB，总预算 3 秒）。只恢复撤回轮次实际写入的路径。范围外的后续修改受保护，包括 Bash、手动、hunk Revert 和 Undo 的修改。规划不写任何东西，session 有 run 时也不跑崩溃恢复。文件所在的文件夹已不存在时，只要记录它时的上级文件夹（项目文件夹，或命令运行的文件夹）还在，就仍然列入计划，应用时创建中间缺少的文件夹，权限与文件消失时相同；没有记录权限的，只允许用户本人访问。</td><td>任一跳过行都会在修改前阻止整个代码恢复：<code translate="no">other_session</code>（目标状态读取之后，另一会话开始或完成过可信写入；读自 <code translate="no">mutation-locks/last-writers/</code> 下各会话最新写入的按路径索引）、<code translate="no">changed_since_edit</code>（文件已和记录的写入不一致，或这些写入之间夹有其他修改）、<code translate="no">unsafe_path</code>（链接、硬链接、其他类型的文件，或没有读取权限的文件）、<code translate="no">parent_missing</code>（项目文件夹也不存在，或文件记录在项目之外）、<code translate="no">no_backup</code>、<code translate="no">changed_while_reading</code>、<code translate="no">only_copy</code>（删除或覆盖它可能会去掉某个无法恢复的文件的最后一份内容）。自有 job 运行中时以 <code translate="no">job_running</code> 阻止。</td></tr>
 <tr><th scope="row">observed 路径</th><td>放在 <code translate="no">observed</code> 里返回，不属于操作，也不属于跳过行，文件保持原样。请求的 <code translate="no">restore_observed</code> 里列出的路径加入操作，因此也进入计划哈希。旧的 Shell 命令记录按 observed 处理。Undo 和 Revert 同样不动它们。<code translate="no">shell_gaps</code> 说明列表可能不完整：<code translate="no">scan_limit</code>（文件数超过<a href="#shell-scan">扫描</a>的覆盖范围）或 <code translate="no">background</code>（命令在扫描结束后仍在运行，<code translate="no">bash</code> 返回时扫描就结束）。依赖、缓存和构建文件夹不扫描，主目录下的隐藏文件夹、<code translate="no">Library</code> 和 <code translate="no">AppData</code> 也不扫描。</td><td>observed 行不会阻止计划。命令之前的内容<a href="#shell-scan">既没有保留也不在 Git 里</a>的行标为 <code translate="no">no_backup</code>，不能选择。</td></tr>
+<tr><th scope="row">被移动的文件</th><td>删除或覆盖被移动文件的行用 <code translate="no">restores</code> 写明它原来的路径，也就是提示发出时正好是这份内容的路径，不论它最后离开的是哪个路径。计划包含前者就一定包含后者，连续移动的文件依次类推。编辑工具自己写的副本、而原文件被命令删除时也一样。原文件被命令覆盖时，编辑工具的副本列在 <code translate="no">observed</code> 里，只随原文件的恢复一起删除。</td><td>无法回到原路径的被移动文件标为 <code translate="no">only_copy</code>，不能选择；与某个已消失且没有保存内容的文件同名的新文件，以及来源不明的文件（<code translate="no">moved_in</code>，之后改名也算）也一样。在之前的名称下被别人改过的文件标为 <code translate="no">changed_since_edit</code>。撤销一轮时，如果会删除或覆盖某个被命令删除或覆盖的文件的最后一份内容，结果为 <code translate="no">unavailable</code>。</td></tr>
 <tr><th scope="row">其他分支</th><td>checkpoint 记下属于它的轮次（<code translate="no">turn_ids</code>）；文件在某一轮第一次改它之前的状态，记在这一轮的 checkpoint 里。目标取范围内最早读到的那条记录。另一条 prompt 的轮次也写过的路径，取在那次写入之后、范围内自己第一次写入（轮次日志记录里的 <code translate="no">first_sequence</code>）之前最早读到的记录。已提交的回退撤回过的写入（其 intent 上的 <code translate="no">restores_through</code>）不计入。</td><td>那次写入晚于范围内自己的第一次写入，或两者之间没有读到过记录：<code translate="no">changed_since_edit</code>。见<a href="../execution/control.zh.html#branch-rewind">两个分支</a>。</td></tr>
 <tr><th scope="row">准备意图</th><td>占住 run 槽位，把每个计划路径的当前内容存成 blob，journal 没见过的变化也能回滚；持久化计划 id、预期 HEAD、前后镜像、模式、跳过行；幂等</td><td>在工作区锁内重建计划，hash 不同返回 <code translate="no">stale_plan</code>，零写入</td></tr>
-<tr><th scope="row">应用</th><td>工作区锁；持久化每个动作的状态；原子替换；摘要一致才删除</td><td>只有摘要仍等于本事务写入的值才回滚；否则 <code translate="no">recovery_required</code>，保留外部内容</td></tr>
+<tr><th scope="row">应用</th><td>工作区锁；持久化每个动作的状态；原子替换；摘要一致才删除。先逐个创建缺少的文件夹，每个都建在身份已核对的上级里，并记入意图；那时该位置已有文件夹或链接，恢复就停止。</td><td>本事务创建的文件夹为空时会删除。只有摘要仍等于本事务写入的值才回滚；否则 <code translate="no">recovery_required</code>，保留外部内容</td></tr>
 <tr><th scope="row">分支</th><td>用预期 HEAD 的 compare-and-set 移动当前分支。分支身份、撤回可见性和恢复元数据一起提交。首轮之前的目标使用持久 ROOT。</td><td>按意图恢复文件；源分支和活动分支不变</td></tr>
 <tr><th scope="row">收尾</th><td>追加事务和导航事件；不标记旧节点；推进 writer epoch，旧任务无法写回</td><td>启动时完成或回滚未结束的意图，绝不猜测</td></tr>
 </tbody>
@@ -339,11 +343,14 @@
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">覆盖范围</th><td>在 Git 检出里，凡是 Git 跟踪了文件的文件夹都覆盖，最多 100,000 个文件。其他位置 4,096 个文件和同样多的文件夹，离根目录近的优先；在检出里这个数另外计算，新建的文件夹排在 Git 忽略的文件夹之前。依赖、缓存和构建文件夹里只覆盖 Git 跟踪的文件</td></tr>
-<tr><th scope="row">新文件</th><td>只有第一次扫描本来能看到的位置才算。Git 开始跟踪不扫描的文件夹里的文件，或者文件夹变得可读，都不算新文件：否则撤销会删除它。取代链接位置写入的文件列为没有保存内容</td></tr>
+<tr><th scope="row">新文件</th><td>只有第一次扫描本来能看到的位置才算。Git 开始跟踪不扫描的文件夹里的文件，或者文件夹变得可读，都不算新文件：否则撤销会删除它。取代链接位置写入的文件列为没有保存内容。只有写法不同的路径是同一个文件，例如 macOS 或 Windows 上只改了大小写的名称</td></tr>
+<tr><th scope="row">移动的文件</th><td>某个文件如果是由另一个原有文件移动而来，无论移到新路径还是覆盖已有文件（先按设备、inode、大小和时间判断，再按内容判断），记录里写明原路径（<code translate="no">moved_from</code>）；位于新路径而原路径没有记录时，列为没有保存内容。原来的内容没有保留时，inode 相同或大小相同就算</td></tr>
+<tr><th scope="row">从别处移进来的文件</th><td>在 macOS 和 Linux 上，比命令更早、而第一次扫描没有看到的文件，是从别处移进来的（<code translate="no">moved_in</code>）；判断早晚用文件的创建时间，没有创建时间就用最后修改时间。保留了原文件时间的副本，在原文件还在时不算</td></tr>
 <tr><th scope="row">命令之前的内容</th><td>命令之前读取：不超过 512 KiB 的文件，最近修改的优先，共 4 MiB，Git 没有跟踪的文件另有 4 MiB。其他被跟踪的文件用它的 Git 对象，条件是命令之前的 index 记录的修改时间、变更时间、inode 和大小与文件当时的完全一致。带 <code translate="no">filter</code>、<code translate="no">ident</code> 或 <code translate="no">working-tree-encoding</code> 属性的文件除外，因为对象不是它们的内容</td></tr>
 <tr><th scope="row">Worker 里保留</th><td>stat、文件夹条目、内容和一份 index：所有工作区共 64 MiB，最久未用的先丢弃；每条命令也会丢弃 30 分钟没有用过的</td></tr>
 <tr><th scope="row">重新读取</th><td>stat 变了的文件，或在写入的同一个时钟刻度内读到的文件；时间变了的文件夹，或时间精度很低（如 FAT）的文件夹</td></tr>
 <tr><th scope="row">Git</th><td>只用读取命令：不加锁，不运行 hook、文件监视程序和 filter，不下载</td></tr>
+<tr><th scope="row">Windows</th><td>Git 在这里不记录 inode，变更时间的含义也不同，所以按修改时间和大小判断 index 是否一致。目录联接和链接一样不进入。内容只存在线上的文件（OneDrive）不读取，它的改动列为没有保存内容</td></tr>
 </tbody>
 </table>
 <p class="note">一条命令之后的扫描不当作下一条命令的起点：否则用户或其他轮次在两者之间写入的内容会算到下一条命令上。也没有命令按名称免扫描：权限规则不把 Shell 命令归为只读，猜错会丢失命令之前的内容。</p>

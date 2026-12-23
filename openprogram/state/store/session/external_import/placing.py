@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Optional
@@ -17,6 +18,10 @@ def _chat_folder(cwd: str) -> bool:
         home = Path.home().resolve()
         roots = [home / "Documents" / "Codex", home / "Library" / "Application Support" / "Claude",
                  Path(tempfile.gettempdir()).resolve(), Path("/private/tmp"), Path("/tmp").resolve()]
+        if os.name == "nt":     # the Claude app's data, also where it is installed as a package
+            local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+            roots += [Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming") / "Claude", local / "Claude-3p",
+                      *(local / "Packages").glob("*Claude_*")]
     except (OSError, RuntimeError):
         return True
     return any(target == root or root in target.parents for root in roots)

@@ -34,7 +34,9 @@ from typing import Any, Callable
 import uuid
 
 from openprogram.host._platform.process_ownership import no_window_creation_flags
-from openprogram.host.backend.base import Backend, RunResult, decode_maybe, running_on, spawned_on
+from openprogram.host.backend.base import (
+    Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, write_script,
+)
 
 
 _log = logging.getLogger(__name__)
@@ -710,9 +712,9 @@ class DockerBackend(Backend):
         if injected:
             env_map.update(injected)
         sub_env = {**os.environ, **env_map} if env_map else None
-        return subprocess.run(
-            self._argv(command, _container_path(cwd) if cwd else cwd, env_keys=tuple(sorted(env_map))),
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        return run_client(
+            *long_command(self._argv(command, _container_path(cwd) if cwd else cwd,
+                                     env_keys=tuple(sorted(env_map)))),
             timeout=timeout, creationflags=no_window_creation_flags(),
             env=sub_env,
         )
@@ -765,14 +767,17 @@ class DockerBackend(Backend):
                 raise RuntimeError(error)
             with _ready_lock:
                 _last_used[self.container] = time.time()
-        return {"args": self._argv(command, cwd)}
+        argv, script = long_command(self._argv(command, cwd))
+        return {"args": argv} if script is None else {"args": argv, "_stdin": script.decode("utf-8")}
 
     def spawn(self, command: str,
               cwd: str | None = None) -> subprocess.Popen:
         # A one-shot container is torn down with its client (--rm); a
         # session container keeps running and only this exec ends.
-        return spawned_on(self.machine_id, subprocess.Popen(
-            **self.spawn_spec(command, cwd=_container_path(cwd) if cwd else cwd),
+        spec = self.spawn_spec(command, cwd=_container_path(cwd) if cwd else cwd)
+        script = spec.pop("_stdin", None)
+        return write_script(spawned_on(self.machine_id, subprocess.Popen(
+            **spec,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -781,7 +786,7 @@ class DockerBackend(Backend):
             errors="replace",
             bufsize=1,
             creationflags=no_window_creation_flags(),
-        ))
+        )), script)
 
     def snapshot(
         self,

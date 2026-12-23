@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from .models import MemoryUnit
+from .parser import read_topic_text
 from .syntax import render_definition
 
 
@@ -11,7 +12,7 @@ def append_memory_unit(path: Path, unit: MemoryUnit) -> None:
     """Append one unit under its heading path without rewriting existing prose."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = read_topic_text(path) if path.exists() else ""
     if f"[^{unit.memory_id}]" in text:
         return
     lines = text.rstrip().splitlines()

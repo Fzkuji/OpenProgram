@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import time
 import tomllib
+from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
@@ -416,6 +417,12 @@ def test_native_login_and_resume_across_routing(homes, monkeypatch):
     base = f"http://127.0.0.1:{server.server_port}"
     monkeypatch.setattr(address, "worker_base_url", lambda stable=False: base)
     monkeypatch.setattr(codex_cli, "installed", lambda: True)
+    # -I takes the installed package, which in a worktree is that of another checkout.
+    python, isolated, launcher, *rest = codex_cli._program()
+    here = homes / "launch.py"
+    here.write_text(f"import runpy, sys\nsys.path[:0] = {[str(Path(codex_cli.__file__).parents[4])]!r}\n"
+                    f"runpy.run_path({launcher!r}, run_name='__main__')\n", encoding="utf-8")
+    monkeypatch.setattr(codex_cli, "_program", lambda: [python, isolated, str(here), *rest])
     monkeypatch.setenv("HOME", str(homes))
     profile = homes / ".profile"
     profile.touch()

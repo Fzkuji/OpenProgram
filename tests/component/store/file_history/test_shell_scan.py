@@ -18,7 +18,7 @@ from tests.unit.dag.test_rewind_observed import _observed, _rewind, _turn, work 
 def git(folder, *args):
     return subprocess.run(
         # One pack for all objects, and nothing forced to the disk.
-        ["git", "-C", str(folder), "-c", "core.fsync=none", "-c", "core.bigFileThreshold=1",
+        ["git", "-C", str(folder), "-c", "core.fsync=none", "-c", "core.bigFileThreshold=1", "-c", "core.autocrlf=false",
          "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
         check=True, capture_output=True, text=True).stdout
 
@@ -114,7 +114,7 @@ def _scan_and_keep(work):
 def test_after_a_change_only_the_changed_file_is_read(work, counted):
     _write(work, {f"{number}.py": f"{number}\n" for number in range(50)})
     _scan_and_keep(work)
-    (work / "7.py").write_text("changed\n")
+    (work / "7.py").write_bytes(b"changed\n")
     counted["open"] = 0
     scan = _scan_and_keep(work)
     assert counted["open"] == 1
@@ -174,7 +174,7 @@ def test_git_answers_only_for_the_content_the_file_really_had(work):
 
     def command():
         for name in ("crlf.crlf", "filtered.bin", "edited.txt", "copied.txt"):
-            (work / name).write_text("changed\n")
+            (work / name).write_bytes(b"changed\n")
 
     assert _changed(work, command, max_total_bytes=0) == (
         {"crlf.crlf": (b"one\r\ntwo\r\n", b"changed\n")}, ["copied.txt", "edited.txt", "filtered.bin"])

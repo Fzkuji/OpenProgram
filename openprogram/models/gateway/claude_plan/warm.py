@@ -91,7 +91,8 @@ def _run(args: list[str], cfg: Optional[Path], stdin: str, quiet_kept: bool) -> 
     exe = binary()
     if not exe:
         raise RuntimeError("Claude Code isn't installed on this computer")
-    from ..claude_code_port import command
+    from openprogram.host._platform.process_ownership import run_with_deadline
+    from ..claude_code_port import command, start_argv
     env = run_env(dict(os.environ), _picked_ttl(os.environ, cfg), cfg)
     if not quiet_kept:
         # without nonessential traffic /usage shows only a reading another
@@ -99,10 +100,14 @@ def _run(args: list[str], cfg: Optional[Path], stdin: str, quiet_kept: bool) -> 
         for name in QUIET_ENV:
             if not os.environ.get(name):
                 env.pop(name, None)
+    try:
+        argv = start_argv([*command(exe), *args], env)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     tmp = tempfile.mkdtemp(prefix="openprogram-claude-")
     try:
-        done = subprocess.run([*command(exe), *args], cwd=tmp, input=stdin, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", env=env, timeout=RUN_LONGEST)
+        done = run_with_deadline(argv, cwd=tmp, input=stdin, text=True, encoding="utf-8", errors="replace",
+                                 env=env, timeout=RUN_LONGEST)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return done.returncode, done.stdout, done.stderr

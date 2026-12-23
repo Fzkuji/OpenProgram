@@ -30,8 +30,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import hashlib
+import os
 import secrets
+import sys
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urlencode, urlparse, parse_qs
@@ -390,13 +393,10 @@ async def _start_callback_server(
         # let the manual-paste arm be the only option without saying
         # why the callback won't fire.
         await runner.cleanup()
+        reason = await asyncio.to_thread(_port_refused_reason, cfg.callback_port, e)
         raise RuntimeError(
             f"Can't bind {cfg.callback_bind_ip}:{cfg.callback_port} for the OAuth "
-            f"callback ({e.__class__.__name__}: {e}). Another process is "
-            f"already listening there — likely a stale `codex login` or "
-            f"`pi` process. Find it with "
-            f"`lsof -iTCP:{cfg.callback_port} -sTCP:LISTEN` and kill it, "
-            f"then retry."
+            f"callback ({e.__class__.__name__}: {e}). {reason}"
         ) from e
     actual_port = cfg.callback_port
     if actual_port == 0 and getattr(site, "_server", None) is not None:
@@ -404,6 +404,30 @@ async def _start_callback_server(
         if sockets:
             actual_port = int(sockets[0].getsockname()[1])
     return runner, code_future, actual_port
+
+
+def _port_refused_reason(port: int, error: OSError) -> str:
+    """Why ``port`` could not be bound and what to do, with commands this system has."""
+    from openprogram.host.worker.ports import describe_port_owner
+
+    windows = sys.platform == "win32"
+    owner = describe_port_owner(port)
+    if owner is not None and (os.getpid() in owner.pids or owner.kind == "openprogram"):
+        # The holder can be the Worker: ending it would stop every conversation and job.
+        holder = "" if os.getpid() in owner.pids else f" ({owner.detail})"
+        return (f"Another sign-in in OpenProgram is waiting on that port{holder}. Finish or cancel it in the App, "
+                "the Web UI or the terminal where it was started, then retry; a sign-in nobody finishes ends by "
+                "itself after a few minutes.")
+    if owner is not None:
+        end = "; ".join(f"`taskkill /PID {pid} /F`" if windows else f"`kill {pid}`" for pid in owner.pids)
+        return f"Another process is already listening there: {owner.detail}. End it with {end}, then retry."
+    if windows and error.errno == errno.EACCES:
+        # Hyper-V, WSL and Docker reserve port ranges that nothing listens on.
+        return ("Windows may have reserved that port; "
+                "`netsh interface ipv4 show excludedportrange protocol=tcp` lists the reserved ranges.")
+    find = f"netstat -ano -p TCP | findstr :{port}" if windows else f"lsof -iTCP:{port} -sTCP:LISTEN"
+    return ("Another process is already listening there — likely a stale `codex login` or "
+            f"`pi` process. Find it with `{find}` and end it, then retry.")
 
 
 async def _run_callback_server(cfg: PkceConfig, expected_state: str, on_ready=None) -> str:

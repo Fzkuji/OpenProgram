@@ -21,6 +21,7 @@ import threading
 from typing import Callable, Optional
 import logging
 
+from openprogram.host._platform.terminal import is_terminal
 from openprogram.runtime.agent.questions import ask_user_handler
 
 _log = logging.getLogger(__name__)
@@ -55,7 +56,7 @@ def has_ask_user_handler() -> bool:
     runtime = _current_runtime.get(None)
     if runtime is not None and runtime.can_ask():
         return True
-    if sys.stdin is not None and sys.stdin.isatty():
+    if is_terminal(sys.stdin):
         return True
     return False
 
@@ -109,7 +110,7 @@ def ask_user(question: str) -> Optional[str]:
         return answer
 
     # 3. 终端输入（交互模式最后兜底）
-    if sys.stdin is not None and sys.stdin.isatty():
+    if is_terminal(sys.stdin):
         try:
             answer = input(f"[follow-up] {question}\n> ")
         except EOFError:

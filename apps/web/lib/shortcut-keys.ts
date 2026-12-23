@@ -21,18 +21,23 @@ export function hasPrimaryModifier(event: ModifierEvent, mac = isMacPlatform()):
   return mac ? event.metaKey : event.ctrlKey;
 }
 
-const ELSEWHERE: Record<string, string> = { "⌘": "Ctrl", "⌥": "Alt", "⌃": "Ctrl" };
-const MAC_ONLY = /[⌘⌥⌃]/g;
+/** The Mac modifiers and their names elsewhere, in the order Windows writes them. */
+const ELSEWHERE: [glyphs: RegExp, name: string][] = [[/[⌘⌃]/, "Ctrl"], [/⌥/, "Alt"], [/⇧/, "Shift"]];
+
+function elsewhere(glyphs: string): string[] {
+  return ELSEWHERE.filter(([glyph]) => glyph.test(glyphs)).map(([, name]) => name);
+}
 
 /** Key caps for `data-tip-keys` (one cap per space-separated word):
  *  "⌘ Z" on macOS, "Ctrl Z" elsewhere. */
 export function platformKeyCaps(caps: string, mac = isMacPlatform()): string {
-  return mac ? caps : caps.replace(MAC_ONLY, (glyph) => ELSEWHERE[glyph]);
+  return mac ? caps : caps.replace(/[⌘⌥⌃⇧](?: [⌘⌥⌃⇧])*/g, (glyphs) => elsewhere(glyphs).join(" "));
 }
 
-/** A shortcut inside a sentence: "⌥Space" on macOS, "Alt+Space" elsewhere. */
+/** A shortcut inside a sentence: "⌥Space" on macOS, "Alt+Space" elsewhere;
+ *  "⇧⌘Z" is "Ctrl+Shift+Z". */
 export function platformKeys(keys: string, mac = isMacPlatform()): string {
-  return mac ? keys : keys.replace(MAC_ONLY, (glyph) => `${ELSEWHERE[glyph]}+`);
+  return mac ? keys : keys.replace(/[⌘⌥⌃⇧]+/g, (glyphs) => elsewhere(glyphs).map((name) => `${name}+`).join(""));
 }
 
 const never = () => () => undefined;

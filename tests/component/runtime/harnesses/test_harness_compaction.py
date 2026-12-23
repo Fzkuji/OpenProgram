@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from pathlib import Path
@@ -13,6 +12,7 @@ import pytest
 from openprogram.models.providers.types import Model
 from openprogram.runtime.conversation.turn_runtime import titles as title_module
 from openprogram.runtime.harnesses import handoff
+from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_codex_app_server.py")
 
@@ -56,9 +56,7 @@ def codex_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from openprogram.runtime.context.token_accounting.usage import UsageTracker
     from openprogram.state.store.session.session_store import SessionStore
 
-    binary = tmp_path / "codex"
-    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    binary.chmod(0o755)
+    binary = install(tmp_path / "codex", FAKE)
     log = tmp_path / "codex.log"
     scenario = tmp_path / "scenario.json"
     monkeypatch.setenv("OPENPROGRAM_CODEX_BINARY", str(binary))

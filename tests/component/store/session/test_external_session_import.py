@@ -1,6 +1,7 @@
 """Claude Code / Codex transcripts import as native sessions, idempotently."""
 import contextlib
 import json
+import os
 
 import pytest
 
@@ -640,3 +641,17 @@ def test_the_scan_cache_waits_for_who_is_writing_it(tmp_path):
         assert out == []
     reader.join(5)
     assert out == [{"a": {"offset": 1}}]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="where the Claude app keeps its data on Windows")
+def test_the_claude_apps_scratch_folders_are_no_projects_on_windows(tmp_path, monkeypatch):
+    from openprogram.state.store.session.external_import import placing
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path / "temp"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    package = tmp_path / "Local/Packages/Claude_x1/LocalCache/Roaming/Claude/sessions/1"
+    package.mkdir(parents=True)
+    for folder, scratch in ((tmp_path / "Roaming/Claude/sessions/1", True), (tmp_path / "Local/Claude-3p/1", True), (package, True),
+                            (tmp_path / "Roaming/Other", False), (tmp_path / "work", False)):
+        assert placing._chat_folder(str(folder)) is scratch, folder

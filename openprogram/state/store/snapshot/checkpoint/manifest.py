@@ -177,6 +177,11 @@ def commit(
     diff_state: str,
     mutation_sequence: int,
     recoverability: str | None = None,
+    workspace_root: str | None = None,
+    moved_from: str | None = None,
+    moved_in: bool = False,
+    folder_modes: dict[str, str] | None = None,
+    found: dict | None = None,
 ) -> None:
     value = load(manifest_path)
     entry = value.get("files", {}).get(backup_basename)
@@ -194,6 +199,17 @@ def commit(
     })
     if recoverability:
         entry["recoverability"] = recoverability
+    if workspace_root:
+        entry["workspace_root"] = workspace_root
+    if moved_from:
+        entry["moved_from"] = moved_from
+    if moved_in:
+        entry["moved_in"] = True
+    if found:
+        entry["found"] = found
+    if folder_modes:
+        # What the folders were first is nearest to the state before the turn.
+        entry["folder_modes"] = {**folder_modes, **(entry.get("folder_modes") or {})}
     value["version"] = 2
     save(manifest_path, value)
 
@@ -237,12 +253,17 @@ def entries(manifest_path: Path) -> list[tuple[str, dict]]:
     return list(load(manifest_path).get("files", {}).items())
 
 
-def mark_pending(manifest_path: Path, backup_basename: str) -> None:
-    """Retain the published receipt while a subsequent attempt is unfinished."""
+def mark_pending(manifest_path: Path, backup_basename: str, found: dict | None = None) -> None:
+    """Retain the published receipt while a subsequent attempt is unfinished.
+
+    ``found`` is what this attempt starts from; ``before`` stays what the turn started from.
+    """
     value = load(manifest_path)
     entry = value["files"][backup_basename]
-    if not entry.get("pending"):
+    if not entry.get("pending") or (found and entry.get("found") != found):
         entry["pending"] = True
+        if found:
+            entry["found"] = found
         save(manifest_path, value)
 
 

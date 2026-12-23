@@ -9,6 +9,7 @@ from .config import MemoryConfig, load_memory_config
 from .agent import (
     _record_trajectory, _run_agent, model_name, render_conversation, usage_label,
 )
+from ..markdown.parser import read_topic_text
 from ..prompts import (
     EXTRACT_MEMORY,
     EXTRACT_SYSTEM,
@@ -215,7 +216,7 @@ def _scope_text(memory_dir: Path, paths: list[str]) -> str:
     parts = []
     for path in paths:
         try:
-            text = (memory_dir / path).read_text(encoding="utf-8", errors="replace")
+            text = read_topic_text(memory_dir / path, lossy=True)
         except OSError:
             text = ""
         parts.append(f"{path}\n{text}")

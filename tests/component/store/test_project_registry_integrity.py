@@ -117,7 +117,7 @@ def test_two_processes_that_change_two_projects_lose_neither_change(state, tmp_p
                 registry.save({**found, "noted": [*found.get("noted", []), f"{tag}-{index}"]})
         """
     )
-    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(REPO_ROOT)}
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "PYTHONPATH": str(REPO_ROOT)}
     env.pop("OPENPROGRAM_PROFILE", None)
     children = [subprocess.Popen([sys.executable, "-c", script, own.id, shared.id, tag, "20"], cwd=REPO_ROOT, env=env)
                 for own, tag in ((a, "a"), (b, "b"))]

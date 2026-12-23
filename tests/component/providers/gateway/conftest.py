@@ -1,6 +1,7 @@
 """Shared fixtures of the gateway's outside-agent tests."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,24 @@ MODELS = [
     {"id": "openai/gpt-5", "provider": "openai", "name": "GPT-5", "context_window": None, "max_tokens": None,
      "vision": True, "reasoning": False, "thinking_levels": [], "default_thinking_level": None},
 ]
+
+
+@pytest.fixture(autouse=True)
+def windows_account(tmp_path, monkeypatch) -> None:
+    """No test reaches the person's own Windows folders or sees what this
+    computer has installed: connecting an agent writes below APPDATA and
+    LOCALAPPDATA, and its command is looked for on the registry's PATH, in
+    the AppX packages and in WSL."""
+    if sys.platform != "win32":
+        return
+    from openprogram.host._platform import tool_folders
+    from openprogram.models.gateway.agents import desktop_dirs, wsl
+    home = tmp_path / "home"
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    monkeypatch.setattr(tool_folders, "registry_path", lambda: [])
+    monkeypatch.setattr(desktop_dirs, "store_packages", lambda: [])
+    monkeypatch.setattr(wsl, "on", lambda: False)
 
 
 @pytest.fixture

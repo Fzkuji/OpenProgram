@@ -4,7 +4,7 @@
 // brings one, and the page stays empty while the click fetches the other.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { join, posix } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -15,7 +15,7 @@ const IMPORT = /\bimport\(\s*"((?:@\/|\.)[^"]+)"\s*\)(?!\.[A-Z])/g;
 function sources(folder) {
   return readdirSync(join(WEB, folder), { recursive: true })
     .filter((file) => /\.tsx?$/.test(file))
-    .map((file) => join(folder, file));
+    .map((file) => `${folder}/${file.replaceAll("\\", "/")}`);
 }
 
 // What is on demand in both places (the PDF viewer) has nothing read ahead to miss.
@@ -25,7 +25,7 @@ test("a component a route opens or the shell reads ahead is asked for by one mod
   const callers = new Map();
   for (const file of ["app", "components", "lib"].flatMap(sources)) {
     for (const [, name] of readFileSync(join(WEB, file), "utf8").matchAll(IMPORT)) {
-      const target = name.startsWith("@/") ? name.slice(2) : relative(WEB, join(WEB, dirname(file), name));
+      const target = name.startsWith("@/") ? name.slice(2) : posix.join(posix.dirname(file), name);
       if (!target.startsWith("components/")) continue;
       callers.set(target, (callers.get(target) ?? new Set()).add(file));
     }

@@ -4,6 +4,7 @@ from collections.abc import Iterator
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import cache
 import inspect
 from pathlib import Path
 import sys
@@ -24,12 +25,17 @@ def close_conversation_files() -> None:
         database.close_all()
 
 
+@cache
+def _is_unit_test(filename: str) -> bool:
+    return Path(filename).resolve().is_relative_to(UNIT_TESTS)
+
+
 def _called_directly_from_unit_test() -> bool:
     caller = inspect.currentframe()
     if caller is None or caller.f_back is None or caller.f_back.f_back is None:
         return False
-    path = Path(caller.f_back.f_back.f_code.co_filename).resolve()
-    return path.is_relative_to(UNIT_TESTS)
+    # Kept for each file: the look at its path is 400 calls, which a test that counts calls would count.
+    return _is_unit_test(caller.f_back.f_back.f_code.co_filename)
 
 
 @contextmanager

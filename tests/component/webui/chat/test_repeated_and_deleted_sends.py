@@ -358,6 +358,7 @@ def _stop_at_the_message(h, monkeypatch, send) -> None:
         with contextlib.suppress(_ProcessStopped):
             send()
     assert stopped
+    h.cut_off = True
     assert h.store.list_nonterminal(session_id=h.session_id) == []
 
 

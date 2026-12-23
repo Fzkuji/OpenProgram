@@ -40,14 +40,17 @@ import hashlib
 import json
 import logging
 import os
-import shutil
+import time
 from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 from typing import Iterable
 
-from openprogram.host._platform.filesystem import write_json_atomic
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, remove_file, remove_tree, resolved_path, write_json_atomic,
+)
 from openprogram.host._platform.locking import advisory_lock
 from openprogram.state.files import frontmatter as _h
+from openprogram.state.files.text_encoding import read_text, text_or_none
 
 _log = logging.getLogger(__name__)
 
@@ -162,14 +165,24 @@ def _bool(v) -> bool:
     return s in ("true", "yes", "1", "on")
 
 
-def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
+def skill_text(path: str | os.PathLike) -> str:
+    """The whole ``SKILL.md`` as the model reads it.
+
+    A skill's pin is computed from this text, so a file that is valid UTF-8
+    keeps its byte order mark in it.
+    """
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        # One file that is no text must not take the other skills away.
-        _log.warning("skill file cannot be read: %s", path, exc_info=True)
+        return Path(filesystem_path(path)).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return read_text(path)
+
+
+def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
+    # One file that is no text must not take the other skills away.
+    text = text_or_none(path, read=skill_text)
+    if text is None:
         return None
-    fm, body = _h.parse_frontmatter(text)
+    fm, body = _h.parse_frontmatter(text.removeprefix("\ufeff"))
     # Hierarchical name from directory layout relative to the source root.
     rel_dir = path.parent.relative_to(root)
     name = rel_dir.as_posix() if str(rel_dir) != "." else (fm.get("name") or path.parent.name)
@@ -224,8 +237,9 @@ _SKIPPED_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv
 
 
 def walk_skill_files(root: str | os.PathLike) -> Iterable[tuple[str, bool]]:
-    """``(directory, whether it holds a SKILL.md)`` for ``root`` and below."""
-    for folder, names, files in os.walk(root):
+    """``(directory, whether it holds a SKILL.md)`` for ``root`` and below,
+    past MAX_PATH on Windows too: the directories open as they are spelled."""
+    for folder, names, files in os.walk(deep_directory(root)):
         names[:] = [name for name in names if name not in _SKIPPED_DIRS]
         yield folder, "SKILL.md" in files
 
@@ -235,6 +249,22 @@ def walk_skill_files(root: str | os.PathLike) -> Iterable[tuple[str, bool]]:
 #: context breakdown and each skills request, and a source can hold hundreds
 #: of directories for a handful of skills.
 _walked: dict[tuple[str, str], tuple[dict[str, int], dict[str, tuple[int, int]], list[Skill]]] = {}
+
+
+#: The coarsest step of a file system's change times (FAT; NTFS and ext4 step
+#: by the system clock's tick). Two changes within one step leave one time.
+_TIME_STEP_NS = 2_000_000_000
+
+
+def change_time(info: os.stat_result) -> int:
+    """The change time a later look is compared with.
+
+    A time within one step of now can also be that of a change still to come,
+    so it is recorded as ``-1``, which no later look equals: the walk is
+    repeated until the time is old enough to tell.
+    """
+    changed = info.st_mtime_ns
+    return changed if abs(time.time_ns() - changed) > _TIME_STEP_NS else -1
 
 
 def _unchanged(directories: dict[str, int], files: dict[str, tuple[int, int]]) -> bool:
@@ -259,7 +289,7 @@ def _unchanged(directories: dict[str, int], files: dict[str, tuple[int, int]]) -
 def _inside(path: Path, folder: Path) -> bool:
     """Whether ``path`` is in ``folder`` once its links are followed."""
     try:
-        return path.resolve().is_relative_to(folder.resolve())
+        return Path(resolved_path(path)).is_relative_to(resolved_path(folder))
     except (OSError, RuntimeError):
         return False
 
@@ -274,7 +304,10 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
     The source is walked again only when a directory or a ``SKILL.md`` in it
     has changed since the last walk.
     """
-    if not root.exists() or not root.is_dir():
+    # Skills lie at any depth, past MAX_PATH on Windows too; each keeps the
+    # ordinary path the user and the model see.
+    top = deep_directory(root)
+    if not top.is_dir():
         return
     # A repository can hold links. One that leads out of the project would have
     # a turn walk any folder of this computer, or show any file as a skill.
@@ -287,9 +320,9 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
         directories: dict[str, int] = {}
         files: dict[str, tuple[int, int]] = {}
         found: list[Path] = []
-        for folder, holds_skill in walk_skill_files(root):
+        for folder, holds_skill in walk_skill_files(top):
             try:
-                directories[folder] = os.stat(folder).st_mtime_ns
+                directories[folder] = change_time(os.stat(folder))
             except OSError:
                 continue
             if holds_skill:
@@ -302,8 +335,8 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
                 seen = md.stat()
             except OSError:
                 continue
-            files[str(md)] = (seen.st_mtime_ns, seen.st_size)
-            skill = _parse_skill_md(md, source, root)
+            files[str(md)] = (change_time(seen), seen.st_size)
+            skill = _parse_skill_md(root / md.relative_to(top), source, root)
             if skill is not None:
                 skills.append(skill)
         known = _walked[key] = (directories, files, skills)
@@ -638,17 +671,17 @@ def delete_files(skill: Skill) -> None:
     """Remove ``skill`` from disk: its folder, or only its SKILL.md when that
     folder is a source's root or holds other skills, which stay."""
     md = Path(skill.path)
-    folder = md.parent
+    folder = deep_directory(md.parent)
     at_root = not folder.as_posix().endswith("/" + skill.name)
     if at_root or any(holds and Path(path) != folder for path, holds in walk_skill_files(folder)):
-        md.unlink(missing_ok=True)
+        remove_file(md, read_only=True)
     else:
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder, ignore_errors=True)
 
 
 def skill_resource_tree(skill: Skill) -> list[str]:
     """Return relative file paths under the skill dir, excluding SKILL.md itself."""
-    root = Path(skill.path).parent
+    root = deep_directory(Path(skill.path).parent)
     if not root.exists():
         return []
     out: list[str] = []

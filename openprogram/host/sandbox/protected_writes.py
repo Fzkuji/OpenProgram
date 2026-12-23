@@ -13,7 +13,9 @@ Three kinds of rule, applied on top of any policy:
 * names, anywhere: a file or folder with one of these names is never
   writable, in the project or in home (``**/.zshrc``);
 * home folders: whole trees under home that hold startup configuration
-  (``~/.ssh``, ``~/Library/LaunchAgents``, the OpenProgram state folders);
+  (``~/.ssh``, ``~/Library/LaunchAgents``, on Windows the Startup folder and
+  the folders PowerShell loads profiles and modules from, the OpenProgram
+  state folders);
   a writable root that sits inside one of them (a session worktree under
   ``~/.openprogram/worktrees``) stays writable, but the name rules still
   hold inside it;
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 
+import functools
 import glob
 import os
 
@@ -63,6 +66,42 @@ HOME_TREES: tuple[str, ...] = (
 )
 
 
+# On Windows: what runs at sign-in, and the profiles and modules PowerShell
+# loads when it starts.
+WINDOWS_STARTUP = os.path.join("Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+WINDOWS_POWERSHELL_TREES: tuple[str, ...] = ("WindowsPowerShell", "PowerShell")
+
+_CSIDL_DOCUMENTS = 0x05
+_CSIDL_STARTUP = 0x07
+
+
+@functools.cache
+def _windows_folder(csidl: int) -> str:
+    """Where Windows keeps one of the user's folders, or ``""``.
+
+    OneDrive and administrators move Documents; the folder need not exist.
+    """
+    try:
+        import ctypes
+
+        dont_verify = 0x4000
+        buffer = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, csidl | dont_verify, None, 0, buffer) == 0:
+            return buffer.value
+    except (AttributeError, OSError):
+        pass
+    return ""
+
+
+def _windows_trees(home: str) -> list[str]:
+    """The startup folders of Windows: where they are by default and where they are now."""
+    roaming = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+    documents = (os.path.join(home, "Documents"), _windows_folder(_CSIDL_DOCUMENTS))
+    trees = [os.path.join(roaming, WINDOWS_STARTUP), _windows_folder(_CSIDL_STARTUP)]
+    trees += [os.path.join(folder, name) for folder in documents if folder for name in WINDOWS_POWERSHELL_TREES]
+    return [tree for tree in trees if tree]
+
+
 def lifted(writable_roots) -> bool:
     """True when the policy already writes everywhere (an escalation)."""
     return "/" in tuple(writable_roots)
@@ -83,6 +122,8 @@ def home_trees() -> list[str]:
     """Absolute folders whose whole tree is write-protected."""
     home = os.path.expanduser("~")
     trees = [os.path.join(home, name) for name in HOME_TREES]
+    if os.name == "nt":
+        trees += _windows_trees(home)
     trees += _state_dirs()
     return list(dict.fromkeys(trees))
 
@@ -115,7 +156,17 @@ def name_globs() -> list[str]:
 
 
 def _inside(path: str, root: str) -> bool:
+    # One file has many spellings on Windows; elsewhere normcase changes nothing.
+    path, root = os.path.normcase(path), os.path.normcase(root)
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _without_stream(path: str) -> str:
+    """``path`` without the ``:stream`` that names a part of the same Windows file."""
+    if os.name != "nt":
+        return path
+    drive, tail = os.path.splitdrive(path)
+    return drive + tail.partition(":")[0]
 
 
 def nested_roots(roots: list[str]) -> list[str]:
@@ -150,7 +201,7 @@ def denial(target: str, cwd: str, roots: list[str]) -> str | None:
     """Why a direct write to ``target`` is refused, or None."""
     import re
     from openprogram.host.sandbox import _glob_to_regex, _regex_path
-    real = os.path.realpath(target)
+    real = _without_stream(os.path.realpath(target))
     nested = nested_roots(roots)
     for tree in home_trees():
         tree = os.path.realpath(tree)
@@ -160,8 +211,9 @@ def denial(target: str, cwd: str, roots: list[str]) -> str | None:
         if _inside(real, os.path.realpath(path)):
             return f"{path} runs or configures git outside the sandbox and is never writable"
     normalized = _regex_path(real)
+    flags = re.IGNORECASE if os.name == "nt" else 0
     for pattern in name_globs():
         regex = _glob_to_regex(pattern)
-        if regex and re.match(regex, normalized):
+        if regex and re.match(regex, normalized, flags):
             return f"{real} is read by tools outside the sandbox and is never writable"
     return None

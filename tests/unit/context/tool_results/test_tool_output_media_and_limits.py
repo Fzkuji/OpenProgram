@@ -52,10 +52,12 @@ def test_an_old_file_goes_and_a_young_one_stays(tmp_path):
 def test_nothing_goes_while_a_conversation_waits_for_its_conversion(tmp_path, monkeypatch):
     old = _old(_results(tmp_path) / "ccc.txt")
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
-    waits = [{"id": "s1"}]
-    assert tool_output_collection.collect_profile(lambda state: waits) == [] and old.exists()
-    waits.clear()
-    assert tool_output_collection.collect_profile(lambda state: waits) == [old]
+    log = tmp_path / "projects/default/chats/s1/main.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("")
+    assert tool_output_collection.collect_profile() == [] and old.exists()
+    log.unlink()
+    assert tool_output_collection.collect_profile() == [old]
 
 
 # --- media kept by content ------------------------------------------------

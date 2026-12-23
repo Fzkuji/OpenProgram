@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import base64
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -16,10 +17,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform.filesystem import deep_directory
+from openprogram.host._platform.filesystem import (
+    PRIVATE_DIRECTORY_MODE, deep_directory, filesystem_path, renamed_by_windows, resolved_path,
+)
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.store.snapshot.checkpoint.store import CheckpointStore
+
+_log = logging.getLogger(__name__)
 
 MAX_BYTES = 64 * 1024 * 1024
 GROUP_SECONDS = 300.0
@@ -54,7 +59,7 @@ def _relative(path: str) -> str:
     return candidate.as_posix()
 
 
-def resolve_document(project_id: str, relative: str) -> tuple[Path, str]:
+def resolve_document(project_id: str, relative: str, *, folder_may_be_gone: bool = False) -> tuple[Path, str]:
     relative = _relative(relative)
     project = _owner(project_id)
     from openprogram.state.store.project.location import bound_execution_state, refresh_project_location
@@ -70,14 +75,17 @@ def resolve_document(project_id: str, relative: str) -> tuple[Path, str]:
     root = Path(project.path).expanduser().resolve()
     if not root.is_dir():
         raise DocumentHistoryError("project location unavailable", "PROJECT_LOCATION_UNAVAILABLE")
+    # Such a path would name another file, and publishing it would create that one.
+    if renamed := renamed_by_windows(relative):
+        raise DocumentHistoryError(renamed, "INVALID_REQUEST")
     target = root
     for part in Path(relative).parts:
         target = target / part
-        if target.is_symlink():
+        if os.path.islink(filesystem_path(target)):
             raise DocumentHistoryError("linked document paths are not writable", "INVALID_REQUEST")
-    if not target.resolve().is_relative_to(root):
+    if not Path(resolved_path(target)).is_relative_to(root):
         raise DocumentHistoryError("path escapes project root", "INVALID_REQUEST")
-    if not target.parent.is_dir():
+    if not folder_may_be_gone and not os.path.isdir(filesystem_path(target.parent)):
         raise DocumentHistoryError("parent directory does not exist", "NOT_FOUND")
     return target, relative
 
@@ -186,7 +194,7 @@ class DocumentHistory:
                     raise
                 raise DocumentHistoryError("document history index is unavailable", "HISTORY_CORRUPT") from exc
             return
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.root.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         with registry_file_lock(self.root, "documents"):
             db = sqlite3.connect(self.root / "history.sqlite3", timeout=15.0)
             db.row_factory = sqlite3.Row
@@ -234,6 +242,7 @@ class DocumentHistory:
 
     @staticmethod
     def _read_bounded(path: Path) -> tuple[bytes, int]:
+        path = filesystem_path(path)
         try:
             info = os.lstat(path)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -274,6 +283,33 @@ class DocumentHistory:
                 "before_revision": _revision(first.get("before")),
                 "after_revision": _revision(last.get("after")) if last.get("status") == "committed" else None}
 
+    def put_back(self, project_id: str, relative: str) -> bool:
+        """Return a missing document an unfinished publication left moved aside; whether it came back."""
+        try:
+            target, relative = resolve_document(project_id, relative)
+            native = filesystem_path(target)
+            if os.path.lexists(native):
+                return False
+            self._store(project_id, relative).put_back_document(target)
+            return os.path.lexists(native)
+        except (DocumentHistoryError, OSError, ValueError):
+            _log.warning("could not look for an unfinished publication of %s", relative, exc_info=True)
+            return False
+
+    def put_back_unfinished(self) -> int:
+        """Return every document an unfinished publication left moved aside; how many came back.
+
+        Run when the worker starts: until then such a document is missing for
+        the owner and for every other program.
+        """
+        if self._rel is None and not (self.root / "history.sqlite3").is_file():
+            return 0
+        with self._database() as db:
+            rows = [(row["project_id"], row["path"]) for row in db.execute(
+                "SELECT DISTINCT project_id, path FROM operations WHERE result_json IS NULL OR result_json LIKE ?",
+                ('%"recovery_required"%',)).fetchall()]
+        return sum(self.put_back(project_id, path) for project_id, path in rows)
+
     def publish(self, project_id: str, relative: str, content: bytes, *, editor_id: str = "manual",
                 baseline_revision: str | None = None, idempotency_key: str | None = None,
                 expected_mtime: float | None = None, close: bool = False,
@@ -299,7 +335,10 @@ class DocumentHistory:
                 if existing["result_json"]:
                     return json.loads(existing["result_json"])
                 return self._operation_result(db, existing)
-            target, relative = resolve_document(project_id, relative)
+            # A version that is restored brings its folder back; a save does not.
+            target, relative = resolve_document(project_id, relative, folder_may_be_gone=restored_from is not None)
+            native = filesystem_path(target)
+            self._store(project_id, relative).put_back_document(target)
             # A fresh read is used only for grouping. CheckpointStore independently
             # checks the expected revision and captures the actual immutable before.
             try:
@@ -311,7 +350,8 @@ class DocumentHistory:
                 current_revision = "absent"
             if baseline_revision is not None and baseline_revision != current_revision:
                 raise DocumentHistoryError("baseline revision does not match", "CONFLICT")
-            if expected_mtime is not None and (not target.exists() or target.stat().st_mtime != expected_mtime):
+            if expected_mtime is not None and (
+                    not os.path.exists(native) or os.stat(native).st_mtime != expected_mtime):
                 raise DocumentHistoryError("document changed on disk", "CONFLICT")
             previous = db.execute("SELECT * FROM groups WHERE project_id=? AND path=? ORDER BY sequence DESC LIMIT 1",
                                   (project_id, relative)).fetchone()
@@ -338,6 +378,7 @@ class DocumentHistory:
                 self._store(project_id, relative).publish_document(
                     operation_id, str(target), str(source), expected_revision=current_revision,
                     expected_mtime=expected_mtime, fingerprint=fingerprint,
+                    make_below=str(target.parents[len(Path(relative).parts) - 1]) if restored_from else None,
                     metadata={"project_id": project_id, "path": relative, "actor": "user", "restored_from": restored_from})
             receipt = self._receipt(project_id, relative, operation_id)
             if same_group and receipt.get("status") == "committed":
@@ -444,7 +485,7 @@ class DocumentHistory:
     def backfill_project(self, project_id: str, *, limit: int = 20) -> dict:
         """Resume a bounded manifest batch over a captured project registry list."""
         _owner(project_id)
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.root.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         with registry_file_lock(self.root, "model-backfill-" + hashlib.sha256(project_id.encode()).hexdigest()):
             return self._backfill_project_locked(project_id, limit=limit)
 
@@ -555,6 +596,7 @@ class DocumentHistory:
         _owner(project_id)
         relative = _relative(relative)
         limit = max(1, min(int(limit), 100))
+        self.put_back(project_id, relative)
         index_state = self.backfill_project(project_id)
         offset = 0
         page = None

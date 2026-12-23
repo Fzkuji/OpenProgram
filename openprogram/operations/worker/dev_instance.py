@@ -27,7 +27,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
+from openprogram.host._platform import processes
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
 
 DEV_PROFILE = "dev"
 DEV_PORT = 18200
@@ -85,15 +87,7 @@ def dev_live_log_path() -> Path:
 
 
 def _pid_alive(pid: int) -> bool:
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    return not isinstance(pid, bool) and processes.process_alive(pid)
 
 
 def _upstream_ready(port: int) -> bool:
@@ -160,6 +154,9 @@ def live_ui_status() -> dict:
 def _kill_process_tree(pid: int | None, pgid: int | None) -> None:
     if pid is None or not _pid_alive(pid):
         return
+    if sys.platform == "win32":  # no process groups and no SIGKILL
+        processes.kill_process_tree(pid)
+        return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             if pgid and pgid > 0:
@@ -207,6 +204,7 @@ def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
         cwd=str(web_dir),
         capture_output=True,
         text=True,
+        encoding="utf-8", errors="replace",
     )
     if prep.returncode != 0:
         detail = ((prep.stderr or "") + "\n" + (prep.stdout or "")).strip()[-1000:]
@@ -229,7 +227,7 @@ def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
             stdin=subprocess.DEVNULL,
             stdout=log_handle,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **process_tree_popen_kwargs(),
         )
 
     deadline = time.monotonic() + timeout
@@ -249,7 +247,7 @@ def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
 
     try:
         pgid = os.getpgid(proc.pid)
-    except OSError:
+    except (AttributeError, OSError):  # Windows has no process groups
         pgid = None
 
     if not ready:
@@ -319,7 +317,7 @@ def source_repo() -> Path:
 
 def _git(repo: Path, *args: str, check: bool = True) -> str:
     result = subprocess.run(["git", "-C", str(repo), *args],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
     if check and result.returncode != 0:
         raise InstanceError(result.stderr.strip() or f"git {' '.join(args)} failed")
     return result.stdout.strip()
@@ -370,7 +368,8 @@ def auth_url(session_id: str | None = None) -> str:
     result = subprocess.run(
         [str(dev_python()), "-I", "-B", "-m", "openprogram", "web", "auth-url",
          "--base-url", f"http://127.0.0.1:{DEV_PORT}"],
-        capture_output=True, text=True, env={**os.environ, "OPENPROGRAM_PROFILE": DEV_PROFILE})
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env={**os.environ, "OPENPROGRAM_PROFILE": DEV_PROFILE})
     url = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
     if result.returncode != 0 or not url.startswith("http"):
         raise InstanceError(result.stderr.strip() or "the development instance gave no sign-in link; is it running?")
@@ -382,7 +381,7 @@ def auth_url(session_id: str | None = None) -> str:
 
 def _dev_app_running() -> bool:
     # The Worker's launchd job runs the same executable as Node, "OpenProgram -e ...".
-    pattern = f"^{DEV_APP_PATH}/Contents/MacOS/OpenProgram( --| [^-]|$)"
+    pattern = f"^{DEV_APP_PATH.as_posix()}/Contents/MacOS/OpenProgram( --| [^-]|$)"
     result = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
     return result.returncode == 0
 
@@ -661,11 +660,18 @@ def set_deploy_check(name: str, on: bool) -> dict[str, bool]:
     return checks
 
 
+def can_deploy() -> bool:
+    """The deploy script and the runtime it switches use POSIX paths and symbolic links."""
+    return sys.platform != "win32"
+
+
 def deploy_dev(ref: str = DEV_BRANCH, on_line: Callable[[str], None] | None = None) -> str:
     """Build ``ref`` into the development runtime and restart what it changed.
 
     ``on_line`` gets each line the build prints, instead of the terminal;
     :func:`last_deploy` then says what restarted."""
+    if not can_deploy():
+        raise InstanceError("deploying the development instance needs macOS or Linux")
     repo = source_repo()
     revision = _ref(repo, ref)
     if not revision:

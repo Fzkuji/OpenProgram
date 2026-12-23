@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.host.backend.base import RunResult
+from openprogram.host.backend.base import RunResult, long_command, run_client
 from openprogram.host.backend.docker import DockerBackend
 from openprogram.host.backend.local import LocalBackend
 from openprogram.host.backend.ssh import SshBackend
@@ -45,9 +45,8 @@ class _SshHere(SshBackend):
         self.home, self.shell = home, shell
 
     def _run(self, command, timeout, cwd):
-        proc = subprocess.run([self.shell, "-c", self._agent_command(command, cwd)],
-                              capture_output=True, text=True, timeout=timeout,
-                              env={**os.environ, "HOME": str(self.home)})
+        proc = run_client(*long_command([self.shell, "-c", self._agent_command(command, cwd)]),
+                          timeout=timeout, env={**os.environ, "HOME": str(self.home)})
         return RunResult(proc.returncode, proc.stdout, proc.stderr)
 
 
@@ -147,6 +146,26 @@ def test_a_python_program_on_an_ssh_host_removes_an_empty_folder(state):
     assert not (work / "empty").exists()
 
 
+def test_a_python_program_on_a_remote_host_cleans_up_its_temporary_directory(tmp_path):
+    # The shell shim is replaced by the system call, so this runs without a POSIX shell too.
+    program = (
+        "import os, subprocess, sys, tempfile, types\n"
+        "def shim(argv, **_options):\n"
+        "    sys.modules[os.name].rmdir(argv[-1])\n"
+        "    return types.SimpleNamespace(returncode=0, stderr='')\n"
+        "subprocess.run = shim\n"
+        "tempfile.TemporaryDirectory(dir='.').cleanup()\n"
+    )
+    env = {name: value for name, value in os.environ.items() if name != "OPENPROGRAM_DELETE_PYTHON"}
+    env.update({rd.TRASH_ENV: str(tmp_path / "trash"), rd.SHIMS_ENV: str(tmp_path / "bin"),
+                "PYTHONPATH": str(Path(rd.__file__).with_name("shims"))})
+    work = tmp_path / "work"
+    work.mkdir()
+    done = subprocess.run([sys.executable, "-c", program], env=env, cwd=work, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert os.listdir(work) == []
+
+
 def test_without_agent_work_an_ssh_command_is_left_alone(state):
     home = state / "home"
     (home / "work").mkdir(parents=True)
@@ -206,8 +225,8 @@ class _ContainerHere(DockerBackend):
     def _exec(self, command, timeout, cwd, *, injected=None):
         # ``injected``: the secrets the container would get as ``-e`` variables.
         env = {**os.environ, **injected} if injected else None
-        return subprocess.run(["sh", "-c", self._argv(command, cwd)[-1]], cwd=cwd,
-                              capture_output=True, text=True, timeout=timeout, env=env)
+        return run_client(*long_command(["sh", "-c", self._argv(command, cwd)[-1]]), cwd=cwd,
+                          timeout=timeout, env=env)
 
 
 def test_a_containers_trash_lists_here_and_restores_inside_the_container(state, monkeypatch):

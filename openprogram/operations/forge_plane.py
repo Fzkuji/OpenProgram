@@ -12,6 +12,7 @@ import subprocess
 import threading
 from typing import Any, Callable, Mapping
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host.security.webhook_signatures import verify_provider_signature
 from openprogram.operations.forge import (
     GitHubAppClient,
@@ -111,10 +112,10 @@ def _lower_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 
 def _run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    return run_with_deadline(
         ["git", *args],
         cwd=str(cwd),
-        capture_output=True,
+        encoding="utf-8", errors="replace",
         text=True,
         timeout=30.0,
     )

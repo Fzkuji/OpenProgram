@@ -104,13 +104,13 @@ export function dropHistoryWindow(id: string): void {
  *  nothing of them can have changed unseen, so
  *  opening a conversation again does not page them in again; true then,
  *  and the view's rows are the window's, not only the page's. */
-export function seedTurnWindow(id: string, turns: WireTurn[], window: TurnWindow): boolean {
+export function seedTurnWindow(id: string, turns: WireTurn[], page: TurnWindow): boolean {
   const held = windows.get(id);
   windows.delete(id);
   const renewed = !!held && holdsHistoryWindow(useSessionHistory.getState().pages[id])
-    && (window.joins || isKeptCurrent(id)) && held.renewLatest(turns, window);
+    && (page.joins || isKeptCurrent(id)) && held.renewLatest(turns, page);
   const historyWindow = renewed ? held! : new HistoryWindow();
-  if (!renewed) historyWindow.addTurns(turns, window, 'latest');
+  if (!renewed) historyWindow.addTurns(turns, page, 'latest');
   windows.set(id, historyWindow);
   trimHistoryWindows(id);
   return renewed;

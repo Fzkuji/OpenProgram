@@ -14,6 +14,7 @@ from scripts.docs_site.governance import content_checks, format_checks, impact, 
 from scripts.docs_site.governance.claims import _removed_cli_tokens
 from scripts.docs_site.governance.model import Corpus, Page, Scope
 from scripts.docs_site.governance.references import ParserChange, parser_change, read_page, verify_command
+from tests.support.copies import copy_checkouts, prepared
 
 TOPS = frozenset({"openprogram", "scripts"})
 HEAD = '<title>T</title>\n<meta name="description" content="d">\n<h1>T</h1>\n'
@@ -31,14 +32,19 @@ def write(root: Path, files: dict[str, str]) -> None:
         (root / name).write_text(text, encoding="utf-8")
 
 
-@pytest.fixture
-def repo(tmp_path, monkeypatch):
-    root = tmp_path / "repo"
+def _build_repo(folder: Path) -> None:
+    root = folder / "repo"
     root.mkdir()
     git(root, "init", "-q", "-b", "dev")
     write(root, {"docs/start/a.html": HEAD + "<p>x</p>\n", "docs/start/a.zh.html": ZH + "<p>丙</p>\n", "code.py": ""})
     git(root, "add", "-A")
     git(root, "commit", "-qm", "x")
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    copy_checkouts(prepared(_build_repo)[0], tmp_path)
+    root = tmp_path / "repo"
     monkeypatch.setattr(nav, "TAB_SECTIONS", {"start": [("S", "甲", ["start/a.html"])]})
     monkeypatch.setattr(policy, "PROTOTYPE_PAGES", frozenset())
     monkeypatch.setattr(entry, "default_checks", lambda: [format_checks.check])

@@ -25,7 +25,7 @@ import threading
 import uuid
 
 from . import catalog_store
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import is_directory_link, renamed_by_windows, replace_file
 from openprogram.host.security import http_proxy
 
 ID = re.compile(r"[a-z][a-z0-9._-]{0,95}\Z")
@@ -52,8 +52,12 @@ def home() -> Path:
 
 
 def contained(root: Path, relative: str) -> Path:
+    """``relative`` resolved inside ``root``; ``ValueError`` when it leads out of it
+    or Windows would open another file by that name (``a`` for ``a.``)."""
     if not isinstance(relative, str) or not relative or "\\" in relative or Path(relative).is_absolute():
         raise ValueError("expected a relative package path")
+    if renamed := renamed_by_windows(relative):
+        raise ValueError(renamed)
     path = (root / relative).resolve()
     if not path.is_relative_to(root.resolve()):
         raise ValueError("path escapes application directory")
@@ -64,7 +68,8 @@ def write_project_file(project: str | Path, relative: str, content: str | bytes)
     """Write ``content`` to ``relative`` inside the project, atomically.
 
     Refuses an absolute path, a path that resolves (symbolic links
-    included) outside the project root, and any path into ``.git``.
+    included) outside the project root, a name Windows would change,
+    and any path into ``.git``.
     The file is written beside its target and renamed over it, so a
     reader never sees a partial file.
     """
@@ -188,7 +193,7 @@ def _walk(root: Path):
     for folder, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
         for name in dirs + files:
-            if (Path(folder) / name).is_symlink():
+            if is_directory_link(os.path.join(folder, name)):
                 raise ValueError("application packages cannot contain symlinks")
         for name in sorted(files):
             if name.endswith((".pyc", ".pyo")):
@@ -197,7 +202,7 @@ def _walk(root: Path):
 
 
 def check_tree(root: Path) -> None:
-    """Refuse a package with symlinks, special files or more than 100 MiB."""
+    """Refuse a package with links (Windows junctions included), special files or more than 100 MiB."""
     size = 0
     for path in _walk(root):
         if not path.is_file():
@@ -241,7 +246,7 @@ def _stamp_folder(folder: str, prefix: str, rows: list) -> None:
             is_folder = entry.is_dir()
             if is_folder and entry.name in IGNORED_DIRS:
                 continue
-            if entry.is_symlink():
+            if entry.is_symlink() or (is_folder and is_directory_link(entry.path)):
                 raise ValueError("application packages cannot contain symlinks")
             (folders if is_folder else files).append(entry)
     for entry in sorted(files, key=lambda item: item.name):
@@ -439,13 +444,20 @@ def write_host_path_file(location: Path, paths: list[str]) -> Path:
 
     The reader of a ``.pth`` file is the interpreter's ``site`` module, not
     this product. The first releases of Python 3.12 decode it in the locale
-    encoding only; later ones try UTF-8 and then the locale. The locale encoding is the one
-    every supported version reads, so a host path with a non-ASCII user name
-    survives on a GBK or cp1252 Windows.
+    encoding only; later ones try UTF-8 and then the locale. The file is ASCII,
+    which every supported version reads the same under any code page, also one
+    that has no form for the characters of a user name.
     """
     target = location / "openprogram-host.pth"
-    target.write_text("\n".join(paths) + "\n", encoding="locale")
+    target.write_text(_host_path_lines(paths), encoding="ascii")
     return target
+
+
+def _host_path_lines(paths: list[str]) -> str:
+    """The ``.pth`` file's text: a line per path, which for a non-ASCII path is
+    the ``import`` line ``site`` runs, with the path in ``\\u`` escapes."""
+    return "".join(
+        f"{path if path.isascii() else f'import sys; sys.path.append({path!a})'}\n" for path in paths)
 
 
 def _environment_site_packages(environment: Path) -> list[Path]:
@@ -457,13 +469,13 @@ def _environment_site_packages(environment: Path) -> list[Path]:
 def _sync_host_path_files(environment: Path) -> None:
     """Keep the host's site-packages current across code-layer updates."""
     paths = site.getsitepackages()
-    expected = "\n".join(paths) + "\n"
+    expected = _host_path_lines(paths)
     for location in _environment_site_packages(environment):
         if not location.is_dir():
             continue
         target = location / "openprogram-host.pth"
         try:
-            if target.is_file() and target.read_text(encoding="locale") == expected:
+            if target.is_file() and target.read_text(encoding="ascii") == expected:
                 continue
         except (OSError, UnicodeDecodeError):
             pass
@@ -571,7 +583,7 @@ def check_backend(root: Path, definition: dict) -> None:
     probe_env["PYTHONPATH"] = str(Path(openprogram.__file__).resolve().parent.parent)
     probe_env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
-        subprocess.run([str(executable), "-c", probe, str(root), definition["backend"]["entry"], json.dumps(list(definition["operations"]))],
+        subprocess.run([str(executable), "-X", "utf8", "-c", probe, str(root), definition["backend"]["entry"], json.dumps(list(definition["operations"]))],
                        check=True, capture_output=True, timeout=30, env=probe_env, cwd=str(root))
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise ValueError("application backend failed its import/operation check") from exc

@@ -298,10 +298,7 @@ def _sync_claude_code(target: Target, archived: bool, *,
 
 def _dsh_locked(home: Path, session_id: str) -> bool:
     """Return True if any ``session.lock`` for ``session_id`` under ``home/sessions`` is held."""
-    try:
-        import fcntl
-    except ImportError:
-        return False
+    from openprogram.host._platform import locking
     for lock_path in (home / "sessions").glob(f"*/{session_id}/session.lock"):
         try:
             fd = os.open(lock_path, os.O_RDONLY)
@@ -309,10 +306,10 @@ def _dsh_locked(home: Path, session_id: str) -> bool:
             continue
         try:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locking.whole_file_flock(fd, locking.LOCK_EX | locking.LOCK_NB)
             except OSError:
                 return True
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            locking.whole_file_flock(fd, locking.LOCK_UN)
         finally:
             os.close(fd)
     return False

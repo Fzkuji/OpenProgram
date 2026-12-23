@@ -54,6 +54,23 @@ def test_call_snapshot_and_next_call_refresh(permissions):
     assert tool._interaction_manifest("next", {"command":"echo test"}) is not None
     assert request.permission_mode == "ask"
 
+@pytest.mark.parametrize("isolation, warned", [("host", True), ("os_sandbox", False)])
+def test_the_card_for_code_says_when_no_sandbox_holds_it(permissions, monkeypatch, isolation, warned):
+    monkeypatch.setattr("openprogram.host.sandbox.code_isolation", lambda: isolation)
+    request = TurnRequest(session_id="one", user_text="test", agent_id="main", source="web",
+        permission_mode="ask", **permissions[1])
+    async def execute(*args):
+        return AgentToolResult(content=[], details={})
+    tool = wrap_with_approval(AgentTool(name="ptc_execute", label="", description="",
+        parameters={"type":"object"}, execute=execute), request, lambda event: None)
+    card = tool._interaction_manifest("ask", {"code": "return 1"})
+    assert ("all your permissions" in card["request_metadata"].get("reason", "")) is warned
+    # The terminal UI and the chat channels show the detail, not the reason.
+    assert card["detail"].startswith("There is no sandbox") is warned
+    assert "return 1" in card["detail"]
+    from openprogram.interfaces.channels.inbound._question_bridge import _render_question
+    assert ("all your permissions" in _render_question({**card, "id": "q"})) is warned
+
 @pytest.mark.parametrize("source,session,other_owner", [("agent_spawn", "one", False), ("web", "two", False), ("web", "one", True)])
 def test_no_cross_source_session_or_principal_override(permissions, source, session, other_owner):
     from openprogram.runtime.permissions import current_permission_request

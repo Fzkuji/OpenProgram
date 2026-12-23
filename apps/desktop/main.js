@@ -110,6 +110,7 @@ const {
 } = require("./main/windows/window-state");
 const {
   createMainWindowGate,
+  focusExistingWindow,
   registerSingleMainWindow,
 } = require("./main/windows/window-lifecycle");
 const trialSandbox = require("./main/self-update/trial-sandbox");
@@ -183,10 +184,18 @@ function applyPendingOpenSession(ctx, startUrl) {
   return startUrl;
 }
 
+// The main window and the torn-off ones, without the helper windows
+// (Quick Entry, screenshot overlays) that `BrowserWindow.getAllWindows()` holds too.
+function appWindows() {
+  return [...windows.values()].map((ctx) => ctx.win).filter((win) => !win.isDestroyed());
+}
+
 function openSessionInMainWindow(sessionId) {
   if (!sessionId || !OPEN_SESSION_ID.test(sessionId)) return;
-  const win = windows.get("main")?.win || BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
-  if (win && !win.isDestroyed() && !isErrorPageUrl(win.webContents.getURL?.())) {
+  const win = windows.get("main")?.win || appWindows()[0];
+  // A window still without an address takes the session with its start URL.
+  const url = win && !win.isDestroyed() ? win.webContents.getURL() : "";
+  if (url && !isErrorPageUrl(url)) {
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -763,7 +772,7 @@ function registerAttentionIpc() {
     openSession: (senderId, sessionId) => {
       const win = BrowserWindow.getAllWindows().find((candidate) =>
         !candidate.isDestroyed() && candidate.webContents.id === senderId,
-      ) || BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
+      ) || appWindows()[0];
       if (!win) return;
       if (win.isMinimized()) win.restore();
       win.show();
@@ -2407,6 +2416,7 @@ function registerWebTabIpc() {
           history: historyMerge,
           bookmarks: result.bookmarks,
           cookies: result.cookies,
+          failed: result.failed,
         };
       } catch (error) {
         return { ok: false, error: error?.code || "import_failed" };
@@ -3064,14 +3074,9 @@ async function createWindow(options = {}) {
 function registerFileDirectoryListing() {
   const { protocol, session, net } = require("electron");
   const url = require("url");
+  const { directoryListingHtml } = require("./main/files/directory-listing");
   const passthrough = (request) =>
     net.fetch(request.url, { bypassCustomProtocolHandlers: true });
-  const escapeHtml = (s) =>
-    s
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
   const formatSize = (bytes) => {
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -3097,27 +3102,13 @@ function registerFileDirectoryListing() {
           return [entry, ""]; /* unreadable entry — show without size */
         }
       })));
-      const row = (entry) => {
-        const isDir = entry.isDirectory();
-        const href = encodeURI(
-          url.pathToFileURL(path.join(dirPath, entry.name)).href + (isDir ? "/" : ""),
-        );
-        const size = isDir ? "" : sizes.get(entry) || "";
-        return `<li><a href="${href}">${escapeHtml(entry.name)}${isDir ? "/" : ""}</a><span class="size">${size}</span></li>`;
-      };
-      const parent = path.dirname(dirPath);
-      const parentRow =
-        parent !== dirPath
-          ? `<li><a href="${encodeURI(url.pathToFileURL(parent).href + "/")}">..</a><span class="size"></span></li>`
-          : "";
-      const listingHtml = `<!doctype html>
-<meta charset="utf-8">
-<title>${escapeHtml(dirPath)}</title>
-<style>
-${themeChrome.directoryListingCss(currentChrome)}
-</style>
-<h1>${escapeHtml(dirPath)}</h1>
-<ul>${parentRow}${dirs.map(row).join("")}${files.map(row).join("")}</ul>`;
+      const listingHtml = directoryListingHtml(
+        dirPath,
+        [...dirs, ...files].map((entry) => ({
+          name: entry.name, isDirectory: entry.isDirectory(), size: sizes.get(entry) || "",
+        })),
+        themeChrome.directoryListingCss(currentChrome),
+      );
       return new Response(listingHtml, {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
@@ -3251,6 +3242,7 @@ function initDeferredDesktopServices() {
       uiOrigin: overlayUiOrigin, ownsPage,
       onCloseSession: stopLiveControlSession,
       ensureMainWindow: () => ensureMainWindow(),
+      deliver: (...message) => quickEntry.deliver(...message),
       targetWindow: () => focusedContext()?.win
         || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
     });
@@ -3351,6 +3343,7 @@ const registerMainWindow = () => registerSingleMainWindow({
     await reopenSessionWindows();
   },
   recoverErroredWindows,
+  appWindows,
   onSecondInstance: (argv) => {
     const sid = parseOpenSessionArg(argv);
     if (sid) openSessionInMainWindow(sid);
@@ -3431,6 +3424,13 @@ const registerMainWindow = () => registerSingleMainWindow({
 // "Stop background" stops the worker the way switching versions does, then
 // quits, because the App's windows would otherwise start it again.
 let workerTray = null;
+function showMainWindow() {
+  const ctx = windows.get("main");
+  // One still loading shows itself with its first frame.
+  if (ctx?.readyToShow) focusExistingWindow(ctx.win);
+  else void ensureMainWindow();
+}
+
 function createBackgroundTray() {
   if (workerTray) return;
   const electron = require("electron");
@@ -3438,19 +3438,16 @@ function createBackgroundTray() {
     Tray: electron.Tray,
     Menu,
     nativeImage: electron.nativeImage,
+    nativeTheme: electron.nativeTheme,
     iconRoot: path.join(__dirname, "main", "worker", "tray"),
     probe: async () => ({ running: await probe(HEALTH_URL, 1000) }),
-    open: () => { void ensureMainWindow(); },
+    open: showMainWindow,
     screenshot: () => { void screenshots?.start(); },
     screenshotAccelerator: () => keybindings.accelerator("app.screenshot"),
     liveControl: process.platform === "darwin" ? () => {
-      void Promise.resolve(ensureMainWindow()).then((win) => {
-        if (!win || win.isDestroyed?.()) return;
-        if (win.isMinimized?.()) win.restore();
-        win.show?.();
-        win.focus?.();
-        win.webContents?.send?.("live-control:toggle-inline");
-      }, () => {});
+      void Promise.resolve(ensureMainWindow())
+        .then((context) => quickEntry?.deliver(context?.win, "live-control:toggle-inline"))
+        .catch(() => {});
     } : undefined,
     stop: async () => {
       invalidateWorkerStartUrlCache();

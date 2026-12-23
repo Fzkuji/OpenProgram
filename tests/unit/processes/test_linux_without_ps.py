@@ -66,7 +66,7 @@ def test_process_identity_on_linux_reads_proc_not_ps(monkeypatch):
 def test_linux_identities_recorded_as_ps_text_keep_matching(monkeypatch):
     # Written while Linux still recorded what `ps -o lstart=` prints:
     # the same seconds (btime + starttime ticks // CLK_TCK), ctime layout.
-    monkeypatch.setattr(platform_processes._os, "sysconf", lambda name: 100)
+    monkeypatch.setattr(platform_processes._os, "sysconf", lambda name: 100, raising=False)
     monkeypatch.setattr("builtins.open", lambda *_a, **_k: io.StringIO("cpu  1 2 3\nbtime 1793491200\nprocesses 9\n"))
     # 1793491200 is Sun Nov  1 00:00:00 2026 UTC; 12399 ticks is 123 s.
     assert platform_processes.same_start("Sun Nov  1 00:02:03 2026", "proc:12399:boot")

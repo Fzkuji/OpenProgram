@@ -252,6 +252,7 @@ def real_agent_chat(tmp_path, monkeypatch):
         register_api_provider,
     )
     from openprogram.models.providers.types import Model
+    from openprogram.runtime.conversation import run_control
     from openprogram.runtime.conversation.production_driver import AgentProductionDriver
 
     store = ExecutionStore(tmp_path / "execution.sqlite3")
@@ -366,6 +367,7 @@ def real_agent_chat(tmp_path, monkeypatch):
         activation_errors=activation_errors,
         registry=registry,
         execution_id=None,
+        cut_off=False,  # the test ended a turn as a killed process does: it never says that it is over
     )
     try:
         yield harness
@@ -374,7 +376,9 @@ def real_agent_chat(tmp_path, monkeypatch):
         for gate in tools.release.values():
             gate.set()
         deadline = time.monotonic() + 30.0
-        while time.monotonic() < deadline and server._is_run_active(session_id):
+        # A turn that a stopping Worker leaves to the next one does not end here either.
+        while not (harness.cut_off or run_control.is_worker_stopping()) and server._is_run_active(session_id):
+            assert time.monotonic() < deadline, "a turn of this test never ended"
             threading.Event().wait(0.01)
         with server._running_tasks_lock:
             running = server._running_tasks.get(session_id)
@@ -1690,9 +1694,12 @@ def test_cancel_resumed_local_shell_reaps_child_and_finalizes_chat(
     )
     started = tmp_path / "started"
     delayed = tmp_path / "delayed"
+    # The chat ends well before the command would by itself. Ending a tree of
+    # processes takes Windows longer when the computer is busy.
+    command_seconds, stop_seconds = (10, 8.0) if sys.platform == "win32" else (3, 2.0)
     script = (
         f"from pathlib import Path; import time; Path({str(started)!r}).touch(); "
-        f"time.sleep(3); Path({str(delayed)!r}).touch()"
+        f"time.sleep({command_seconds}); Path({str(delayed)!r}).touch()"
     )
     command = f"{shlex.quote(sys.executable)} -c {shlex.quote(script)}"
     monkeypatch.setattr(
@@ -1723,7 +1730,7 @@ def test_cancel_resumed_local_shell_reaps_child_and_finalizes_chat(
     _command(real_agent_chat, "execution.cancel", running, "cancel-shell")
     _wait(
         lambda: _cancelled_chat_is_finalized(real_agent_chat, execution.execution_id),
-        timeout=2.0,
+        timeout=stop_seconds,
         detail=lambda: {
             "execution": real_agent_chat.store.get_execution(
                 execution.execution_id
@@ -1740,7 +1747,7 @@ def test_cancel_resumed_local_shell_reaps_child_and_finalizes_chat(
         == "idle"
     )
     assert not real_agent_chat.server._is_run_active(real_agent_chat.session_id)
-    time.sleep(3.1)
+    time.sleep(command_seconds + 0.1)
     assert not delayed.exists(), "child continued writing after cancellation"
     assert real_agent_chat.provider.call_count == 1
 

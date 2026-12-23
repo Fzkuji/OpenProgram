@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import sys
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_hermes_acp.py")
 SAVED = "20261126_101500_ab12cd"
@@ -26,9 +27,7 @@ def hermes(tmp_path, monkeypatch):
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 
-    binary = tmp_path / "hermes"
-    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    binary.chmod(0o755)
+    binary = install(tmp_path / "hermes", FAKE)
     log = tmp_path / "hermes.log"
     scenario = tmp_path / "scenario.json"
     home = tmp_path / ".hermes"

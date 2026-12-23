@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -14,10 +15,14 @@ from scripts.testing.affected_tests import (
     adds_work,
     build_python_graph,
     commands,
+    details_of,
     judge,
-    numbers_of,
     select,
 )
+
+
+# The gate locks with fcntl and lowers its priority with nice.
+gate_runs_here = pytest.mark.skipif(os.name == "nt", reason="the gate runs on macOS and Linux")
 
 
 def _write(root: Path, files: dict[str, str]) -> list[str]:
@@ -293,7 +298,7 @@ def test_cli_worktree_clones_only_its_dependencies_and_isolates_the_test_environ
 
     monkeypatch.setattr(affected_tests, "_stream", run)
     assert affected_tests.run_planned([CLI_TEST, CLI_TYPES], tree) == 0
-    assert [cmd for cmd, _ in calls] == [CLI_TEST[1], CLI_TYPES[1]]
+    assert sorted(cmd for cmd, _ in calls) == sorted([CLI_TEST[1], CLI_TYPES[1]])
     assert all(not home.exists() for _, home in calls)
     assert not (tree / "apps/web/node_modules").exists()
     for directory, cmd in (CLI_TEST, CLI_TYPES):
@@ -316,7 +321,7 @@ def test_missing_cli_dependencies_fail_independently_of_web(tmp_path, monkeypatc
     planned = [web, CLI_TEST, CLI_TYPES]
     monkeypatch.setattr(affected_tests, "prepare_web", lambda root: "missing Web dependency")
     assert affected_tests.run_planned(planned, tmp_path) == affected_tests.EXIT_UNAVAILABLE
-    assert calls == [CLI_TEST[1], CLI_TYPES[1]]
+    assert sorted(calls) == sorted([CLI_TEST[1], CLI_TYPES[1]])
     assert "missing Web dependency" in capsys.readouterr().err
 
     monkeypatch.setattr(affected_tests, "prepare_web", lambda root: None)
@@ -349,11 +354,11 @@ def test_cli_fails_on_test_or_typecheck_failure_and_rejects_empty_runs(tmp_path,
         ((0, 0), "Tests  1 skipped (1)", "Vitest"),
         ((0, 1), "Tests  2 passed (2)", "tsc"),
     ]:
-        answers = iter(statuses)
-        monkeypatch.setattr(affected_tests, "_stream", lambda *a, **k: (next(answers), [summary]))
+        answers = {tuple(CLI_TEST[1]): statuses[0], tuple(CLI_TYPES[1]): statuses[1]}
+        monkeypatch.setattr(affected_tests, "_stream", lambda command, *_, **__: (answers.pop(tuple(command)), [summary]))
         assert affected_tests.run_planned([CLI_TEST, CLI_TYPES], tmp_path) == 1
         assert label in capsys.readouterr().out.split("failed: ")[-1]
-        assert list(answers) == []
+        assert not answers
 
 
 def test_a_change_under_the_app_routes_runs_the_scenario_coverage_check(tmp_path: Path) -> None:
@@ -383,13 +388,15 @@ def test_commands_cover_each_selected_kind(tmp_path: Path, monkeypatch: pytest.M
     planned = commands(selection, tmp_path)
 
     assert planned[0][1][1:] == [
-        "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "auto", "--maxprocesses=3", "--dist", "worksteal",
-        "--max-worker-restart=50",
-        "-m", "not live and not browser and not slow", "tests/unit/a/test_a.py",
+        "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "scripts.testing.run_order",
+        "-n", "auto", "--maxprocesses=3", "--dist", "worksteal",
+        "--max-worker-restart=50", "--continue-on-collection-errors",
+        "-m", "not live and not browser", "--slow-only-in=", "tests/unit/a/test_a.py",
     ]
     assert planned[1][0] == "apps/web" and planned[1][1][-1] == "tests/a.test.mjs"
     assert "--test-concurrency=2" in planned[1][1]
-    assert planned[2] == ("apps/web", ["npx", "tsc", "--noEmit", "-p", "."])
+    assert planned[2] == ("apps/web", ["node", "../../node_modules/typescript/bin/tsc", "--noEmit", "-p", "."])
+    assert affected_tests._label(planned[2][1]) == "tsc" and affected_tests._label(CLI_TYPES[1]) == "CLI tsc"
     assert planned[3][1][1:] == ["-m", "scripts.docs_site.check", "docs/a.html"]
 
 
@@ -446,13 +453,16 @@ def test_a_changed_test_file_runs_whole_and_the_rest_skip_slow_tests(tmp_path: P
         "tests/unit/b/test_b.py": "imports openprogram.b",
     })
 
-    reached, changed = (command for _directory, command in commands(selection, tmp_path))
+    ((_directory, command),) = commands(selection, tmp_path)
 
-    assert reached[-3:] == ["-m", "not live and not browser and not slow", "tests/unit/b/test_b.py"]
-    assert changed[-1] == "tests/unit/a/test_a.py" and "not slow" not in " ".join(changed)
+    # test_run_order.py runs a pytest with this option.
+    assert command[-3:] == ["--slow-only-in=tests/unit/a/test_a.py", "tests/unit/a/test_a.py", "tests/unit/b/test_b.py"]
+    assert affected_tests.proved_by(".", command, None)["python"] == {
+        "tests/unit/a/test_a.py": "whole", "tests/unit/b/test_b.py": "fast"}
     (everything,) = (command for _directory, command in commands(selection, tmp_path, slow=True))
     assert everything[-2:] == ["tests/unit/a/test_a.py", "tests/unit/b/test_b.py"]
-    assert "not slow" not in " ".join(everything)
+    assert "slow" not in " ".join(everything)
+    assert set(affected_tests.proved_by(".", everything, None)["python"].values()) == {"whole"}
 
 
 def test_performance_gates_check_changed_web_sources_and_worker_modules(tmp_path: Path) -> None:
@@ -499,11 +509,11 @@ def test_counted_work_over_its_budget_is_named_without_its_numbers() -> None:
     failed = judge(".", command, 1, lines)
     assert failed is not None and failed.complete
     assert failed.failures == ["send: files_opened is over its budget", "send: fsyncs was raised under its old reason"]
-    assert numbers_of(command, lines)["send: files_opened is over its budget"] == (
+    assert details_of(command, lines)["send: files_opened is over its budget"] == (
         "budget 155, now 196; grew most: x.py read: 41, was 0")
     stopped = judge(".", command, 1, ["RuntimeError: the Worker ended\n"])
     assert stopped is not None and not stopped.complete
-    assert numbers_of(["node", "--test"], lines) == {}
+    assert details_of(["node", "--test"], lines) == {}
 
 
 def test_a_count_over_budget_on_the_parent_excuses_no_further_growth() -> None:
@@ -567,7 +577,7 @@ test at tests/a.test.mjs:2:1
 \x1b[31m✖ one (0.826709ms)\x1b[39m
   AssertionError [ERR_ASSERTION]: 1 == 2
 """, ["tests/a.test.mjs: one"], ["tests/a.test.mjs"]),
-    ("apps/web", ["npx", "tsc", "--noEmit"], """\
+    ("apps/web", affected_tests.WEB_TYPECHECK, """\
 lib/a.ts(3,1): error TS2322: Type 'string'.
 lib/a.ts(9,1): error TS2322: Type 'string'.
 """, ["lib/a.ts: error TS2322: Type 'string'.", "lib/a.ts: error TS2322: Type 'string'. (2)"], []),
@@ -587,9 +597,135 @@ def test_failures_are_named_without_their_position(directory, command, output, f
     assert (failed.failures, failed.files, failed.complete) == (failures, files, True)
 
 
+#: Printed by Vitest 4.1 for a failed test, a file that cannot be loaded and an error no test waited for.
+VITEST = """\
+ ❯ tests/bad.test.ts (2 tests | 1 failed) 6ms
+     × is wrong > here 5ms
+ ✓ tests/unhandled.test.ts (1 test) 22ms
+ ❯ tests/load.test.ts (0 test)
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/load.test.ts [ tests/load.test.ts ]
+Error: Cannot find module './nowhere' imported from /tree/apps/cli/tests/load.test.ts
+ ❯ tests/load.test.ts:1:1
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/bad.test.ts > a group > is wrong > here
+AssertionError: expected 1 to be 2 // Object.is equality
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯
+TypeError: nobody waits
+ ❯ tests/unhandled.test.ts:2:55
+
+This error originated in "tests/unhandled.test.ts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The latest test that might've caused the error is "leaves a rejection". It might mean one of the following:
+- The error was thrown, while Vitest was running this test.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+ Test Files  2 failed | 1 passed (3)
+      Tests  1 failed | 2 passed (3)
+     Errors  1 error
+""".splitlines(keepends=True)
+
+
+def test_the_terminal_suite_names_what_failed_also_an_error_no_test_waited_for() -> None:
+    failed = judge(*CLI_TEST, 1, VITEST)
+    assert failed is not None and failed.complete
+    assert failed.failures == ["tests/load.test.ts", "tests/bad.test.ts: a group > is wrong > here",
+                               "tests/unhandled.test.ts: unhandled error"]
+    assert failed.files == ["tests/bad.test.ts", "tests/load.test.ts", "tests/unhandled.test.ts"]
+    assert details_of(CLI_TEST[1], VITEST) == {
+        "tests/unhandled.test.ts: unhandled error": "TypeError: nobody waits (while or after 'leaves a rejection' ran)"}
+
+    # Every test passed, and still the exit status is 1.
+    alone = [line for line in VITEST[VITEST.index("⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯\n"):] if "originated" not in line and "latest" not in line]
+    failed = judge(*CLI_TEST, 1, alone)
+    assert failed is not None and failed.complete and failed.failures == ["unhandled error"]
+    assert failed.files == [], "no file is known: the whole suite answers again"
+
+    silent = judge(*CLI_TEST, 1, ["Segmentation fault\n"])
+    assert silent is not None and not silent.complete
+    types = judge(*CLI_TYPES, 2, ["src/a.ts(3,1): error TS2322: Type 'string'.\n"])
+    assert types is not None and types.complete and types.failures == ["src/a.ts: error TS2322: Type 'string'."]
+
+
+def test_the_commands_run_side_by_side_within_one_budget(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Every output is printed whole, in the same order whatever ends first, and one failure loses nothing."""
+    import threading
+
+    monkeypatch.setenv("OPENPROGRAM_TEST_PROCESSES", "4")
+    monkeypatch.setattr(affected_tests, "prepare_web", lambda root: None)
+    lock, running, most, ends = threading.Lock(), [], [], []
+    others_ended, two_at_once = threading.Event(), threading.Barrier(2, timeout=30)
+
+    def stream(command, directory, **_):
+        label = affected_tests._label(command)
+        with lock:
+            running.append(label)
+            most.append(list(running))
+        if label == "pytest":
+            assert others_ended.wait(30), "the others run while the tests do"
+        elif label in ("lint ratchet", "docs check"):
+            two_at_once.wait()
+        with lock:
+            running.remove(label)
+            ends.append(label)
+            if len(ends) == 6:
+                others_ended.set()
+        return int(label in ("tsc", "docs check")), [f"{label} says one\n", f"{label} says two\n", "ℹ tests 2\n"]
+
+    monkeypatch.setattr(affected_tests, "_stream", stream)
+    selection = Selection(python_tests={ENGINE: "x"}, web_tests={"apps/web/tests/a.test.mjs": "x"}, typecheck=["apps/web/a.ts"],
+                          docs_check=["a"], lint_ratchet=["--all"], async_blocking=["--all"], worker_work=True)
+    report: dict = {}
+    assert affected_tests.run_planned(commands(selection, tmp_path), tmp_path, report=report) == 1
+
+    assert ends[-1] == "pytest" and most[:2] == [[affected_tests.WORKER_WORK], ["pytest"]], "the counted work is alone"
+    beside = [sum(affected_tests.PROCESSORS.get(label, 1) for label in now if label != "pytest") for now in most[1:]]
+    assert max(beside) == 2, "half as many processors as there are processes of pytest"
+    output = capsys.readouterr().out
+    said = [line.removesuffix(" says one") for line in output.splitlines() if line.endswith(" says one")]
+    assert sorted(said[:5]) == sorted(["tsc", "lint ratchet", "async blocking check", "docs check", affected_tests.WORKER_WORK])
+    assert said[5:] == ["node --test", "pytest"]
+    assert all(f"{label} says one\n{label} says two\n" in output for label in said)
+    assert output.rstrip().endswith("failed: tsc, docs check")
+    assert sorted(affected_tests._label(failed["command"]) for failed in report["failed"]) == ["docs check", "tsc"]
+    assert set(report["seconds"]) == set(said)
+
+
+def test_other_commands_get_half_as_many_processors_as_there_are_test_processes() -> None:
+    from types import SimpleNamespace
+
+    def starts(label: str, running: list[str], processes: int) -> bool:
+        return affected_tests._may_start(SimpleNamespace(label=label), [SimpleNamespace(label=one) for one in running], processes)
+
+    assert starts("pytest", ["tsc", "docs check"], 1) and starts("tsc", ["pytest"], 1), "one other command always runs"
+    assert not starts("tsc", ["pytest", "docs check"], 3) and starts("tsc", ["docs check"], 3)
+    assert starts("tsc", ["pytest", "docs check"], 4) and not starts("tsc", ["pytest", "docs check", "lint ratchet"], 4)
+    assert starts(affected_tests.WORKER_WORK, [], 1) and not starts(affected_tests.WORKER_WORK, ["docs check"], 9)
+    assert not starts("pytest", [affected_tests.WORKER_WORK], 9) and not starts("docs check", [affected_tests.PAGE_WORK], 9)
+    assert starts("node --test", ["pytest", "tsc"], 6) and not starts("node --test", ["pytest", "tsc"], 4), "it runs two files at a time"
+
+
+def test_an_error_in_one_command_ends_the_others(tmp_path: Path, monkeypatch) -> None:
+    sleeper = [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)", "scripts.docs_site.check"]
+    monkeypatch.setenv("OPENPROGRAM_TEST_PROCESSES", "2")
+    planned = [(".", sleeper), (".", ["/nowhere/python", "-m", "scripts.checks.async_blocking"])]
+    with pytest.raises(FileNotFoundError):
+        affected_tests.run_planned(planned, tmp_path)
+    assert not affected_tests._RUNNING
+
+
 def test_a_command_that_stopped_early_is_not_complete() -> None:
     interrupted = judge(".", PYTEST, 2, ["ERROR tests/a/test_a.py\n", "Interrupted: 1 error during collection\n"])
-    unnamed = judge("apps/web", ["npx", "tsc"], 1, ["Segmentation fault\n"])
+    unnamed = judge("apps/web", affected_tests.WEB_TYPECHECK, 1, ["Segmentation fault\n"])
     # One file cannot be loaded, and pytest-xdist therefore ran none of the others.
     mismatch = judge(".", PYTEST, 1, [
         "ERROR tests/a/test_a.py - ImportError while importing test module\n",
@@ -609,7 +745,7 @@ def test_a_command_that_stopped_early_is_not_complete() -> None:
 
 
 def test_type_errors_are_a_finished_run_although_tsc_exits_2() -> None:
-    failed = judge("apps/web", ["npx", "tsc", "--noEmit"], 2, ["lib/a.ts(3,1): error TS2322: Type 'string'.\n"])
+    failed = judge("apps/web", affected_tests.WEB_TYPECHECK, 2, ["lib/a.ts(3,1): error TS2322: Type 'string'.\n"])
 
     assert failed is not None and failed.complete
 
@@ -617,7 +753,7 @@ def test_type_errors_are_a_finished_run_although_tsc_exits_2() -> None:
 def test_a_run_without_tests_passes_only_when_markers_left_them_out() -> None:
     assert judge(".", PYTEST, 5, ["no tests ran in 0.33s\n"]) is not None
     assert judge(".", PYTEST, 5, ["1 deselected in 0.01s\n"]) is None
-    assert judge(".", [*PYTEST, affected_tests.WITHOUT_SLOW], 5, ["no tests ran in 0.33s\n"]) is None
+    assert judge(".", [*PYTEST, affected_tests.SLOW_ONLY_IN], 5, ["no tests ran in 0.33s\n"]) is None
     assert judge("apps/web", ["node", "--test", "a"], 0, ["ℹ tests 0\n"]) is not None
     assert judge("apps/web", ["node", "--test", "a"], 0, ["ℹ tests 2\n"]) is None
 
@@ -650,13 +786,15 @@ def test_a_web_test_that_never_ends_is_ended(tmp_path: Path) -> None:
     assert f"--test-timeout={affected_tests.WEB_FILE_LIMIT_MS}" in command
 
 
+@gate_runs_here
 def test_a_gate_retry_cannot_run_the_terminal_with_the_callers_profile(tmp_path, monkeypatch):
     from dataclasses import asdict
     from types import SimpleNamespace
 
     from scripts.testing import gate
 
-    tree = SimpleNamespace(path=tmp_path / "tree", main=tmp_path, place=lambda _: None, environment=lambda: {gate.PROCESSES: "3"},
+    tree = SimpleNamespace(path=tmp_path / "tree", parent=tmp_path / "parent", main=tmp_path, place=lambda *_: None,
+                           environment=lambda: {gate.PROCESSES: "3"},
                            common=tmp_path / "git", fingerprint=lambda _: "same", content=lambda _: "parent tree")
     tree.common.mkdir()
     tree.path.mkdir()
@@ -664,24 +802,29 @@ def test_a_gate_retry_cannot_run_the_terminal_with_the_callers_profile(tmp_path,
     failed = judge(workspace, command, 0, ["Tests 0 passed"])
     assert failed and not failed.complete
     attempts = []
+    nothing = {"python": {}, "web": [], "commands": [], "scopes": {}}
 
-    def run(cmd, directory, *, env=None):
-        if "--report" in cmd:
-            Path(cmd[-1]).write_text(json.dumps({
-                "failed": [asdict(failed)], "uncovered": [], "unavailable": None, "durations": {}, "seconds": {},
-                "passed": {"python": {}, "web": [], "commands": []},
-            }))
-            return 1, []
-        assert directory == tree.path / workspace and cmd == command
-        assert env is not None and env["HOME"] != str(Path.home())
-        assert "NODE_OPTIONS" not in env and "OPENPROGRAM_PROFILE" not in env
-        attempts.append(Path(env["HOME"]))
-        assert attempts[0].is_dir()
-        return 0, ["Tests 0 passed"]
+    class Commands:
+        def run(self, cmd, directory, *, env=None, title="", started=None):
+            if "--progress" in cmd:
+                Path(cmd[-1]).write_text("".join(json.dumps(line) + "\n" for line in (
+                    {"plan": [["CLI Vitest", False]], "pytest": [], "first": [], "uncovered": [], "untouched": [],
+                     "unavailable": None, "passed": nothing},
+                    {"command": "CLI Vitest", "first": False, "seconds": 1.0, "passed": nothing, "failed": asdict(failed), "details": {}})))
+                return 1, []
+            assert directory == tree.path / workspace and cmd == command
+            assert env is not None and env["HOME"] != str(Path.home())
+            assert "NODE_OPTIONS" not in env and "OPENPROGRAM_PROFILE" not in env
+            attempts.append(Path(env["HOME"]))
+            assert attempts[0].is_dir()
+            return 0, ["Tests 0 passed"]
+
+        def close(self):
+            pass
 
     monkeypatch.setenv("OPENPROGRAM_PROFILE", "test-foreign-profile")
     monkeypatch.setenv("NODE_OPTIONS", "--require=/test-foreign-profile/start.cjs")
-    monkeypatch.setattr(gate, "_run", run)
+    monkeypatch.setattr(gate, "Commands", Commands)
     assert gate.judge_change(tree, "previous", "candidate") is None
     assert len(attempts) == 1 and not attempts[0].exists()
 
@@ -768,6 +911,27 @@ def test_a_check_of_a_whole_application_holds_while_it_is_unchanged(tmp_path, mo
     assert set(proven.commands) == held
 
 
+@pytest.mark.parametrize(("since", "held"), [
+    ("docs/a.html", {"lint ratchet", "async blocking check", affected_tests.WORKER_WORK, affected_tests.PAGE_WORK}),
+    ("openprogram/other.py", {"lint ratchet", affected_tests.PAGE_WORK}),
+    ("apps/web/lib/a.ts", {"async blocking check", affected_tests.WORKER_WORK}),
+    ("scripts/checks/async_blocking.py", {"lint ratchet", affected_tests.WORKER_WORK, affected_tests.PAGE_WORK}),
+    ("apps/web/tests/perf/perf-budgets.json", {"lint ratchet", "async blocking check"}),
+])
+def test_a_check_holds_until_what_it_looks_at_changes(tmp_path, monkeypatch, since, held) -> None:
+    before = {"lint ratchet": ["apps/web/lib/a.ts", "apps/web/lib/b.ts"], "async blocking check": ["openprogram/other.py"],
+              affected_tests.WORKER_WORK: [], affected_tests.PAGE_WORK: []}
+    proven = _proven(tmp_path, monkeypatch, [since], {"scopes": before})
+    selection = Selection(lint_ratchet=["apps/web/lib/a.ts"], async_blocking=["openprogram/other.py"], worker_work=True, page_work=True)
+    left, reused = affected_tests.without_proven(selection, proven)
+    assert set(reused["scopes"]) == held
+    assert {label for label, name in affected_tests.SCOPED_COMMANDS.items() if not getattr(left, name)} == held
+
+    # A file it was not asked about then is not answered for now.
+    wider, _reused = affected_tests.without_proven(Selection(lint_ratchet=["apps/web/lib/a.ts", "apps/web/lib/c.ts"]), proven)
+    assert wider.lint_ratchet == ["apps/web/lib/a.ts", "apps/web/lib/c.ts"]
+
+
 def test_only_a_whole_result_answers_for_a_changed_test_and_none_for_a_contract() -> None:
     selection = Selection(
         python_tests={ENGINE: affected_tests.CHANGED_TEST, PLANNER: "imports x", LAYOUT: "contracts always run"},
@@ -777,7 +941,7 @@ def test_only_a_whole_result_answers_for_a_changed_test_and_none_for_a_contract(
     left, reused = affected_tests.without_proven(selection, fast)
     assert set(left.python_tests) == {ENGINE, LAYOUT} and not left.web_tests and not left.typecheck
     assert left.cli_changes, "the terminal's two checks are planned together"
-    assert reused == {"python": {PLANNER: "fast"}, "web": ["apps/web/tests/a.test.mjs"], "commands": ["tsc"]}
+    assert reused == {"python": {PLANNER: "fast"}, "web": ["apps/web/tests/a.test.mjs"], "commands": ["tsc"], "scopes": {}}
     whole = affected_tests.Proven(python=dict.fromkeys((ENGINE, PLANNER, LAYOUT), ("whole", "abc")))
     assert set(affected_tests.without_proven(selection, whole)[0].python_tests) == {LAYOUT}
     assert set(affected_tests.without_proven(selection, fast, slow=True)[0].python_tests) == {ENGINE, PLANNER, LAYOUT}
@@ -802,10 +966,11 @@ def test_the_two_parts_of_a_run_hold_the_whole_selection_once() -> None:
     assert sorted(pieces(first) + pieces(rest)) == sorted(pieces(selection))
 
 
+@gate_runs_here
 def test_the_gate_takes_more_processes_only_from_an_idle_machine(monkeypatch) -> None:
     from scripts.testing import gate
 
-    assert [gate.idle_workers(idle) for idle in (13.5, 7, 5, 0)] == [6, 5, 3, 3]
+    assert [gate.idle_workers(idle) for idle in (13.5, 7, 5, 0)] == [8, 5, 3, 3]
     assert 0 <= gate.idle_processors(1) <= (os.cpu_count() or 1)
     monkeypatch.setenv("OPENPROGRAM_TEST_PROCESSES", "6")
     ((_directory, command),) = commands(Selection(python_tests={PLANNER: "imports x"}), Path("/nowhere"))
@@ -815,8 +980,10 @@ def test_the_gate_takes_more_processes_only_from_an_idle_machine(monkeypatch) ->
 def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path) -> None:
     from scripts.testing import gate
 
+    numbers = itertools.count()
+
     def keep(branch: str, failed: list[str], environment: str = "here", files: tuple[str, ...] = ()) -> None:
-        gate._keep_run(tmp_path, {"commit": branch, "environment": environment, "failed": failed,
+        gate._keep_run(tmp_path, {"id": f"{next(numbers):020d}", "passed": {"python": {}}, "commit": branch, "environment": environment, "failed": failed,
                                   "change": {"branch": branch, "files": list(files)}})
 
     keep("side", ["old"])
@@ -834,4 +1001,7 @@ def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path) -
     assert failed("", "a.py", "b.py") == ["named"] and failed("", "b.py") == []
     for _ in range(gate.RUNS_KEPT):
         keep("side", [])
+    assert failed("side") == ["new"], "a run that found nothing out takes nobody's place"
+    for _ in range(gate.RUNS_KEPT):
+        keep("side", ["newer"])
     assert len(list((tmp_path / "openprogram-gate/runs").iterdir())) == gate.RUNS_KEPT

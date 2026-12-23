@@ -56,7 +56,7 @@
 <table class="stack even">
 <thead><tr><th scope="col">实例</th><th scope="col">应用包与端口</th><th scope="col">Profile 数据目录</th><th scope="col">更新边界</th></tr></thead>
 <tbody>
-<tr><th scope="row">稳定正式版</th><td><code translate="no">/Applications/OpenProgram.app</code>（macOS）、签名 NSIS 安装包（Windows）；环回端口 <code translate="no">18100</code></td><td><code translate="no">~/.openprogram</code>（默认 profile）</td><td>仅通过应用内后台分层下载、trial 校验与重启更新演进；禁止从本地源码检出覆盖构建</td></tr>
+<tr><th scope="row">稳定正式版</th><td><code translate="no">/Applications/OpenProgram.app</code>（macOS）、按用户安装的 NSIS 安装包（Windows）；环回端口 <code translate="no">18100</code></td><td><code translate="no">~/.openprogram</code>（默认 profile）</td><td>仅通过应用内后台分层下载、trial 校验与重启更新演进；禁止从本地源码检出覆盖构建</td></tr>
 <tr><th scope="row">开发版 App</th><td><code translate="no">/Applications/OpenProgram Dev.app</code>；环回端口 <code translate="no">18200</code></td><td><code translate="no">~/.openprogram-dev</code>（<code translate="no">dev</code> profile）</td><td>提交后通过 <code translate="no">openprogram dev deploy</code> 或 <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code> 更新；前端热更新代理使用 <code translate="no">openprogram dev live start</code></td></tr>
 </tbody>
 </table>

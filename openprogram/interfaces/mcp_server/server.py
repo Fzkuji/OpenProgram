@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 import threading
 from typing import Any
@@ -15,6 +16,7 @@ from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import McpError
 
+from openprogram.host._platform.environment import private_stdin
 from openprogram.runtime.permissions.authority import mcp_client_authority
 from openprogram.interfaces.mcp_server.auth import MCPTokenError, authenticate_from_environment
 from openprogram.interfaces.mcp_server.contracts import (
@@ -480,7 +482,9 @@ async def serve_stdio(context: MCPClientContext) -> None:
         {"list": {}, "cancel": {}, "requests": {"tools": {"call": {}}}}
     )
     try:
-        async with stdio_server() as (read_stream, write_stream):
+        # The programs a tool starts must not inherit the pipe the protocol arrives on.
+        reader = io.TextIOWrapper(private_stdin(), encoding="utf-8", errors="replace")
+        async with stdio_server(stdin=anyio.wrap_file(reader)) as (read_stream, write_stream):
             await server.run(
                 read_stream,
                 write_stream,

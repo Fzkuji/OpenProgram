@@ -15,6 +15,7 @@ from ..markdown import (
     paragraph_spans,
     render_definition,
 )
+from ..markdown.parser import read_topic_text
 from ..markdown.syntax import (
     BLOCK_SUFFIX,
     BLOCK_TARGET_ID,
@@ -124,7 +125,7 @@ def prune_empty_topic_file(path: Path) -> None:
     """
     if not path.is_file():
         return
-    original = path.read_text(encoding="utf-8")
+    original = read_topic_text(path)
     lines = original.splitlines()
     defined = {
         match.group("id")
@@ -231,7 +232,7 @@ class TopicNormalizationMixin:
         )
         # IDs already used anywhere in memory's own files stay taken.
         every_text = {
-            path: path.read_text(encoding="utf-8", errors="replace")
+            path: read_topic_text(path, lossy=True)
             for path in all_paths
         }
         paths = [

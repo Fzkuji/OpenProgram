@@ -2,6 +2,7 @@
 
 import { Download, ImageDown, Play } from "lucide-react";
 import { PreviewToolbar, ToolbarButton, ToolbarSeparator, ToolbarSpacer } from "../toolbar/preview-toolbar";
+import { fileName } from "@/lib/files/prose-file-paths";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { themeCss } from "@/lib/chat/markdown/visual-frames";
@@ -75,7 +76,7 @@ export function SvgPreview({
           {text("Running in isolated sandbox (no app access)", "运行在隔离沙箱中（无权访问应用数据）")}
         </span>
         <ToolbarSpacer />
-        {!hideDownload ? <ToolbarButton icon={Download} label={text("Download original", "下载原文件")} href={sourceUrl} download={path.split("/").pop()} /> : null}
+        {!hideDownload ? <ToolbarButton icon={Download} label={text("Download original", "下载原文件")} href={sourceUrl} download={fileName(path)} /> : null}
       </PreviewToolbar>
       <div className="min-h-0 flex-1 overflow-auto p-4">
         <iframe

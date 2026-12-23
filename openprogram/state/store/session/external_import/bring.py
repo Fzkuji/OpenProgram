@@ -28,7 +28,7 @@ from typing import Any, Optional
 
 from openprogram.host._platform import stopping
 from openprogram.state.store.catalog import removal
-from openprogram.state.store.record import old_form, removal as record_removal
+from openprogram.state.store.record import old_form, old_imports, removal as record_removal
 from openprogram.state.store.record.reading import json_cell
 from openprogram.state.store.session.record_nodes import milliseconds
 
@@ -571,6 +571,8 @@ def _write(store: Any, item: Item, news: News, reading: Reading, *, open_now: bo
 def create(store: Any, item: Item, news: News, reading: Reading, session_id: str, agent_id: str, *, open_now: bool = False,
            source: Optional[str] = None, project: Optional[tuple[Optional[str], bool]] = None) -> _Bringing:
     """Make the conversation ``session_id`` from ``news``. ``project``: its project, and whether that is settled."""
+    if (follower := old_imports.follower_of(store.conversations_path, source_key(item.agent, item.id))) is not None:
+        raise old_form.StillOld(follower, "this conversation of another app goes on in it")
     if old_form.any_waits(store.conversations_path):
         raise old_form.StillOld("a conversation that is not converted yet may have come from this source")
     project_id, settled = project or project_of(news.cwd)

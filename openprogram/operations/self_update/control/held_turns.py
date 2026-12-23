@@ -103,7 +103,7 @@ def hold(request: Any, *, store: SelfUpdateStore | None = None, locked: bool = F
         if not holds_turns(load_maintenance(target)):
             return False
         directory = _directory(target)
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
         name = f"{time.time_ns():020d}-{uuid.uuid4().hex[:12]}.json"
         target._write_json(directory / name, {"schema": 1, "protocol": PROTOCOL_VERSION, "request": values})
     return True
@@ -158,7 +158,7 @@ def _tell_owner(saved: Path, values: dict[str, Any] | None) -> None:
 def _give_up(store: SelfUpdateStore, path: Path, values: dict[str, Any] | None) -> None:
     """Move a turn that cannot run out of the way, keeping it, and say so."""
     directory = _failed(store)
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
     saved = directory / path.name
     filesystem.replace_file(path, saved)
     _log.error("held turn %s was given up on; it is saved at %s", path.name, saved)
@@ -189,7 +189,7 @@ def _run_saved(store: SelfUpdateStore, path: Path, run: Callable[[dict], None]) 
             _give_up(store, path, values)
             return True
         return False
-    path.unlink(missing_ok=True)
+    filesystem.remove_file(path)
     return True
 
 
@@ -228,7 +228,7 @@ def drain(*, store: SelfUpdateStore | None = None, run: Callable[[dict], None] =
         if closes_admission(load_maintenance(target)):
             return 0
         claimed = _claimed(target)
-        claimed.mkdir(mode=0o700, exist_ok=True)
+        claimed.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, exist_ok=True)
         with _running_lock:
             # A claim no thread of this worker owns was left by a crash.
             orphans = [path for path in claimed.glob("*.json") if path.name not in _running]

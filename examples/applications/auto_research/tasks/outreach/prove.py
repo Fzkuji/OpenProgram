@@ -437,8 +437,8 @@ def compile_text(lean_dir: Path, scratch: Path, rel: str, text: str, print_axiom
 
 def run_lean(lean_dir: Path, path: Path) -> tuple[int, str]:
     try:
-        done = subprocess.run(["lake", "env", "lean", str(path)], cwd=lean_dir, capture_output=True, text=True,
-                              timeout=COMPILE_TIMEOUT)
+        done = subprocess.run(["lake", "env", "lean", str(path)], cwd=lean_dir, capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=COMPILE_TIMEOUT)
     except subprocess.TimeoutExpired:
         return 1, f"{path}:1:0: error: lake env lean timed out after {COMPILE_TIMEOUT}s\n"
     return done.returncode, (done.stdout or "") + (done.stderr or "")

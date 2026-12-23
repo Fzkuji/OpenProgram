@@ -96,7 +96,7 @@ def test_a_conversation_with_only_its_row_is_listed_from_it(tmp_path) -> None:
                       ("gone-1", "No database", "", "2026-10-25 09:50:00+00:00", "[]", "", "")])
     [conversation] = antigravity.conversations([home])
     assert conversation.id == "old-1" and conversation.row_only
-    assert conversation.title == "fix the build" and conversation.cwd == "/work/proj"
+    assert conversation.title == "fix the build" and conversation.cwd == str(Path("/work/proj"))
     assert conversation.updated_at == datetime(2026, 10, 25, 9, 48, 56, 74501, tzinfo=timezone.utc).timestamp()
     session = antigravity.parse(conversation)
     assert session.turns == [] and session.title == "fix the build"

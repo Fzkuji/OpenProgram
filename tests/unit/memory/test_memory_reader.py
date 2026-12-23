@@ -108,7 +108,7 @@ def test_front_matter_upper_case_suffix_and_plain_prose(tmp_path):
         "Applied to three places.\n\n"
         + _cited("The owner prefers tea.", "abc11111"),
     )
-    _write(tmp_path, "binary.md", b"\xff\xfe\x00bad")
+    _write(tmp_path, "binary.md", b"\x89PNG\x00\xffbad")
     tree = read_topic_tree(tmp_path / "topics")
     plain, cited = tree.units
     assert plain.derived_id and plain.content == "Applied to three places."
@@ -149,3 +149,57 @@ def test_the_strict_reading_still_refuses_what_a_write_may_not_leave(tmp_path, s
     _write(tmp_path, "notes.md", "# Notes\n\nApplied to three places.\n")
     with pytest.raises(TopicFormatError, match="memory block ID required"):
         parse_topic_tree(tmp_path / "topics", strict=strict)
+
+
+# -- files another editor or shell saved ------------------------------------
+
+RULE = "老板喜欢喝茶。"
+
+
+def _saved_as(monkeypatch, encoding: str) -> None:
+    """The code page of a Chinese Windows, where a file in it is read."""
+    from openprogram.state.files import text_encoding
+
+    if encoding == "cp936":
+        monkeypatch.setattr(text_encoding, "_FALLBACK", "cp936")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "cp936"])
+def test_a_topic_in_another_encoding_is_read_and_searched(tmp_path, monkeypatch, encoding):
+    from openprogram.state.memory.markdown import read_topic_tree
+    from openprogram.state.memory.markdown.parser import read_topic_text
+    from openprogram.state.memory.retrieval.inspect import grep, read_file
+
+    text = f"---\r\nname: 笔记\r\n---\r\n# 笔记\r\n\r\n{RULE}\r\n"
+    path = _write(tmp_path, "notes.md", text.encode(encoding))
+    _saved_as(monkeypatch, encoding)
+    tree = read_topic_tree(tmp_path / "topics")
+    assert tree.problems == {}
+    assert [unit.content for unit in tree.units] == [RULE]
+    assert read_topic_text(path) == text.replace("\r\n", "\n")
+    assert RULE in str(read_file(tmp_path, "topics/notes.md"))
+    assert "topics/notes.md" in str(grep(tmp_path, "喜欢"))
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "cp936"])
+def test_the_map_in_another_encoding_reaches_the_prompt(tmp_path, monkeypatch, encoding):
+    from openprogram.state.memory.runtime.memory_guide import drop_removed, prompt_text
+
+    _write(tmp_path, "kept.md", "# Kept\n")
+    guide = tmp_path / "MEMORY.md"
+    guide.write_bytes(f"# 地图\n\n{RULE}\n\n- `topics/kept.md`\n- `topics/gone.md`\n".encode(encoding))
+    _saved_as(monkeypatch, encoding)
+    assert prompt_text(tmp_path).startswith(f"# 地图\n\n{RULE}")
+    # Rewritten, the file is UTF-8 and nothing in it is lost.
+    assert drop_removed(tmp_path)
+    assert guide.read_text(encoding="utf-8") == f"# 地图\n\n{RULE}\n\n- `topics/kept.md`\n"
+
+
+def test_bytes_that_are_no_text_are_never_written_back(tmp_path):
+    from openprogram.state.memory.markdown.parser import read_topic_text
+
+    path = tmp_path / "scan.md"
+    path.write_bytes(b"\x89PNG\x00\xff")
+    with pytest.raises(UnicodeError, match="scan.md"):
+        read_topic_text(path)
+    assert "PNG" in read_topic_text(path, lossy=True)

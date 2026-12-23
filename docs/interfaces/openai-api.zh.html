@@ -39,6 +39,13 @@
   -H "Authorization: Bearer $(cat ~/.openprogram/web/token)" \
   -H "Content-Type: application/json" \
   -d '{"model": "main", "messages": [{"role": "user", "content": "Summarise README.md"}]}'</code></pre>
+<pre translate="no" tabindex="0"><code># Windows PowerShell
+$token = Get-Content "$HOME\.openprogram\web\token"
+$body = '{"model": "main", "messages": [{"role": "user", "content": "Summarise README.md"}]}'
+$reply = Invoke-WebRequest http://127.0.0.1:18100/v1/chat/completions -UseBasicParsing -Method Post `
+  -Headers @{ Authorization = "Bearer $token" } `
+  -ContentType "application/json; charset=utf-8" -Body $body
+[Text.Encoding]::UTF8.GetString($reply.RawContentStream.ToArray())</code></pre>
 <pre translate="no" tabindex="0"><code>from pathlib import Path
 from openai import OpenAI
 

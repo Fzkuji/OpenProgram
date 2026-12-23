@@ -51,7 +51,7 @@
 <li>不读取任何对话。列表在 <code translate="no">catalog.sqlite</code> 中；文件缺失或损坏时，由第一次列出从记录重新生成。</li>
 <li><code translate="no">running</code> 行显示为 <code translate="no">idle</code>，不写回：可能有另一个进程正在运行它。执行恢复是另一条路径，只读取还有未完成内容的对话。</li>
 <li>第一份列表发出之后，<a href="storage-consistency.zh.html#registry-sweep">对账</a>检查被杀的进程留下的内容。</li>
-<li>旧版本的对话在后台<a href="conversation-record.zh.html#conversion">转换</a>。</li>
+<li>旧版本的对话在后台<a href="conversation-conversion.zh.html">转换</a>，期间照常列出。启动不等待转换。</li>
 </ol>
 <p class="note">没有 <code translate="no">record.sqlite</code> 的目录不是对话，也不会因此被移动或删除。对话没有过期，也没有数量上限。</p>
 
@@ -61,8 +61,8 @@
 <thead><tr><th scope="col">对话留下的东西</th><th scope="col">删除之后</th></tr></thead>
 <tbody>
 <tr><th scope="row">删除标记 <code translate="no">.deleted/&lt;id&gt;</code></th><td>永久保留：约 80 字节，按名字读取，从不列目录。迟到的写入、导入、转换、渠道路由或备份想让这个 id 复活时，靠它拒绝</td></tr>
-<tr><th scope="row"><code translate="no">projects/</code> 中的锁文件：<code translate="no">.locks/&lt;id&gt;.lock</code>、<code translate="no">.goal-locks/&lt;hash&gt;.lock</code></th><td>删除时在对话锁内移除，先写标记再移除</td></tr>
-<tr><th scope="row">文件历史 <code translate="no">shadow-git/&lt;hash&gt;/</code></th><td>仓库属于一个目录。它在 <code translate="no">.git/openprogram-sessions/</code> 里列出向它提交过的对话，列表里最后一个对话被删除时，仓库一起移除。移除清空后的列表目录就是认领：列表里还有对话时它会失败，所以恰好在这时登记的对话保住仓库</td></tr>
+<tr><th scope="row"><code translate="no">projects/</code> 中的锁文件：<code translate="no">.locks/&lt;id&gt;.lock</code>、<code translate="no">.goal-locks/&lt;hash&gt;.lock</code></th><td>删除时在对话锁内移除，先写标记再移除。Windows 不能移除打开着的文件：<code translate="no">.locks/&lt;id&gt;.lock</code> 是空文件，留到下次启动时移除</td></tr>
+<tr><th scope="row">文件历史 <code translate="no">shadow-git/&lt;hash&gt;/</code></th><td>仓库属于一个目录。它在 <code translate="no">.git/openprogram-sessions/</code> 里列出向它提交过的对话，列表里最后一个对话被删除时，仓库一起移除。移除清空后的列表目录就是认领：列表里还有对话时它会失败，所以恰好在这时登记的对话保住仓库。如果有程序打开着仓库里的文件而无法移除（Windows），就重新列入，下次启动时移除</td></tr>
 <tr><th scope="row">对该 id 的 REST 读取</th><td><code translate="no">/context</code>、<code translate="no">/tokens</code>、<code translate="no">/branches/tokens</code>、<code translate="no">/context-range</code> 和 <code translate="no">/dag</code> 返回 <code translate="no">404 session_not_found</code>，和从未创建的 id 一样。服务端内存里已有的对话算存在，所以草稿第一次发送后的读取有回答</td></tr>
 </tbody>
 </table>

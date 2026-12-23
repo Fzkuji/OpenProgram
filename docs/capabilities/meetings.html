@@ -37,7 +37,7 @@
 <thead class="sr"><tr><th scope="col">You need</th><th scope="col">Why</th></tr></thead>
 <tbody>
 <tr><th scope="row">OpenProgram on macOS 13 or later</th><td>Records the computer's sound through ScreenCaptureKit. Other systems record only the microphone.</td></tr>
-<tr><th scope="row"><code translate="no">ffmpeg</code></th><td>Converts audio for recognition. <code translate="no">brew install ffmpeg</code> or your package manager, then restart. The window says so while it is missing.</td></tr>
+<tr><th scope="row"><code translate="no">ffmpeg</code></th><td>Converts audio for recognition. <code translate="no">brew install ffmpeg</code> on macOS, <code translate="no">winget install Gyan.FFmpeg</code> on Windows, or your package manager, then restart. The window says so while it is missing.</td></tr>
 <tr><th scope="row">A speech engine</th><td>Chosen in <strong>Settings → Voice</strong>, shared with <a href="../interfaces/voice-input.html">voice input</a>: OpenAI or Groq with a key, or local whisper.cpp</td></tr>
 <tr><th scope="row">A chat model</th><td>The default Agent writes the summary, with the model a new chat starts on</td></tr>
 <tr><th scope="row">Optional: <code translate="no">meetings</code> extra</th><td>Tells other speakers apart; see <a href="#who-said-what">Who said what</a></td></tr>

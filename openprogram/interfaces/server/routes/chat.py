@@ -207,24 +207,27 @@ def register(app):
         clamped = max(1, min(10, int(limit or 5)))
         payload = await asyncio.to_thread(_quick_entry_targets, clamped)
         if isinstance(actor, dict) and actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
-            filtered_projects = []
-            for p in payload.get("projects") or ():
-                pid = str(p.get("id") or "")
-                eff_ws = "default" if p.get("is_default") else resolve_project_workspace_id(pid)
-                if authority_has_scope(actor, "chat:read", workspace_id=eff_ws):
-                    filtered_projects.append(p)
-            filtered_sessions = [
-                s
-                for s in (payload.get("recent_sessions") or ())
-                if authorize_session_tenant(
-                    actor,
-                    str(s.get("id") or ""),
-                    "chat:read",
-                    bound_session=bound_session,
-                    require_session_id=True,
-                )[0]
-            ]
-            payload = {"projects": filtered_projects, "recent_sessions": filtered_sessions}
+            def of_actor(payload=payload):
+                filtered_projects = []
+                for p in payload.get("projects") or ():
+                    pid = str(p.get("id") or "")
+                    eff_ws = "default" if p.get("is_default") else resolve_project_workspace_id(pid)
+                    if authority_has_scope(actor, "chat:read", workspace_id=eff_ws):
+                        filtered_projects.append(p)
+                filtered_sessions = [
+                    s
+                    for s in (payload.get("recent_sessions") or ())
+                    if authorize_session_tenant(
+                        actor,
+                        str(s.get("id") or ""),
+                        "chat:read",
+                        bound_session=bound_session,
+                        require_session_id=True,
+                    )[0]
+                ]
+                return {"projects": filtered_projects, "recent_sessions": filtered_sessions}
+
+            payload = await asyncio.to_thread(of_actor)
         return JSONResponse(content=payload)
 
     @app.post("/api/chat/translate-thinking")
@@ -295,7 +298,8 @@ def register(app):
             return JSONResponse(
                 content={"error": "session_id and msg_id required"}, status_code=400,
             )
-        ok_sess, _ = authorize_session_tenant(
+        ok_sess, _ = await asyncio.to_thread(
+            authorize_session_tenant,
             actor,
             str(session_id),
             "chat:write",
@@ -464,7 +468,7 @@ def register(app):
         ok_sess, _ = await asyncio.to_thread(authorize_session_tenant, actor, sid, "chat:write", bound_session=bound_session)
         if not ok_sess:
             return JSONResponse(content={"error": "forbidden"}, status_code=403)
-        if not await run_for_conversation(sid, lambda: default_db().get_session(sid) is not None):
+        if not await run_for_conversation(sid, lambda: default_db().is_there(sid)):
             return JSONResponse(content={"error": "unknown session"}, status_code=404)
         try:
             await delete_session_now(sid)
@@ -564,7 +568,8 @@ def register(app):
         body = body or {}
         req_sid = body.get("session_id") or body.get("_session_id")
         if req_sid:
-            ok_sess, _ = authorize_session_tenant(
+            ok_sess, _ = await asyncio.to_thread(
+                authorize_session_tenant,
                 actor,
                 str(req_sid),
                 "executions:write",

@@ -164,9 +164,9 @@ def follow_one(agent: Any, values: dict[str, str], picks: list, served: set[str]
     moved = changed != values
     if moved:
         from .engine import AgentConfigError, connect
-        from .lifecycle import _follow_settings, options_for
+        from .lifecycle import _follow_settings, automatic_options
         try:
-            connect(agent.id, changed, options=options_for(agent.id))
+            connect(agent.id, changed, options=automatic_options(agent.id))
             _follow_settings(agent.id, changed)
         except AgentConfigError as exc:
             _log.info("%s's models from the remote OpenProgram: %s", agent.name, exc)

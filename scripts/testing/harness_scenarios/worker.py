@@ -4,10 +4,16 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 
 
 def _offline(event, args):
+    # An event loop on Windows wakes itself through a pair of sockets the
+    # standard library connects over loopback.
+    if (sys.platform == "win32" and event == "socket.connect"
+            and sys._getframe(1).f_code is socket.socketpair.__code__):
+        return
     if event in {"socket.connect", "socket.getaddrinfo", "socket.sendto"}:
         raise PermissionError("offline evaluation")
 

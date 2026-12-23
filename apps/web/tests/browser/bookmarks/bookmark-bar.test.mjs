@@ -57,6 +57,7 @@ installLoader({
 });
 const window = installDom();
 const { act, createElement } = await import("react");
+const { isMacPlatform } = await import("@/lib/shortcut-keys");
 const bookmarks = await import("@/lib/tabs/browser/bookmarks");
 const prefs = await import("@/lib/browser/browser-prefs");
 const { BookmarkBar } = await import("@/components/center-tabs/browser/bookmark-bar");
@@ -400,7 +401,7 @@ describe("desktop menu overlay", () => {
     });
     const rows = [...view.container.querySelectorAll("[role=menu] > div > [role^=menuitem]")];
     assert.deepEqual(rows.map((row) => row.querySelector("[data-glyph]")?.getAttribute("data-glyph") ?? null), ["copy", null, null, null, null]);
-    assert.equal(rows[0].lastElementChild.querySelector("kbd").textContent, "⌘C");
+    assert.equal(rows[0].lastElementChild.querySelector("kbd").textContent, isMacPlatform() ? "⌘C" : "Ctrl+C");
     assert.equal(rows[2].getAttribute("role"), "menuitemcheckbox");
     assert.equal(rows[2].getAttribute("aria-checked"), "true");
     assert.equal(rows[2].lastElementChild.tagName.toLowerCase(), "svg", "the check sits after the label, not in the icon slot");

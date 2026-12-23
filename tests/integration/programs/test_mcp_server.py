@@ -876,7 +876,7 @@ def test_sdk_cancellation_reaches_prompt_handler_without_application_result():
 
     def process(*_args, **_kwargs):
         entered.set()
-        release.wait(2)
+        release.wait(30)
         return TurnResult("late", "u", "a")
 
     service._session_db = DB()
@@ -921,7 +921,7 @@ def test_sdk_cancellation_reaches_prompt_handler_without_application_result():
                 call = asyncio.create_task(
                     session.call_tool("prompt_send", {"prompt": "cancel me"})
                 )
-                await asyncio.to_thread(entered.wait, 1)
+                await asyncio.to_thread(entered.wait, 30)
                 record = tuple(service._active_by_request.values())[0]
                 session_id = record.session_id
                 questions.pending["general-question"] = record.execution_id
@@ -945,7 +945,7 @@ def test_sdk_cancellation_reaches_prompt_handler_without_application_result():
                 with pytest.raises(Exception) as caught:
                     await call
                 assert "cancel" in str(caught.value).lower()
-                assert await asyncio.to_thread(handler_done.wait, 5)
+                assert await asyncio.to_thread(handler_done.wait, 20)
                 assert active_at_handler_exit == {}
                 assert service._active_by_request == {}
                 assert current_token(session_id) is None

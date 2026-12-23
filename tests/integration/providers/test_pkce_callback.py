@@ -19,3 +19,24 @@ def test_callback_listener_is_ready_before_opening_browser():
                     assert response.status == 200
         return await asyncio.wait_for(_run_callback_server(cfg, "S", on_ready=open_browser), 30)
     assert asyncio.run(run()) == "ok"
+
+
+def test_a_second_sign_in_on_the_same_port_is_told_which_one_holds_it():
+    import socket
+
+    import pytest
+
+    from openprogram.host.worker.ports import describe_port_owner
+    from openprogram.models.auth.methods.pkce_oauth import PkceConfig, _run_callback_server
+
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        cfg = PkceConfig(authorize_url="https://example.com", token_url="https://example.com",
+                         client_id="test", callback_port=port)
+        with pytest.raises(RuntimeError, match="Can't bind") as caught:
+            asyncio.run(_run_callback_server(cfg, "S"))
+        # Where the holder cannot be read, the message says how to look for it instead.
+        if describe_port_owner(port) is not None:
+            assert "Another sign-in in OpenProgram" in str(caught.value)

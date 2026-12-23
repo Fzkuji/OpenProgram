@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 def test_operation_state_question_deduplication_and_cancel(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from openprogram.interfaces.server.routes.catalog import applications
 
     source = tmp_path / "source"
@@ -107,6 +108,7 @@ operations = {'save': save, 'confirm': confirm}
 
 def test_model_runtime_binding_and_failure_are_recorded(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from openprogram.interfaces.server.routes.catalog import applications
     source = tmp_path / 'model-source'
     source.mkdir()
@@ -171,6 +173,7 @@ def test_install_from_named_desktop_runtime(tmp_path, monkeypatch):
     from openprogram.interfaces.server.routes.catalog import applications
 
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
     runtime = tmp_path / 'runtime'
     if os.name == 'nt':
         pytest.skip('macOS named runtime uses a POSIX executable')

@@ -10,13 +10,13 @@ import pytest
 
 from openprogram.state.store.record import close_all
 from tests.support.conversation_record import content, user
-from tests.support.record_processes import delete_beside_users, kill_for, new_record, visit_many
+from tests.support.record_processes import delete_beside_users, kill_writers, new_record, visit_many
 
 
 @pytest.mark.slow
 @pytest.mark.timeout(300)
-def test_two_writers_that_are_killed_for_a_minute(home: Path) -> None:
-    kill_for(home, 60)
+def test_two_writers_that_are_killed_66_times(home: Path) -> None:
+    kill_writers(home, 66)
 
 
 @pytest.mark.slow
@@ -68,6 +68,7 @@ def test_a_volume_that_is_full(home: Path) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.much_disk
 @pytest.mark.timeout(600)
 def test_a_look_at_ten_thousand_conversations(home: Path) -> None:
     visit_many(home, 10_000)

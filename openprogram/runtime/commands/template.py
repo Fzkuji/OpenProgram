@@ -15,6 +15,7 @@ need a security review before being turned on.
 """
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from typing import Any
@@ -25,17 +26,36 @@ _POS_RE = re.compile(r"\$(\d)")
 _ENV_RE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
 
 
+# A run of quoted text and other characters: --description="two words" is one word.
+# An apostrophe quotes only a whole word, because file names contain it.
+_WINDOWS_WORD_RE = re.compile(r"""'([^']*)'(?=\s|$)|((?:"[^"]*"|[^\s"])+)""")
+
+
+def split_words(raw: str) -> list[str]:
+    """The words of a line the user typed; quotes group, an open one raises ``ValueError``.
+
+    As a shell splits them, except that on Windows a backslash is an ordinary
+    character, as in ``C:\\Users\\me``.
+    """
+    if os.name != "nt":
+        return shlex.split(raw)
+    words = _WINDOWS_WORD_RE.findall(raw)
+    if raw.count('"') != sum(quoted.count('"') + word.count('"') for quoted, word in words):
+        raise ValueError("No closing quotation")
+    return [quoted or word.replace('"', "") for quoted, word in words]
+
+
 def parse_args(raw: str) -> list[str]:
     """Split a raw argument string into positional tokens.
 
     Tries shell-style first (quotes / escapes); falls back to
-    whitespace split when ``shlex`` raises (e.g. unclosed quote).
+    whitespace split when a quote is not closed.
     """
     raw = (raw or "").strip()
     if not raw:
         return []
     try:
-        return shlex.split(raw, posix=True)
+        return split_words(raw)
     except ValueError:
         return raw.split()
 
@@ -49,7 +69,7 @@ def render(
 ) -> str:
     """Render ``body`` with the substitutions defined above.
 
-    Named args are taken from ``raw_args``: shlex-split, then mapped
+    Named args are taken from ``raw_args``: split into words, then mapped
     positionally onto ``declared_args``. Anything not declared by name
     is still reachable via ``$ARGUMENTS`` / ``$N``.
     """

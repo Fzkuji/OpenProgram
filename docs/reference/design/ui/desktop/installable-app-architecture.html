@@ -57,7 +57,7 @@
 <table class="stack even">
 <thead><tr><th scope="col">Instance</th><th scope="col">Bundle and port</th><th scope="col">Profile state</th><th scope="col">Update boundary</th></tr></thead>
 <tbody>
-<tr><th scope="row">Stable release</th><td><code translate="no">/Applications/OpenProgram.app</code> (macOS), signed NSIS install (Windows); loopback port <code translate="no">18100</code></td><td><code translate="no">~/.openprogram</code> (default profile)</td><td>In-app background layer download, trial verification, and restart-to-update only; never rebuilt from local checkouts</td></tr>
+<tr><th scope="row">Stable release</th><td><code translate="no">/Applications/OpenProgram.app</code> (macOS), per-user NSIS install (Windows); loopback port <code translate="no">18100</code></td><td><code translate="no">~/.openprogram</code> (default profile)</td><td>In-app background layer download, trial verification, and restart-to-update only; never rebuilt from local checkouts</td></tr>
 <tr><th scope="row">Development App</th><td><code translate="no">/Applications/OpenProgram Dev.app</code>; loopback port <code translate="no">18200</code></td><td><code translate="no">~/.openprogram-dev</code> (<code translate="no">dev</code> profile)</td><td>Refreshed via <code translate="no">openprogram dev deploy</code> or <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code>; live HMR proxy via <code translate="no">openprogram dev live start</code></td></tr>
 </tbody>
 </table>

@@ -4,11 +4,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 from typing import Any, Callable, Literal
 
-from openprogram.host._platform.process_ownership import no_window_creation_flags
+from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
 
 
 @dataclass(frozen=True)
@@ -91,15 +91,13 @@ class MergeTrainResult:
 
 
 def _git(cwd: Path, *args: str, timeout: float = 60.0) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        ["git", *args],
+    proc = run_with_deadline(
+        ["git", *LONG_PATH_OPTIONS, *args],
         cwd=str(cwd),
-        capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
-        creationflags=no_window_creation_flags(),
     )
     return int(proc.returncode), proc.stdout, proc.stderr
 

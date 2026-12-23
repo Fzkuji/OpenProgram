@@ -37,7 +37,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram dev deploy</code><span class="arg"><code translate="no">[ref]</code> 默认 <code translate="no">dev</code></span></th><td>构建进 <code translate="no">~/.openprogram-dev/runtime</code>；在 macOS 上还更新 <code translate="no">/Applications/OpenProgram Dev.app</code>。<a href="../reference/design/distribution/dev-instance.zh.html#what-a-deploy-restarts">只重启有变化的部分</a>。稳定版 App 照常运行。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram dev deploy</code><span class="arg"><code translate="no">[ref]</code> 默认 <code translate="no">dev</code></span></th><td>构建进 <code translate="no">~/.openprogram-dev/runtime</code>；在 macOS 上还更新 <code translate="no">/Applications/OpenProgram Dev.app</code>。<a href="../reference/design/distribution/dev-instance.zh.html#what-a-deploy-restarts">只重启有变化的部分</a>。稳定版 App 照常运行。需要 macOS 或 Linux。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev checks</code><span class="arg"><code translate="no">[名字] [on|off]</code></span></th><td>列出部署时做哪些检查，或为本机之后的每次部署开关其中一项。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev open</code></th><td>在默认浏览器以已登录状态打开。重启了 worker 的部署会让浏览器重新登录；OpenProgram Dev 自己重新登录。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev copy-models</code></th><td>复制稳定版的 provider 设置、API key 和委托给 CLI 的登录。OAuth 登录要单独进行。</td></tr>

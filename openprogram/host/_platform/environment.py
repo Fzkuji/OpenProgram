@@ -8,6 +8,30 @@ import sys as _sys
 from openprogram.host._platform import processes
 
 
+#: The variables Windows gives every program: where the system, the installed
+#: programs and the user's own folders are. A program started without them
+#: cannot load PowerShell or open a socket, and does not find what is installed
+#: under Program Files. None holds a credential. The names are in upper case,
+#: as ``os.environ`` spells them on Windows.
+WINDOWS_SYSTEM_VARIABLES = frozenset({
+    "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "OS",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
+    "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+    "ALLUSERSPROFILE", "PUBLIC",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+    "USERNAME", "USERDOMAIN", "COMPUTERNAME",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+})
+
+
+def windows_system_environment() -> dict[str, str]:
+    """:data:`WINDOWS_SYSTEM_VARIABLES` of this process, for a program given an
+    environment of its own; empty on other systems."""
+    if _sys.platform != "win32":
+        return {}
+    return {name: _os.environ[name] for name in WINDOWS_SYSTEM_VARIABLES if name in _os.environ}
+
+
 def ensure_utf8_stdio() -> None:
     """Force ``sys.stdout`` / ``sys.stderr`` to UTF-8 with replacement.
 
@@ -27,6 +51,67 @@ def ensure_utf8_stdio() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
         except (AttributeError, OSError):
             pass
+
+
+def private_stdin():
+    """Take standard input for this process alone; return it as a binary stream.
+
+    A server whose client writes to its standard input calls this before it
+    starts to read. Every program it starts afterwards inherits the null
+    device. On Windows a program that looks at an inherited pipe blocks for
+    as long as this process waits for a line there, and on every system a
+    program that reads would take a part of the protocol. ``sys.stdin`` is at
+    its end from then on.
+    """
+    stream = _sys.stdin.buffer
+    try:
+        if stream.fileno() != 0:
+            return stream
+    except (AttributeError, OSError, ValueError):
+        return stream
+    own = open(_os.dup(0), "rb")
+    null = _os.open(_os.devnull, _os.O_RDONLY)
+    _os.dup2(null, 0)
+    _os.close(null)
+    return own
+
+
+def input_arrives(descriptor: int, seconds: float) -> bool:
+    """Whether ``descriptor`` has something to read, its end included, within ``seconds``.
+
+    Nothing is read, and no thread stays behind waiting for input.
+    """
+    if _sys.platform != "win32":
+        import select
+
+        try:
+            return bool(select.select([descriptor], [], [], seconds)[0])
+        except (OSError, ValueError):
+            return True
+    import ctypes
+    import msvcrt
+    import time
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel.PeekNamedPipe.argtypes = [
+        wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD,
+    ]
+    handle = msvcrt.get_osfhandle(descriptor)
+    if kernel.GetFileType(handle) != 3:  # FILE_TYPE_PIPE; a file never waits
+        return True
+    available = wintypes.DWORD()
+    deadline = time.monotonic() + seconds
+    # The call fails once the writer has closed the pipe: that is the end.
+    while kernel.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
+        if available.value:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+    return True
 
 
 def can_open_browser() -> bool:

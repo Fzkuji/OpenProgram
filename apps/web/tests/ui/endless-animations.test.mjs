@@ -11,7 +11,7 @@ import postcss from "postcss";
 
 const web = new URL("../../", import.meta.url);
 const files = (pattern) => ["app", "components", "lib"].flatMap((dir) =>
-  readdirSync(new URL(`${dir}/`, web), { recursive: true }).filter((name) => pattern.test(name)).map((name) => `${dir}/${name}`));
+  readdirSync(new URL(`${dir}/`, web), { recursive: true }).filter((name) => pattern.test(name)).map((name) => `${dir}/${name.replaceAll("\\", "/")}`));
 const read = (name) => readFileSync(new URL(name, web), "utf8");
 
 const COMPOSITED = new Set(["transform", "opacity", "translate", "rotate", "scale"]);

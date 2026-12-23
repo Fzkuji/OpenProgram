@@ -162,6 +162,11 @@ def test_release_wrappers_have_no_stale_default_version() -> None:
         assert "No OpenProgram version was given" in source
 
 
+def _without_checkout() -> dict[str, str]:
+    """This environment without PYTHONPATH, which would put another openprogram before the fixture's."""
+    return {name: value for name, value in os.environ.items() if name.upper() != "PYTHONPATH"}
+
+
 @pytest.fixture
 def launcher_runtime(tmp_path: Path) -> tuple[Path, Path]:
     # Exercise actual Python executable loading, not a mocked shell result.
@@ -222,6 +227,8 @@ def test_native_launchers_preserve_unicode_paths_exit_and_console(
 ) -> None:
     runtime, python = launcher_runtime
     launcher = _generate_launchers(tmp_path, runtime, python, flavor)
+    # The folder a command is typed in is no place to import modules from.
+    (tmp_path / "json.py").write_text("raise SystemExit('imported from the working folder')\n", encoding="utf-8")
     invocation = f'call "{launcher}" "argument with spaces"'
     wrapper = tmp_path / "invoke.cmd"
     wrapper.write_text(
@@ -232,7 +239,7 @@ def test_native_launchers_preserve_unicode_paths_exit_and_console(
     result = subprocess.run(
         ["cmd.exe", "/d", "/v:on", "/c", str(wrapper)],
         cwd=tmp_path,
-        env={**os.environ, "OP_LAUNCHER_SENTINEL": "must-not-expand"},
+        env={**_without_checkout(), "OP_LAUNCHER_SENTINEL": "must-not-expand"},
         capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW,
     )
     assert result.returncode == 17, (result.stdout, result.stderr)
@@ -269,7 +276,7 @@ def test_powershell_invocation_preserves_unicode_arguments(
     result = subprocess.run(
         [shutil.which("powershell.exe"), "-NoProfile", "-NonInteractive",
          "-ExecutionPolicy", "Bypass", "-File", str(driver)],
-        cwd=tmp_path, capture_output=True, timeout=30,
+        cwd=tmp_path, env=_without_checkout(), capture_output=True, timeout=30,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     assert result.returncode == 17, (result.stdout, result.stderr)

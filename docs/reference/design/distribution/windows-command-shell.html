@@ -44,6 +44,9 @@
 
 <h2 id="powershell">What runs in PowerShell</h2>
 <p>PowerShell source carries its own UTF-8 setup inside <code translate="no">try</code> and ends with <code translate="no">exit</code>, so in ConstrainedLanguage the setup fails quietly and the exit code still arrives. For 5.1 the setup also sets <code translate="no">$PSDefaultParameterValues['Out-File:Encoding']='utf8'</code>: <code translate="no">&gt;</code> writes UTF-8 with a byte order mark, which read and grep decode.</p>
+<p>The source travels in an environment variable that a fixed <code translate="no">-Command</code> line reads, removes and runs. The length of a command line does not limit it, and errors arrive as text; with <code translate="no">-EncodedCommand</code> PowerShell writes them as CLIXML.</p>
+<p>Git Bash gets its source the same way, and its console is set to UTF-8 too, so <code translate="no">cmd</code>, <code translate="no">ipconfig</code> and other programs of Windows print names in any language.</p>
+<p><code translate="no">cmd</code> reads a batch file in the console's code page too, so one saved as UTF-8 works, and one saved in the system's own code page has its non-ASCII paths misread. The environment block tells the model to run <code translate="no">chcp.com</code> with the system's page before such a file.</p>
 <table class="stack fixed" id="shell-rules">
 <caption>What the environment block tells the model (<code translate="no">ShellProfile.syntax</code>)</caption>
 <thead><tr><th scope="col">Shell</th><th scope="col">Rules</th></tr></thead>
@@ -52,6 +55,7 @@
 <tr><th scope="row">PowerShell 7</th><td>Write PowerShell 7</td></tr>
 <tr><th scope="row">Both</th><td>Codex's three safety rules from <code translate="no">windows_shell_guidance</code>: quote paths with spaces, <code translate="no">-LiteralPath</code> for paths with brackets or stars, nothing deleted outside the working directory unasked</td></tr>
 <tr><th scope="row">Git Bash</th><td>Bash syntax; quote Windows paths or use forward slashes</td></tr>
+<tr><th scope="row">All of them</th><td>Batch files are read as UTF-8: <code translate="no">chcp.com</code> with the system's code page, in the same command, before one that holds non-ASCII text in that page. Left out where the system's page is UTF-8</td></tr>
 </tbody>
 </table>
 <p>The command tool's description is the same everywhere. A new shell changes only that line of the environment block, told once beside the next message (<a href="../context/composition.html#l2">Composition</a>).</p>
@@ -61,6 +65,7 @@
 <li>One command tool with the rules in the environment block follows Codex, which appends its guidance by platform. Claude Code splits Bash and PowerShell into two tools; here that would change the tool list whenever the shell changes and break the cached prompt prefix.</li>
 <li>The 5.1 rules are what 5.1 rejects with a ParserError, which needs no measurement.</li>
 <li>The Out-File default follows Claude Code's prelude. UTF-16 makes read and grep see NUL bytes; the byte order mark is the one fix that needs nothing from the model. Codex sets only the console encoding, so its <code translate="no">&gt;</code> still writes UTF-16. <code translate="no">Set-Content</code> keeps its default, so one file never mixes two encodings.</li>
+<li>5.1 reads a script without a byte order mark in the system code page. <code translate="no">write</code>, <code translate="no">edit</code> and <code translate="no">apply_patch</code> therefore put the mark in a <code translate="no">.ps1</code>, <code translate="no">.psm1</code> or <code translate="no">.psd1</code> file on this computer that has characters outside ASCII. A script already in UTF-8 without the mark stays so, and one that begins with <code translate="no">#!</code> gets none.</li>
 </ul>
 </details>
 
@@ -72,16 +77,25 @@
 <li>MSYS converts only some POSIX paths for a native program. The <code translate="no">find</code> and <code translate="no">rm</code> shims turn that off with <code translate="no">MSYS2_ARG_CONV_EXCL</code>, and the helper converts the operands of <code translate="no">rm</code> itself, by the roots <code translate="no">mount</code> lists. One whose root is unknown is an error, not a guess.</li>
 </ul>
 
+<h2 id="tmp">Which folder /tmp is</h2>
+<p>Git Bash mounts <code translate="no">/tmp</code> on the user's temporary folder, and Windows reads the same text as a folder <code translate="no">tmp</code> on the current drive. The file tools and the permission rules take the folder of Git Bash when it is the host shell (<code translate="no">command_shell.git_bash_temp_folder</code>, read by <code translate="no">filesystem.drive_path</code>), so a file a command writes there is the file <code translate="no">read</code> opens.</p>
+<p>The bash is asked once, on the first path below <code translate="no">/tmp</code>. All MSYS programs of a user share one mount table, made when the first of them starts, so <code translate="no">TMP</code> of the asking process does not decide it. In PowerShell <code translate="no">/tmp</code> keeps the meaning Windows gives it.</p>
+<p>The code of a Windows program has the meaning of Windows as well: <code translate="no">open('/tmp/x')</code> in Python opens <code translate="no">\tmp\x</code> on the current drive. The shell line of the environment section tells the model so, and <code translate="no">write</code> answers with the Windows path of the file.</p>
+
 <h2 id="hook-shell">Which shell runs a hook</h2>
 <table class="stack fixed" id="hook-shells">
 <thead><tr><th scope="col">Hook entry</th><th scope="col">Windows</th><th scope="col">macOS and Linux</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">"shell": "bash"</code> (default)</th><td>The host's bash; without one, PowerShell, and the conversation is told once (<code translate="no">hook_shell_fallback</code>)</td><td><code translate="no">/bin/sh</code></td></tr>
 <tr><th scope="row"><code translate="no">"shell": "powershell"</code></th><td>PowerShell, beside Git Bash too</td><td><code translate="no">pwsh</code></td></tr>
-<tr><th scope="row"><code translate="no">"args": [...]</code></th><td colspan="2"><code translate="no">[command, *args]</code> with no shell, so no quoting rule applies</td></tr>
+<tr><th scope="row"><code translate="no">"args": [...]</code></th><td colspan="2"><code translate="no">[command, *args]</code> with no shell, so no quoting rule applies. On Windows the command may also be a batch or PowerShell file, such as <code translate="no">npx</code>, and a relative path starts from the hook's folder</td></tr>
 </tbody>
 </table>
 <p>The notice says how to fix it: install Git for Windows, declare the hook's shell, or use <code translate="no">command</code> with <code translate="no">args</code>. A hook that cannot run, or times out, still allows the action.</p>
+<p>A plugin's hook may run in the sandbox, which on Windows is bash inside WSL2 and has no Windows PowerShell. A <code translate="no">"shell": "powershell"</code> hook therefore counts as having no sandbox there: a <code translate="no">verified</code> plugin's runs in the host's PowerShell without credentials, and a <code translate="no">community</code> plugin's is not mounted and the plugin's error says so.</p>
+<p>In PowerShell, <code translate="no">${CLAUDE_PLUGIN_ROOT}</code> becomes <code translate="no">${env:CLAUDE_PLUGIN_ROOT}</code>, or the folder itself in a string that expands no variable. A path that starts a statement of a <code translate="no">"shell": "powershell"</code> hook is called with <code translate="no">&amp;</code>, unless it is quoted. A bash hook that runs in PowerShell gets the same spelling without the <code translate="no">&amp;</code>.</p>
+<p>In bash the token becomes the folder in every kind of quotes. Only the single-quoted source of a second shell, as in <code translate="no">bash -c '…'</code>, keeps the token, and that shell expands the exported variable: characters of the path are then not read as source.</p>
+<p>In the WSL2 sandbox the folder, also in <code translate="no">args</code> and in the variables <code translate="no">CLAUDE_PLUGIN_ROOT</code> and <code translate="no">PLUGIN_ROOT</code>, has its Linux path, such as <code translate="no">/mnt/c/Users/…</code>.</p>
 <details>
 <summary>Why this design</summary>
 <table class="stack fixed">
@@ -107,7 +121,7 @@
 <tr><th scope="row">Operands</th><td>Positional words and the values of <code translate="no">-Path</code>, <code translate="no">-LiteralPath</code>, <code translate="no">-Destination</code></td></tr>
 </tbody>
 </table>
-<p>So <code translate="no">bash(rm -rf *)</code> stops <code translate="no">Remove-Item -Recurse -Force .</code>. A command the lowering cannot read for certain (variables, subexpressions, script blocks, arrays, redirections, <code translate="no">&amp;</code>, dot-sourcing, comments, backticks, Unicode quotes and dashes) is asked about, not refused, when it names one of those cmdlets or runs a computed command, and only if a deny rule names <code translate="no">rm</code>, <code translate="no">mv</code> or <code translate="no">cp</code>.</p>
+<p>So <code translate="no">bash(rm -rf *)</code> stops <code translate="no">Remove-Item -Recurse -Force .</code>. A command the lowering cannot read for certain (variables, subexpressions, script blocks, arrays, redirections, <code translate="no">&amp;</code>, dot-sourcing, comments, backticks, Unicode quotes and dashes) is asked about, not refused, when it names one of those cmdlets or runs a computed command, and only if a deny or ask rule names <code translate="no">rm</code>, <code translate="no">mv</code> or <code translate="no">cp</code>.</p>
 <details>
 <summary>Why this design</summary>
 <table class="stack fixed">
@@ -127,7 +141,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Status</th></tr></thead>
 <tbody>
-<tr><th scope="row">Tested</th><td>Resolution, the shim folder's spelling with a stand-in <code translate="no">cygpath</code>, the 5.1 prelude, rule lowering and hook shells, with injected machines and environments. None has run on Windows, Cygwin included; the ConstrainedLanguage exit code test runs only there</td></tr>
+<tr><th scope="row">Tested</th><td>Resolution, the shim folder's spelling with a stand-in <code translate="no">cygpath</code>, the 5.1 prelude, rule lowering and hook shells, with injected machines and environments. On Windows also with real Git Bash and Windows PowerShell 5.1. PowerShell 7 and Cygwin have not been run; the ConstrainedLanguage exit code test runs only on Windows</td></tr>
 <tr><th scope="row">Waiting on a build</th><td>Whether the dugite archive carries a bash is answered by the next Windows base build</td></tr>
 <tr><th scope="row">Not built</th><td>The Web page does not show <code translate="no">hook_shell_fallback</code>: it is logged and sent as a WebSocket frame no client handles yet</td></tr>
 <tr><th scope="row">Unmeasured</th><td>How often the model writes bash syntax into 5.1 or writes UTF-16 files; that baseline needs a Windows machine and real model calls. The byte order mark of <code translate="no">echo 你好 &gt; a.txt</code> is checked only as prelude text</td></tr>

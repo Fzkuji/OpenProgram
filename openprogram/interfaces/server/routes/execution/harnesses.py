@@ -173,7 +173,7 @@ def register(app):
     async def set_session_harness(session_id: str, request: Request, body: dict | None = None):
         from openprogram.interfaces.server.rbac import authorize_session_request
 
-        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:write")
         if auth_err is not None:
             return auth_err
         status, payload = await asyncio.to_thread(switch_harness, session_id, body or {})
@@ -183,7 +183,7 @@ def register(app):
     async def set_harness_agent(session_id: str, request: Request, body: dict | None = None):
         from openprogram.interfaces.server.rbac import authorize_session_request
 
-        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:write")
         if auth_err is not None:
             return auth_err
         status, payload = await asyncio.to_thread(choose_agent, session_id, body or {})

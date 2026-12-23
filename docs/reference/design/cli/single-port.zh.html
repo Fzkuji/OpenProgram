@@ -57,11 +57,11 @@
 </dl>
 
 <h2 id="identical-rebuilds">重建结果一致</h2>
-<p>同一个提交在任何目录里都构建出相同的导出。更新和本地构建的版本按内容共用文件；无故变化的文件会被重新下载和保存。</p>
+<p>同一个提交在任何目录里都构建出相同的导出；在 Windows 上，要在同一个目录里。更新和本地构建的版本按内容共用文件；无故变化的文件会被重新下载和保存。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">原本会变的部分</th><th scope="col">取决于什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">脚本和模块的名字</th><td>脚本及其源码映射的内容，以及模块在仓库里的路径。只移动行号的改动（例如加一行注释）会让脚本换名字，字节不变。Turbopack 的 <code translate="no">root</code> 是仓库；我们用来替换软件包文件的那一个模块（<code translate="no">apps/web/scripts/runtime/bot-frame-clock.cjs</code>）用相对路径指定，所以没有文件带着检出目录。</td></tr>
+<tr><th scope="row">脚本和模块的名字</th><td>脚本及其源码映射的内容，以及模块在仓库里的路径。只移动行号的改动（例如加一行注释）会让脚本换名字，字节不变。Turbopack 的 <code translate="no">root</code> 是仓库；我们用来替换软件包文件的那一个模块（<code translate="no">apps/web/scripts/runtime/bot-frame-clock.cjs</code>）用相对路径指定，所以没有文件带着检出目录。在 Windows 上，React Compiler 改过的模块的源码映射带着检出目录，直到 <code translate="no">move-source-maps.mjs</code> 把它写成仓库内的路径，所以这些脚本的名字也取决于目录。</td></tr>
 <tr><th scope="row">工具类</th><td><code translate="no">app/</code>、<code translate="no">components/</code> 和 <code translate="no">lib/</code>，写在 <code translate="no">app/styles/design/tailwind.css</code> 里。Tailwind 自己的搜索会读 Git 没有忽略的每个文件，测试和构建产物也在内。</td></tr>
 <tr><th scope="row">打包缓存</th><td>不取决于它：从缓存开始的构建和从零开始的构建给出相同的文件。<a href="#bundler-cache">Turbopack 不检查的内容</a>在它运行前检查。</td></tr>
 <tr><th scope="row">构建标识</th><td><code translate="no">_next/static/</code> 的哈希，在导出后替换 Next 的随机标识（同目录的 <code translate="no">name-build-by-content.mjs</code>）。它是那里一个文件夹的名字，也写在每个页面和载荷里。如果 Next 不再把它写在这一步查找的位置，构建会失败。</td></tr>

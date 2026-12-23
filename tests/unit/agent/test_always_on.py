@@ -2072,8 +2072,9 @@ def test_a_search_from_a_parent_directory_leaves_dangerous_files_out(monkeypatch
         records = [f"./{name}\0".encode() + b"1:SECRET" for name in (".ssh/id", "note.txt")]
         ripgrep_lines = "\n".join(grep_module._rg_lines(records, "content", str(home), denied))
         found = " ".join(
-            str(asyncio.run(glob_module.glob_tool.execute("call", {"pattern": pattern, "path": str(home)}, None, None)).content)
-            for pattern in (".ssh/*", "*.txt"))
+            block.text for pattern in (".ssh/*", "*.txt")
+            for block in asyncio.run(
+                glob_module.glob_tool.execute("call", {"pattern": pattern, "path": str(home)}, None, None)).content)
     finally:
         current_turn_request.reset(token)
     assert out == str(home / "note.txt")

@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,6 +50,25 @@ def _row(con, sid, at, role, content=None, *, calls=None, call_id=None, name=Non
 
 def _call(call_id, name, args):
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+def test_hermes_is_looked_for_in_its_default_folder(tmp_path, monkeypatch):
+    """The import, the engine and the gateway's connector agree on it."""
+    from openprogram.models.gateway.agents import hermes as connector
+    from openprogram.runtime.harnesses.hermes import client
+
+    monkeypatch.setattr(hermes.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    for platform, folder in (("linux", tmp_path / ".hermes"), ("win32", tmp_path / "Local" / "hermes")):
+        monkeypatch.setattr(hermes, "sys", SimpleNamespace(platform=platform))
+        assert hermes.default_homes() == [] and not client.configured()
+        _hermes_store(folder).close()
+        (folder / "config.yaml").write_text("model: {}\n")
+        assert hermes.default_homes() == [folder]
+        assert client.hermes_home() == connector.home() == folder and client.configured()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "own"))
+    assert client.hermes_home() == connector.home() == hermes.home() == tmp_path / "own"
 
 
 def test_hermes_turns_tools_results_and_what_is_left_out(tmp_path):
@@ -212,7 +232,7 @@ def test_cursor_editor_chat_and_what_is_left_out(tmp_path):
     assert [c.id for c in found] == ["c1", "c2"]
     c1, c2 = found
     assert (c1.title, c1.cwd, c1.in_editor) == ("Port the parser", "/work/cur", True)
-    assert c2.cwd == "/work/other dir" and c2.title == ""
+    assert c2.cwd == str(Path("/work/other dir")) and c2.title == ""
 
     session = cursor.parse(c1)
     assert session.agent == cursor.AGENT and session.model == "grok-4.6"
@@ -226,6 +246,19 @@ def test_cursor_editor_chat_and_what_is_left_out(tmp_path):
         ("task_v2", None, "", False)]  # left loading by a chat no longer at work
     assert first.reply_text() == "Ported.\n\nThe explorer found it."
     assert cursor.parse(c2).title == "tidy imports"
+
+
+def test_cursor_chat_folder_from_a_uri_without_fspath(tmp_path):
+    home = tmp_path / "User"
+    con = _editor_store(home)
+    folder = tmp_path.resolve() / "my proj#1 é"
+    # VS Code's serialized URI: its path starts with a slash and is not escaped.
+    path = folder.as_posix() if folder.as_posix().startswith("/") else "/" + folder.as_posix()
+    _composer(con, "c1", [{"type": 1, "text": "hi"}], time.time() - 3600, workspaceIdentifier={
+        "uri": {"$mid": 1, "path": path, "scheme": "file"}})
+    con.commit()
+    con.close()
+    assert [c.cwd for c in cursor.conversations([home])] == [str(folder)]
 
 
 def test_cursor_editor_activity(tmp_path):

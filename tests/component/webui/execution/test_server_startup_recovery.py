@@ -236,7 +236,10 @@ def test_dag_recovery_preserves_canonical_paused_execution_after_wait_resolution
             metadata={"status": "running", "execution_kind": "agent_method"},
         )
     )
+    # Before the first run is written: the runs go into the record of the store in use.
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     executions = ExecutionStore(tmp_path / "executions.sqlite")
+    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
     revision = executions.create_revision(manifest={"entrypoint": "agent"})
     execution = executions.admit_execution(
         execution_id="execution-system-recovery",
@@ -292,8 +295,6 @@ def test_dag_recovery_preserves_canonical_paused_execution_after_wait_resolution
         generation=leased.generation,
         expected_execution_version=reserved.status_version,
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
-    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
 
     _exec_dag.reconcile_interrupted_runs()
 
@@ -409,7 +410,10 @@ def test_hydration_projects_cancelled_wait_without_erasing_output(
             metadata={"status": "running"},
         )
     )
+    # Before the first run is written: the runs go into the record of the store in use.
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     executions = ExecutionStore(tmp_path / "executions.sqlite")
+    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
     revision = executions.create_revision(manifest={"entrypoint": "agent"})
     execution = executions.admit_execution(
         execution_id="cancel-execution",
@@ -451,8 +455,6 @@ def test_hydration_projects_cancelled_wait_without_erasing_output(
         target=ExecutionStatus.CANCELLED,
         reason_code="cancel.user",
     )
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
-    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
     _exec_dag.reconcile_session_projection("cancel-wait")
     node = sessions.get_nodes("cancel-wait")[0]
     assert node.metadata["status"] == ("running" if shared_parent else "cancelled")

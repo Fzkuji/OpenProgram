@@ -16,6 +16,7 @@ from typing import Any, Callable, Literal, Mapping, Sequence
 import unicodedata
 import uuid
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.state.audit_chain import get_audit_chain_store
 from openprogram.state.safeguards.dlp import get_dlp_engine
 from openprogram.state.paths import get_state_dir
@@ -584,7 +585,7 @@ class BiTemporalKnowledgeGraph:
         if store is not None:
             self._store = store
         else:
-            resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            resolved.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             self._store = open_relational_store("memory_kg", resolved)
         self._store.apply_migrations("memory_kg", _KG_MIGRATIONS)
 

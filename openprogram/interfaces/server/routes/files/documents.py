@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 from pathlib import Path
 from urllib.parse import quote
@@ -10,6 +11,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.store.document_history import (
     DocumentHistory, DocumentHistoryError, MAX_BYTES, resolve_document,
 )
@@ -69,12 +71,20 @@ async def _raw_body(request: Request, maximum: int = MAX_BYTES) -> bytes:
 
 
 def disk_version(target: Path) -> str:
-    info = target.stat()
+    info = os.stat(filesystem_path(target))
     return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
 
-def _current_content(project_id: str, path: str) -> Response:
+def _document(project_id: str, path: str) -> tuple[Path, str]:
+    """The document's file, returned first to its place when an unfinished save left it moved aside."""
     target, relative = resolve_document(project_id, path)
+    if not os.path.lexists(filesystem_path(target)):
+        DocumentHistory().put_back(project_id, relative)
+    return target, relative
+
+
+def _current_content(project_id: str, path: str) -> Response:
+    target, relative = _document(project_id, path)
     before = disk_version(target)
     raw, mode = DocumentHistory._read_bounded(target)
     version = before if before == disk_version(target) else ""
@@ -103,7 +113,7 @@ def register(app):
     async def get_stat(path: str, project_id: str = "", session_id: str = ""):
         def metadata():
             if project_id:
-                target, _ = resolve_document(project_id, path)
+                target, _ = _document(project_id, path)
             else:
                 from openprogram.state import attachments
                 target = attachments.resolve_session_attachment(
@@ -112,7 +122,7 @@ def register(app):
                 )
                 if target is None:
                     raise HTTPException(status_code=403, detail="path not allowed")
-            if not target.is_file():
+            if not os.path.isfile(filesystem_path(target)):
                 raise HTTPException(status_code=404, detail="not a file")
             # From now on a change to the file is announced to the window
             # under this key (document_changes.py), instead of it asking again.

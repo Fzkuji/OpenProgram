@@ -1,7 +1,7 @@
 """Fresh public probes for identical native read argument semantics."""
 import asyncio
 from datetime import datetime
-from zoneinfo import ZoneInfo
+from openprogram.programs._authoring.reports.io import REPORT_TIMEZONE
 
 import pytest
 from openprogram.programs._authoring.reports.evidence_gate import EvidenceGate
@@ -17,7 +17,7 @@ def test_native_visible_owner_stays_bound_at_minimum_transcript_budget(tmp_path,
     db = SessionStore(tmp_path / "sessions")
     db.create_session("research", agent_id="main")
     db.append_message("research", {"id":"owner", "role":"user", "content":"本周完成实验；下周继续验证。",
-        "timestamp": datetime(2026, 9, 30, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp(),
+        "timestamp": datetime(2026, 9, 30, tzinfo=REPORT_TIMEZONE).timestamp(),
         **owner_authority("owner/install/" + "a" * 16)})
     db.append_message("research", {"id":"assistant", "role":"assistant", "content":"x" * 3000,
         "predecessor":"owner"})

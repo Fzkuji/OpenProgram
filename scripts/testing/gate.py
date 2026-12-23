@@ -16,15 +16,19 @@ on a machine. A pass is recorded in ``<git common dir>/openprogram-gate/`` under
 a hash of the changed blobs: an unrelated commit keeps the record valid,
 another change to the same file does not.
 
-A run has two parts: contracts, changed tests, what failed in the last run of
-this change, the tests that executed the change most directly and the short
-checks; then the rest, only if the first part broke
-nothing. What a finished run found is kept for a week beside the records, by
-the tree it tested. After a correction, a file that passed there and that the
-correction does not reach is not run again; a changed ``conftest.py``,
-lockfile, Python, Node or installed package makes everything run. What fails
-is run again by itself, never the whole selection: see ``_loose``. What fails on
-the parent as well is noted under the parent's tree and not tried again there.
+A run begins with the counted work; then all other commands go on side by
+side (affected_tests.py). Contracts,
+changed tests, what failed in the last run of this change, the tests that
+executed the change most directly and the short checks go first; when they are
+through and the change broke one of them, the run is stopped. What fails is
+run again by itself while the rest goes on: see ``Judge``. What fails on the
+parent as well is noted under the parent's tree and not tried again there.
+
+What a run finds out is kept for a week beside the records, by the tree it
+tested, and written while it goes on, so an interrupted run counts too. The
+next run leaves out a file that passed there and that the difference to that
+tree does not reach; a changed ``conftest.py``, lockfile, Python, Node or
+installed package makes everything run.
 
 The pre-commit hook calls ``--check-staged``, which only looks the record up.
 It reports a missing one and lets the commit through, unless this repository
@@ -39,8 +43,9 @@ an unhandled error, so the hook only blocks on 3.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -53,7 +58,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+
+from scripts.testing import memory_disk
 
 TRUNK = "dev"
 PASSED, FAILED, NOT_JUDGED, REFUSED = 0, 1, 2, 3
@@ -63,7 +71,8 @@ REFUSE_SETTING = "openprogram-gate.refuse"
 EXEMPT = ("docs/", "drafts/", "plans/", "website/")
 # How often a merge is rebuilt because dev moved while it was tested.
 REBUILDS = 3
-WORKERS = (3, 6)  # on a busy and on an idle machine
+# On a busy and on an idle machine. With six on 14 processors the load average was 4 to 9.
+WORKERS = (3, 8)
 # affected_tests.py keeps what tsc found, by content, in the folder this names.
 TYPESCRIPT_STATE = "OPENPROGRAM_TYPESCRIPT_STATE"
 PROCESSES = "OPENPROGRAM_TEST_PROCESSES"  # affected_tests.py's limit
@@ -195,12 +204,15 @@ def _earlier_runs(common: Path, environment: str, change: dict) -> list[dict]:
 
 
 def _keep_run(common: Path, run: dict) -> None:
-    """Written only when a run has judged what it started: one that ended early proves nothing."""
+    """Written again and again while a run goes on: a test file that has passed is proven, whatever
+    becomes of the run. One that found out nothing yet does not take the place of another."""
+    if not (run["failed"] or any(run["passed"].values())):
+        return
     folder = _store(common) / "runs"
     folder.mkdir(parents=True, exist_ok=True)
-    partial = folder / f"{time.time_ns():020d}.partial"
+    partial = folder / f"{run['id']}.partial"
     partial.write_text(json.dumps(run), encoding="utf-8")
-    partial.rename(partial.with_suffix(".json"))
+    partial.replace(partial.with_suffix(".json"))
     for old in sorted(folder.glob("*.json"))[:-RUNS_KEPT]:
         old.unlink(missing_ok=True)
 
@@ -349,8 +361,8 @@ def _waiting_before(queue: Path, ticket: str) -> int:
 
 
 @contextmanager
-def machine_lock() -> Iterator[None]:
-    """One gate at a time, in the order they asked.
+def machine_lock() -> Iterator[bool]:
+    """One gate at a time, in the order they asked. Gives whether this one had to wait.
 
     The kernel drops these locks when the process ends, however it ends, so
     there is no stale owner to detect and no process number to mistake.
@@ -373,7 +385,7 @@ def machine_lock() -> Iterator[None]:
                 shown = ahead
             time.sleep(0.5)
         _end_leftover_run()
-        yield
+        yield shown is not None
     finally:
         (queue / name).unlink(missing_ok=True)
         for descriptor in (held, ticket):
@@ -389,11 +401,11 @@ def _started(process: int) -> str:
     return subprocess.run(["ps", "-o", "lstart=", "-p", str(process)], capture_output=True, text=True).stdout.strip()
 
 
-def _end_group(group: int) -> None:
+def _end_group(group: int, patience: float = 3) -> None:
     for number in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(group, number)
-            for _ in range(30):
+            for _ in range(round(patience * 10)):
                 time.sleep(0.1)
                 os.killpg(group, 0)
         except (ProcessLookupError, PermissionError):
@@ -404,36 +416,79 @@ def _end_leftover_run() -> None:
     """End the tests of a gate that was killed: they still use the test tree."""
     note = cache_root() / "running.json"
     try:
-        running = json.loads(note.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        groups = json.loads(note.read_text(encoding="utf-8"))["groups"]
+    except (OSError, ValueError, KeyError):
         return
-    if running["started"] and _started(running["group"]) == running["started"]:
-        print("gate: ending the tests of a gate that was killed", flush=True)
-        _end_group(running["group"])
+    for group, started in groups:
+        if started and _started(group) == started:
+            print("gate: ending the tests of a gate that was killed", flush=True)
+            _end_group(group, KEEPING)
     note.unlink(missing_ok=True)
 
 
-def _run(command: list[str], directory: Path, *, env: dict[str, str]) -> tuple[int, list[str]]:
-    """Run at low priority in a process group of its own; echo and return the output."""
-    print(f"\n$ {shlex.join(command)}", flush=True)
-    process = subprocess.Popen(
-        ["nice", "-n", "10", *command], cwd=directory, env=env, start_new_session=True,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-    )
-    note = cache_root() / "running.json"
-    lines: list[str] = []
-    try:
-        note.write_text(json.dumps({"group": process.pid, "started": _started(process.pid)}), encoding="utf-8")
-        assert process.stdout is not None
-        for line in process.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            lines.append(line)
-        return process.wait(), lines
-    finally:
-        _end_group(process.pid)
-        process.wait()
-        note.unlink(missing_ok=True)
+#: Seconds a run that is stopped has to keep what its tests executed.
+KEEPING = 60
+
+
+class Commands:
+    """The commands that run now, each at low priority in a process group of its own."""
+
+    def __init__(self) -> None:
+        self.note = cache_root() / "running.json"
+        self.groups: dict[int, str] = {}
+        self.lock = threading.RLock()
+        self.closed = False
+
+    def _noted(self) -> None:
+        self.note.write_text(json.dumps({"groups": [*self.groups.items()]}), encoding="utf-8")
+
+    def run(self, command: list[str], directory: Path, *, env: dict[str, str], title: str = "",
+            started: Callable[[int], None] | None = None) -> tuple[int, list[str]]:
+        """Return the exit status and the output. With a title the output is printed whole at the end, so that
+        it does not mix with that of the run beside it; without one it is printed as it comes."""
+        lines: list[str] = []
+        with self.lock:
+            if self.closed:
+                raise GateError("the run is being ended")
+            process = subprocess.Popen(
+                ["nice", "-n", "10", *command], cwd=directory, env=env, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+            )
+            self.groups[process.pid] = _started(process.pid)
+            self._noted()
+        if started is not None:
+            started(process.pid)
+        try:
+            if not title:
+                print(f"\n$ {shlex.join(command)}", flush=True)
+            assert process.stdout is not None
+            for line in process.stdout:
+                lines.append(line)
+                if not title:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+            status = process.wait()
+        finally:
+            _end_group(process.pid)
+            process.wait()
+            with self.lock:
+                del self.groups[process.pid]
+                self._noted()
+        if title:
+            print(f"\ngate: {title}\n$ {shlex.join(command)}\n{''.join(lines)}", end="", flush=True)
+        return status, lines
+
+    def close(self) -> None:
+        """End what still runs and let nothing start any more."""
+        with self.lock:
+            self.closed = True
+            groups = [*self.groups]
+        enders = [threading.Thread(target=_end_group, args=(group, KEEPING)) for group in groups]
+        for ender in enders:
+            ender.start()
+        for ender in enders:
+            ender.join()
+        self.note.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- test tree
@@ -467,7 +522,9 @@ def prune_bytecode(folder: Path, sources: list[Path]) -> None:
 def idle_workers(idle: float) -> int:
     """How many test processes the machine has room for beside its owner's work.
 
-    They run at low priority, but each also takes up to a gigabyte of memory.
+    Each keeps a quarter to 0.6 of a processor busy, and affected_tests.py gives the other commands half
+    as many processors as there are test processes: together about as many as are idle, less two. They run
+    at low priority, but each also takes up to 0.6 gigabytes of memory.
     """
     least, most = WORKERS
     return max(least, min(most, round(idle) - 2))
@@ -516,7 +573,8 @@ class CandidateTree:
         folder = cache_root() / hashlib.sha256(str(self.common).encode()).hexdigest()[:16]
         folder.mkdir(parents=True, exist_ok=True)
         self.path = folder / "tree"
-        self.packages_note = folder / "node-packages"
+        # What fails is asked of the parent while the change is still being tested.
+        self.parent = folder / "parent"
         asked = subprocess.run([_python(self.main), "-I", "-c", _ASK_INTERPRETER], capture_output=True, text=True)
         if asked.returncode:
             raise GateError(f"{_python(self.main)} does not start: {asked.stderr.strip()[-300:]}")
@@ -530,7 +588,7 @@ class CandidateTree:
                 shutil.rmtree(old, ignore_errors=True)
         # A source is compiled again when its time or size differs, and Git gives
         # every file it changes a new time.
-        prune_bytecode(self.bytecode, [self.path.resolve(), *map(Path, self.interpreter["roots"])])
+        prune_bytecode(self.bytecode, [self.path.resolve(), self.parent.resolve(), *map(Path, self.interpreter["roots"])])
 
     def environment(self) -> dict[str, str]:
         """The variables of every check run in the tree."""
@@ -539,10 +597,10 @@ class CandidateTree:
         environment["PYTHONPYCACHEPREFIX"] = str(self.bytecode)
         environment[TYPESCRIPT_STATE] = str(self.bytecode.parent)
         # pytest-xdist reads the first for `-n auto`, affected_tests.py the second for its limit.
-        workers = environment.get("PYTEST_XDIST_AUTO_NUM_WORKERS") or str(idle_workers(idle_processors()))
-        environment["PYTEST_XDIST_AUTO_NUM_WORKERS"] = workers
-        environment.setdefault(PROCESSES, workers)
-        return environment
+        workers = (environment.get(PROCESSES) or environment.get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+                   or str(idle_workers(idle_processors())))
+        environment["PYTEST_XDIST_AUTO_NUM_WORKERS"] = environment[PROCESSES] = workers
+        return {**environment, **memory_disk.environment()}
 
     def fingerprint(self, commit: str) -> str:
         """What a result depends on beside the sources: Python, Node and every installed package."""
@@ -562,29 +620,30 @@ class CandidateTree:
             installed = b""
         return f"{locked.strip()} {hashlib.sha256(installed).hexdigest()}"
 
-    def place(self, commit: str) -> None:
-        """Check ``commit`` out with nothing else beside it."""
+    def place(self, commit: str, path: Path | None = None) -> None:
+        """Check ``commit`` out with nothing else beside it, in the tree under test or in ``path``."""
+        path = path or self.path
+        note = path.with_name(f"node-packages{'' if path == self.path else f'-{path.name}'}")
         # The user's hooks act on checkouts people work in, not on this one.
         quiet = ("-c", "core.hooksPath=/dev/null")
         packages = self._packages(commit)
-        if self._is_ours():
-            keep = self.packages_note.is_file() and self.packages_note.read_text(encoding="utf-8") == packages
+        if self._is_ours(path):
+            keep = note.is_file() and note.read_text(encoding="utf-8") == packages
             excluded = ("-e", "node_modules") if keep else ()
-            placed = (_git(self.path, *quiet, "checkout", "--quiet", "--force", "--detach", commit, check=False),
-                      _git(self.path, "clean", "-ffdxq", *excluded, check=False))
+            placed = (_git(path, *quiet, "checkout", "--quiet", "--force", "--detach", commit, check=False),
+                      _git(path, "clean", "-ffdxq", *excluded, check=False))
             if any(done.returncode for done in placed):
-                shutil.rmtree(self.path)  # for instance an index lock left by a killed Git
-        if not self.path.exists() or not self._is_ours():
-            shutil.rmtree(self.path, ignore_errors=True)
+                shutil.rmtree(path)  # for instance an index lock left by a killed Git
+        if not path.exists() or not self._is_ours(path):
+            shutil.rmtree(path, ignore_errors=True)
             # Twice: a gate killed while Git created the worktree leaves its registration locked.
-            _git(self.root, *quiet, "worktree", "add", "--quiet", "--force", "--force", "--detach",
-                 str(self.path), commit)
-        self.packages_note.write_text(packages, encoding="utf-8")
+            _git(self.root, *quiet, "worktree", "add", "--quiet", "--force", "--force", "--detach", str(path), commit)
+        note.write_text(packages, encoding="utf-8")
 
-    def _is_ours(self) -> bool:
-        if not (self.path / ".git").is_file():
+    def _is_ours(self, path: Path) -> bool:
+        if not (path / ".git").is_file():
             return False
-        done = _git(self.path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+        done = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
         return done.returncode == 0 and Path(done.stdout.strip()) == self.common
 
 
@@ -597,51 +656,50 @@ def _python(main: Path) -> str:
 
 
 # These read files and nothing else: a second run says the same.
-SAME_AGAIN = frozenset({"tsc", "lint ratchet", "async blocking check", "scenario coverage", "docs check"})
+SAME_AGAIN = frozenset({"tsc", "CLI tsc", "lint ratchet", "async blocking check", "scenario coverage", "docs check"})
+#: More single tests than this are named by their files: a command line holds a megabyte.
+TESTS_NAMED = 200
+#: What failed that is run again at the same time, beside the run that goes on.
+JUDGED_AT_ONCE = 2
+#: Seconds between two writings of what a run has found so far.
+KEPT_EVERY = 5
+
+
+def _file_of(name: str) -> str:
+    """The test file of a failure: ``tests/a.py::test``, ``tests/a.test.ts: name`` or the file itself."""
+    return name.partition("::")[0].partition(": ")[0]
+
+
+def _tests_only(command: list[str], tests: list[str]) -> list[str]:
+    """A pytest over single tests, in one process and one after the other, that says of each whether it passed."""
+    at = command.index("-n")
+    # One worker and not this process itself: a test over its time limit ends the process it
+    # runs in, and only pytest-xdist then names it and runs the others in a new one.
+    head = [part for part in (*command[:at], "-n", "1", *command[at + 2:]) if not part.startswith("tests/")]
+    return [*head, "-rpfE", *tests]
 
 
 def _again(failed: dict) -> list[str]:
-    """The command limited to what failed, or whole when it stopped early; tests one after the other."""
+    """The command limited to what failed, or whole when it stopped early."""
     from scripts.testing.affected_tests import ASYNC_BLOCKING, LINT_RATCHET
 
     command = failed["command"]
-    is_pytest = "pytest" in command
+    if not failed["complete"]:
+        return command
     for check in (LINT_RATCHET, ASYNC_BLOCKING):
-        if check in command and failed["complete"]:
+        if check in command:
             return [*command[:command.index(check) + 1],
                     *sorted({name.partition(": ")[0] for name in failed["failures"]})]
-    if failed["complete"] and failed["files"]:
-        command = [part for part in command if not part.startswith("tests/")] + failed["files"]
-    if is_pytest and (failed["complete"] or failed["status"] == 5):
-        at = command.index("-n")
-        # One worker and not this process itself: a test over its time limit ends the process it
-        # runs in, and only pytest-xdist then names it and runs the others in a new one.
-        # Without the option, one file that cannot be imported would keep the others from running.
-        command = [*command[:at], "-n", "1", "--continue-on-collection-errors", *command[at + 2:]]
+    if "pytest" in command:
+        return _tests_only(command, failed["failures"] if len(failed["failures"]) <= TESTS_NAMED else failed["files"])
+    if failed["files"]:
+        return [part for part in command if not part.startswith("tests/")] + failed["files"]
     return command
 
 
-def _check(tree: CandidateTree, directory: str, command: list[str], environment: dict[str, str]) -> tuple[int, list[str]]:
-    """Run one check again, in the surroundings its first run had."""
-    from scripts.testing.affected_tests import CLI_ROOT, cli_environment
-
-    if directory != CLI_ROOT:
-        return _run(command, tree.path / directory, env=environment)
-    with tempfile.TemporaryDirectory(prefix="openprogram-cli-retry-") as home:
-        return _run(command, tree.path / directory, env=cli_environment(home))
-
-
-def _loose(failed: dict, passed_alone: list[str], untouched: list[str]) -> dict | None:
-    """The run that decides about tests which failed among others and passed by themselves.
-
-    One whose file executed nothing of the change has not failed because of it.
-    The files of the others run once more as they did at first, with the same
-    number of processes; what fails then too is asked of the parent in the same way.
-    """
-    files = sorted({name.partition("::")[0] for name in passed_alone} - set(untouched))
-    if "pytest" not in failed["command"] or not failed["complete"] or not files:
-        return None
-    return {**failed, "command": [part for part in failed["command"] if not part.startswith("tests/")] + files}
+def _passed(lines: list[str]) -> set[str]:
+    """The tests a pytest with ``-rp`` names as passed."""
+    return {line.rstrip("\n").removeprefix("PASSED ") for line in lines if line.startswith("PASSED tests/")}
 
 
 @dataclass
@@ -649,187 +707,472 @@ class Verdict:
     second_run: list[str] = field(default_factory=list)
     already: list[str] = field(default_factory=list)
     broken: list[str] = field(default_factory=list)
-    #: What a check of counted work said below the name of a failure.
-    numbers: dict[str, str] = field(default_factory=dict)
+    #: Failed once in the rest of a run that ended before they were run again.
+    unjudged: list[str] = field(default_factory=list)
+    #: What stands below the name of a failure: numbers of counted work, the message of an unhandled error.
+    details: dict[str, str] = field(default_factory=dict)
 
 
-def _judge_failures(tree: CandidateTree, parent: str, report: dict, environment: dict[str, str],
-                    defects: OpenDefects, verdict: Verdict) -> None:
-    """Tell what this change broke from what fails by chance or failed before; may leave the parent checked out."""
-    from scripts.testing.affected_tests import (
-        COUNTED_WORK,
-        REQUIRED_NODE_TREE,
-        _label,
-        adds_work,
-        judge,
-        numbers_of,
-        prepare_web,
-    )
+class Judge:
+    """Tells what this change broke from what fails by chance or failed before, while the run goes on.
 
-    second_run, already, broken = verdict.second_run, verdict.already, verdict.broken
-    remaining: list[tuple[dict, list[str]]] = []
-    for failed in report["failed"]:
-        failed, listed = defects.without(failed)
-        already += listed
-        if failed is None:
-            continue
+    What failed runs once more, limited to it and beside the rest of the run; counted work
+    is counted again when nothing else runs, on the parent too. What fails
+    again is asked of the parent, in a tree of its own. A test that passes was slower or
+    less lucky among the others, or stumbled over what an earlier test left in the process:
+    the tests that ran just before it then run again in front of it, unless its file
+    executed nothing of the change.
+    """
+
+    def __init__(self, tree: CandidateTree, parent: str, commands: Commands, environment: dict[str, str],
+                 defects: OpenDefects) -> None:
+        self.tree, self.parent, self.commands, self.environment, self.defects = tree, parent, commands, environment, defects
+        self.verdict = Verdict()
+        self.untouched: set[str] = set()
+        self.pytest: list[str] = []
+        self.before: dict[str, list[str]] = {}
+        self.waiting: list[str] = []  # Python tests that failed since the last ones were taken
+        self.apart: list[dict] = []  # counted work, for when nothing else runs
+        self.taken: set[str] = set()
+        self.lanes = ThreadPoolExecutor(JUDGED_AT_ONCE)
+        self.tasks: set[Future] = set()
+        self.tests_task: Future | None = None
+        self.lock = threading.Lock()
+        self.parent_lock = threading.Lock()
+        self.parent_there = False
+
+    # -- what the run hands in
+
+    def failing(self, name: str, before: list[str]) -> None:
+        if name not in self.taken:
+            self.taken.add(name)
+            self.before[name] = before
+            self.waiting.append(name)
+
+    def ended(self, failed: dict, not_ended: list[str]) -> None:
+        """A command that failed; ``not_ended`` are the test files of a pytest that did not end."""
+        from scripts.testing.affected_tests import COUNTED_WORK, _label
+
+        if _label(failed["command"]) in COUNTED_WORK:
+            self.apart.append(failed)
+            return
+        if _label(failed["command"]) != "pytest":
+            self._start(self._judge, failed)
+            return
+        for name in failed["failures"]:
+            self.failing(name, [])
+        if not failed["complete"]:
+            head = [part for part in failed["command"] if not part.startswith("tests/")]
+            left = not_ended or [part for part in failed["command"] if part.startswith("tests/")]
+            self._start(self._judge, {**failed, "command": [*head, *left], "failures": [], "files": []})
+
+    def step(self, *, run_ended: bool) -> None:
+        """Take up what has failed meanwhile, and raise what went wrong in judging."""
+        for task in [one for one in self.tasks if one.done()]:
+            self.tasks.remove(task)
+            task.result()
+        if self.waiting and (self.tests_task is None or self.tests_task.done()):
+            names, self.waiting = self.waiting, []
+            self.tests_task = self._start(self._judge, {
+                "directory": ".", "command": self.pytest, "status": 1, "complete": True, "failures": names,
+                "files": sorted({_file_of(name) for name in names})})
+        if run_ended and self.apart and not self.busy():
+            if self.verdict.broken:  # it is refused either way
+                self._leave_apart()
+            else:
+                self._start(self._judge, self.apart.pop(0))
+
+    def _leave_apart(self) -> None:
+        self.verdict.unjudged += [name for failed in self.apart for name in failed["failures"]]
+        self.apart.clear()
+
+    def busy(self) -> bool:
+        return bool(self.tasks or self.waiting)
+
+    def leave(self, but: set[str]) -> None:
+        """The run is to stop: what waits is not judged any more, except in the files of ``but``."""
+        self.verdict.unjudged += [name for name in self.waiting if _file_of(name) not in but]
+        self.waiting = [name for name in self.waiting if _file_of(name) in but]
+        self._leave_apart()
+
+    def _start(self, work: Callable[[dict], None], failed: dict) -> Future:
+        task = self.lanes.submit(work, failed)
+        self.tasks.add(task)
+        return task
+
+    # -- in a thread for each
+
+    def _check(self, path: Path, directory: str, command: list[str], title: str) -> tuple[int, list[str]]:
+        """Run one check again, in the surroundings its first run had."""
+        from scripts.testing.affected_tests import CLI_ROOT, cli_environment
+
+        if directory != CLI_ROOT:
+            return self.commands.run(command, path / directory, env=self.environment, title=title)
+        with tempfile.TemporaryDirectory(prefix="openprogram-cli-retry-") as home:
+            return self.commands.run(command, path / directory, env=cli_environment(home), title=title)
+
+    def _judge(self, failed: dict) -> None:
+        from scripts.testing.affected_tests import _label, details_of, judge
+
+        verdict = self.verdict
+        with self.lock:
+            left, listed = self.defects.without(failed)
+        verdict.already += listed
+        if left is None:
+            return
+        failed, label = left, _label(left["command"])
         command = _again(failed)
-        if failed["complete"] and _label(failed["command"]) in SAME_AGAIN:
-            remaining.append(({**failed, "command": command}, failed["failures"]))
-            continue
-        print("\ngate: running what failed once more", flush=True)
-        status, lines = _check(tree, failed["directory"], command, environment)
+        if failed["complete"] and label in SAME_AGAIN:
+            self._ask_parent({**failed, "command": command}, failed["failures"])
+            return
+        status, lines = self._check(self.tree.path, failed["directory"], command, "ran what failed once more")
         repeated = judge(failed["directory"], command, status, lines)
-        verdict.numbers.update(numbers_of(command, lines))
+        verdict.details.update(details_of(command, lines))
         still: list[str] = []
         alone: list[str] = []
-        if repeated is None:
-            alone = failed["failures"] or [_label(failed["command"])]
-        elif not repeated.complete:
-            broken.append(f"{_label(failed['command'])}: exit {repeated.status} without naming what failed")
+        if repeated is None and (label != "pytest" or not failed["complete"]):
+            alone = failed["failures"] or [label]
+        elif repeated is not None and not repeated.complete and not (
+                label == "pytest" and status == 5 and failed["complete"]):
+            self._unnamed(label, status, lines)
         elif not failed["complete"]:
-            still = repeated.failures
+            still = repeated.failures if repeated else []
         else:
+            again = repeated.failures if repeated else []
             # A test that failed in only one of the two runs has passed once.
             # A file that could not be loaded the first time has not had its tests judged.
-            unloaded = tuple(f"{file}:" for file in failed["files"]
-                             if {file, f"{file}: {file}"} & set(failed["failures"]))
-            still = [name for name in repeated.failures
-                     if name in failed["failures"] or name.startswith(unloaded)]
-            alone = [name for name in failed["failures"] if name not in repeated.failures]
-        if loose := _loose(failed, alone, report.get("untouched", [])):
-            print("\ngate: running what passed alone once more beside the others", flush=True)
-            status, lines = _check(tree, loose["directory"], loose["command"], environment)
-            among_others = judge(loose["directory"], loose["command"], status, lines)
-            if among_others and not among_others.complete:
-                broken.append(f"{_label(loose['command'])}: exit {among_others.status} without naming what failed")
-            again = [name for name in alone if among_others and name in among_others.failures]
-            alone = [name for name in alone if name not in again]
-            if again:
-                remaining.append((loose, again))
-        second_run += alone
+            unloaded = tuple(f"{file}{mark}" for file in failed["files"]
+                             if {file, f"{file}: {file}"} & set(failed["failures"]) for mark in (":", "::"))
+            still = [name for name in again if name in failed["failures"] or name.startswith(unloaded)]
+            if label == "pytest":
+                # A test that is named and does not exist lets pytest-xdist run nothing and say nothing.
+                named = len(failed["failures"]) <= TESTS_NAMED
+                passed = _passed(lines)
+                files = {_file_of(name) for name in (*passed, *again)}
+                still += [name for name in failed["failures"] if named and name not in still
+                          and name not in (passed if "::" in name else files)]
+            alone = [name for name in failed["failures"] if name not in still]
+        if label == "pytest" and failed["complete"] and alone:
+            alone = self._after_others(failed, alone)
+        verdict.second_run += alone
         if still:
-            remaining.append(({**failed, "command": command}, still))
-    if not remaining:
-        return
+            self._ask_parent({**failed, "command": command}, still)
 
-    # Arguments that are files in the candidate; the parent may lack some.
-    files = {part for failed, _still in remaining for part in failed["command"][2:]
-             if (tree.path / failed["directory"] / part).exists()}
-    had_packages = (tree.path / REQUIRED_NODE_TREE).is_dir()
-    tree.place(parent)
-    # Another lockfile takes node_modules away. Without it everything that
-    # needs node would fail on the parent and excuse what this change broke.
-    if had_packages and (missing_packages := prepare_web(tree.path)):
-        raise GateError(f"the parent cannot be compared: {missing_packages}")
-    for failed, still in remaining:
-        print(f"\ngate: running it on the parent {parent[:10]}", flush=True)
-        directory = tree.path / failed["directory"]
-        named = files.intersection(failed["command"])
-        missing = {part for part in named if not (directory / part).exists()}
-        command = [part for part in failed["command"] if part not in missing]
+    def _after_others(self, failed: dict, alone: list[str]) -> list[str]:
+        """Of the tests that passed by themselves, those that also pass after what ran before them."""
+        from scripts.testing.affected_tests import judge
+
+        left = [name for name in alone if self.before[name] and _file_of(name) not in self.untouched]
+        passed = [name for name in alone if name not in left]
+        while left:
+            # What ran before the one that came last often holds the others.
+            last = max(left, key=lambda name: len(self.before[name]))
+            group = [name for name in left if name == last or name in self.before[last]]
+            left = [name for name in left if name not in group]
+            command = _tests_only(self.pytest, [*self.before[last], last])
+            status, lines = self._check(self.tree.path, ".", command, "ran it after the tests that had run before it")
+            repeated = judge(".", command, status, lines)
+            if repeated is not None and not repeated.complete:
+                self._unnamed("pytest", status, lines)
+                continue
+            again = [name for name in group if repeated and name in repeated.failures]
+            passed += [name for name in group if name not in again]
+            if again:
+                self._ask_parent({**failed, "command": command}, again)
+        return passed
+
+    def _unnamed(self, label: str, status: int, lines: list[str]) -> None:
+        name = f"{label}: exit {status} without naming what failed"
+        said = [line.strip() for line in lines if line.strip()][-3:]
+        self.verdict.details[name] = "its output ended with: " + " | ".join(said) if said else "it printed nothing"
+        self.verdict.broken.append(name)
+
+    def _parent_tree(self) -> Path:
+        from scripts.testing.affected_tests import REQUIRED_NODE_TREE, prepare_web
+
+        path = self.tree.parent
+        with self.parent_lock:
+            if not self.parent_there:
+                self.tree.place(self.parent, path)
+                # Without the packages everything that needs node would fail on the parent
+                # and excuse what this change broke.
+                if (self.tree.path / REQUIRED_NODE_TREE).is_dir() and (missing := prepare_web(path)):
+                    raise GateError(f"the parent cannot be compared: {missing}")
+                self.parent_there = True
+        return path
+
+    def _ask_parent(self, failed: dict, still: list[str]) -> None:
+        from scripts.testing.affected_tests import COUNTED_WORK, _label, adds_work, details_of, judge
+
+        label = _label(failed["command"])
+        path = self._parent_tree()
+        directory = path / failed["directory"]
+        # Arguments that are files in the candidate; the parent may lack some.
+        named = {part for part in failed["command"][2:] if (self.tree.path / failed["directory"] / _file_of(part)).is_file()}
+        command = [part for part in failed["command"] if part not in named or (directory / _file_of(part)).exists()]
+        known: set[str] = set()
         # Without any file named, a check would judge the whole repository.
-        lost_all = bool(named) and missing == named
-        before, parents = None, {}
-        if not lost_all and directory.is_dir():
-            status, lines = _check(tree, failed["directory"], command, environment)
-            before, parents = judge(failed["directory"], command, status, lines), numbers_of(command, lines)
-        known = {name for name in before.failures
-                 if not adds_work(verdict.numbers.get(name, ""), parents.get(name, ""))} if before else set()
-        if _label(failed["command"]) not in COUNTED_WORK:  # how far over budget is asked each time
-            defects.add(failed, sorted(known))
-        already += [name for name in still if name in known]
-        broken += [name for name in still if name not in known]
+        while directory.is_dir() and (not named or named.intersection(command)):
+            status, lines = self._check(path, failed["directory"], command, f"ran it on the parent {self.parent[:10]}")
+            before, parents = judge(failed["directory"], command, status, lines), details_of(command, lines)
+            failures = before.failures if before else []
+            known.update(name for name in failures
+                         if not adds_work(self.verdict.details.get(name, ""), parents.get(name, "")))
+            tests = {part for part in command if part.startswith("tests/") and "::" in part}
+            # One test the parent does not have lets pytest-xdist run none of them: ask for those it has.
+            if label != "pytest" or not (unseen := tests - _passed(lines) - set(failures)) or unseen != tests:
+                break
+            there = self._those_of(path, sorted({_file_of(test) for test in tests}))
+            if not tests - there or not tests & there:
+                break
+            command = [part for part in command if part not in tests - there]
+        if label not in COUNTED_WORK:  # how far over budget is asked each time
+            with self.lock:
+                self.defects.add(failed, sorted(known))
+        self.verdict.already += [name for name in still if name in known]
+        self.verdict.broken += [name for name in still if name not in known]
+
+    def _those_of(self, path: Path, files: list[str]) -> set[str]:
+        """The tests these files hold on the parent."""
+        head = self.pytest[:self.pytest.index("-n")]
+        marker = self.pytest[self.pytest.index("-m", 2):][:2]
+        _status, lines = self._check(path, ".", [*head, "--collect-only", "--continue-on-collection-errors", *marker, *files],
+                                     "asked which of them the parent has")
+        return {line.rstrip("\n") for line in lines if line.startswith("tests/") and "::" in line}
+
+
+class Tail:
+    """The complete lines a file has gained since it was last read."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.read = 0
+
+    def lines(self) -> list[dict]:
+        try:
+            with self.path.open("rb") as stream:
+                stream.seek(self.read)
+                new = stream.read()
+        except FileNotFoundError:
+            return []
+        new = new[:new.rfind(b"\n") + 1]
+        self.read += len(new)
+        return [json.loads(line) for line in new.splitlines()]
+
+
+class Found:
+    """What a run has found so far, as it is kept for the next one."""
+
+    def __init__(self, common: Path, run: dict, failed_before: list[str]) -> None:
+        self.common, self.run = common, run
+        self.before = set(failed_before)  # a run that is stopped may not have come to them
+        self.plan: dict | None = None
+        self.planned = 0.0
+        self.first: set[str] = set()  # test files, and commands, a run stops after when they broke something
+        self.commands: list[str] = []
+        self.failures: dict[str, set[str]] = {}  # test file -> what failed in it
+        self.of_check: dict[str, set[str]] = {}  # the same for a check that counts as a whole
+        self.durations: dict[str, list[float]] = {}
+        self.broke = False
+        self.kept = time.monotonic()
+
+    def take(self, line: dict, judge: Judge) -> None:
+        from scripts.testing.affected_tests import COUNTED_WORK, alone, how_run
+
+        passed = self.run["passed"]
+        if "plan" in line:
+            self.plan, self.planned = line, time.monotonic()
+            # The pytest itself goes on with the rest.
+            self.first = {*line["first"], *(f"{label} " for label, first in line["plan"] if first and label != "pytest")}
+            self.commands = [label for label, _first in line["plan"]]
+            judge.untouched, judge.pytest = set(line["untouched"]), alone(line["pytest"])
+            self._add(line["passed"])
+        elif "failing" in line:
+            self.failures.setdefault(_file_of(line["failing"]), set()).add(line["failing"])
+            judge.failing(line["failing"], line["before"])
+        elif "file" in line:
+            self.first.discard(line["file"])
+            self.durations[line["file"]] = [line["seconds"], line["tests"]]
+            if not line["failed"]:
+                passed["python"][line["file"]] = how_run(line["file"], self.plan["pytest"])
+        else:
+            label, failed = line["command"], line["failed"]
+            self.commands.remove(label)
+            self.first.discard(f"{label} ")
+            self.run["seconds"][label] = round(self.run["seconds"].get(label, 0) + line["seconds"], 1)
+            self._add(line["passed"])
+            if label == "pytest":
+                self.first = {one for one in self.first if one.endswith(" ")}  # files whose tests are all left out never end
+            if failed:
+                self.broke = True
+                judge.verdict.details.update(line["details"])
+                place = "" if failed["directory"] == "." else f"{failed['directory']}/"
+                for name in failed["failures"] if failed["files"] else ():
+                    self.failures.setdefault(f"{place}{_file_of(name)}", set()).add(name)
+                if label in COUNTED_WORK or label == "CLI Vitest":
+                    self.of_check[label] = set(failed["failures"])
+                judge.ended(failed, [part for part in self.plan["pytest"] if part.startswith("tests/")
+                                     and part not in self.durations] if label == "pytest" else [])
+
+    def _add(self, more: dict) -> None:
+        passed = self.run["passed"]
+        passed["python"].update(more["python"])
+        passed["scopes"].update(more["scopes"])
+        for kind in ("web", "commands"):
+            passed[kind] = sorted({*passed[kind], *more[kind]})
+
+    def keep(self, verdict: Verdict, *, finished: bool = False) -> None:
+        """What failed and then passed has passed, as for the record of the whole change."""
+        from scripts.testing.affected_tests import COUNTED_WORK, how_run
+
+        excused = set(verdict.second_run)
+        passed = self.run["passed"]
+        failed = set()
+        for place, names in self.failures.items():
+            if names <= excused and place.startswith("tests/") and place in self.durations:
+                passed["python"][place] = how_run(place, self.plan["pytest"])
+            elif names <= excused and place.startswith("apps/web/tests/"):
+                passed["web"] = sorted({*passed["web"], place})
+            elif "/" in place:
+                failed.add(place)
+        for label, names in self.of_check.items():
+            if names and names <= excused:
+                if label in COUNTED_WORK:
+                    passed["scopes"][label] = []
+                else:
+                    passed["commands"] = sorted({*passed["commands"], label})
+        judged = {*passed["python"], *passed["web"]}
+        self.run["failed"] = sorted(failed | (set() if finished else self.before - judged))
+        _keep_run(self.common, self.run)
+        self.kept = time.monotonic()
 
 
 def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | None = None) -> dict | None:
     """Run the affected tests of ``commit``; what to record, or None when it breaks something.
 
-    In two parts, and only the first when that one breaks: contracts, changed
-    tests, what failed last time and the short checks; then the rest. What
-    earlier runs proved for this tree is not run again.
+    What most likely fails runs first. Once that is through and
+    broke something, the run is stopped. What earlier runs proved for this tree is not run
+    again, whether they came to their end or not.
     """
     change = change or {"branch": "", "files": []}
     state = tree.fingerprint(commit)
     defects = OpenDefects(tree.common, tree.content(parent), state)
-    earlier = tree.path.parent / "earlier.json"
-    earlier.write_text(json.dumps(_earlier_runs(tree.common, state, change)), encoding="utf-8")
-    report_file = tree.path.parent / "report.json"
-    verdict = Verdict()
-    run = {"commit": commit, "time": _now(), "environment": state, "change": change, "seconds": {},
-           "passed": {"python": {}, "web": [], "commands": []}, "failed": []}
-    not_covered = 0
-    for part in ("first", "rest"):
-        began = time.monotonic()
-        environment = tree.environment()  # with as many processes as there is room for now
-        # Before each part: a file a test of the first left behind would count as a change in the second.
-        tree.place(commit)
-        report_file.unlink(missing_ok=True)
-        status, _lines = _run(
-            [_python(tree.main), "-m", "scripts.testing.affected_tests", "--base", parent, "--run", "--stage", part,
-             "--plan", str(tree.path.parent / "plan.json"), "--earlier", str(earlier), "--report", str(report_file)], tree.path, env=environment)
-        if not report_file.is_file():
-            raise GateError(f"affected_tests stopped before running tests (exit {status})")
-        report = json.loads(report_file.read_text(encoding="utf-8"))
-        if status != 0 and not report["failed"] and not report["unavailable"]:
-            raise GateError(f"affected_tests failed (exit {status}) without naming a check")
-        not_covered += len(report["uncovered"])
-        run["passed"]["python"].update(report["passed"]["python"])
-        for kind in ("web", "commands"):
-            run["passed"][kind] = sorted({*run["passed"][kind], *report["passed"][kind]})
-        run["failed"] += [file if failed["directory"] == "." else f"{failed['directory']}/{file}"
-                          for failed in report["failed"] for file in failed["files"]]
-        _keep_durations(tree.common, report["durations"], os.getloadavg()[0])
-        _judge_failures(tree, parent, report, environment, defects, verdict)
-        run["seconds"][part] = round(time.monotonic() - began, 1)
-        spent = "".join(f", {label} {seconds:.0f}" for label, seconds in
-                        sorted(report["seconds"].items(), key=lambda one: -one[1]) if seconds >= 1)
-        print(f"\ngate: {part} part took {run['seconds'][part]:.0f} s with "
-              f"{environment[PROCESSES]} test processes{spent}", flush=True)
-        if verdict.broken or report["unavailable"]:
-            break
-    _keep_run(tree.common, run)
+    folder = tree.path.parent
+    runs = _earlier_runs(tree.common, state, change)
+    earlier, progress = folder / "earlier.json", folder / "progress"
+    earlier.write_text(json.dumps(runs), encoding="utf-8")
+    progress.unlink(missing_ok=True)
+    began = time.monotonic()
+    environment = tree.environment()  # with as many processes as there is room for now
+    tree.place(commit)
+    run = {"id": f"{time.time_ns():020d}", "commit": commit, "time": _now(), "environment": state, "change": change,
+           "seconds": {}, "passed": {"python": {}, "web": [], "commands": [], "scopes": {}}, "failed": []}
+    found = Found(tree.common, run, [path for one in runs if one["same_change"] for path in one["failed"]])
+    commands, tail, group = Commands(), Tail(progress), []
+    # What failed is repeated on the ordinary disk: one test that filled the one in memory made others fail.
+    judge = Judge(tree, parent, commands, memory_disk.without(environment), defects)
+    verdict = judge.verdict
+    stopped = first_through = None
+    with ThreadPoolExecutor(1) as lane:
+        try:
+            tests = lane.submit(commands.run, [
+                _python(tree.main), "-m", "scripts.testing.affected_tests", "--base", parent, "--run",
+                "--earlier", str(earlier), "--progress", str(progress)], tree.path, env=environment, started=group.append)
+            while True:
+                ended = tests.done()  # asked before reading: nothing is written afterwards
+                for line in tail.lines():
+                    found.take(line, judge)
+                if found.plan and not found.first and first_through is None:
+                    first_through = round(time.monotonic() - began, 1)
+                if not ended and first_through is not None and verdict.broken:
+                    judge.leave(set(found.plan["first"]))
+                judge.step(run_ended=ended)
+                if ended and not judge.busy() and not judge.apart:
+                    break
+                if not ended and stopped is None and first_through is not None and verdict.broken and not judge.busy():
+                    stopped = threading.Thread(target=_end_group, args=(group[0], KEEPING))
+                    stopped.start()
+                if time.monotonic() - found.kept > KEPT_EVERY:
+                    found.keep(verdict)
+                time.sleep(0.1)
+            status, _lines = tests.result()
+        finally:
+            commands.close()
+            judge.lanes.shutdown(cancel_futures=True)
+            for line in tail.lines():  # an interrupted run may have written more
+                if "file" in line or "failing" in line:
+                    found.take(line, judge)
+            _keep_durations(tree.common, found.durations, os.getloadavg()[0])
+            found.keep(verdict)
+    if found.plan is None:
+        raise GateError(f"affected_tests stopped before running tests (exit {status})")
+    unavailable = found.plan["unavailable"]
+    if stopped is None:
+        if found.commands or status != 0 and not found.broke and not unavailable:
+            raise GateError(f"affected_tests ended (exit {status}) without a result of {', '.join(found.commands) or 'any check'}")
+        found.keep(verdict, finished=True)
+    else:
+        run["seconds"].update(dict.fromkeys(found.commands, round(time.monotonic() - found.planned, 1)))
+    spent = "".join(f", {label} {seconds:.0f}" for label, seconds in
+                    sorted(run["seconds"].items(), key=lambda one: -one[1]) if seconds >= 1)
+    print(f"\ngate: the tests took {time.monotonic() - began:.0f} s with {environment[PROCESSES]} test processes, "
+          f"what fails soonest was through after {first_through or 0:.0f} s{spent}", flush=True)
 
     for title, names in (("passed alone, not counted", verdict.second_run),
                          ("already failing on the parent, not counted", verdict.already),
+                         ("failed once and not run again, because the change is refused anyway", verdict.unjudged),
                          ("FAILED because of this change", verdict.broken)):
         if names:
             print(f"\ngate: {title}:\n  " + "\n  ".join(
-                f"{name}\n      {verdict.numbers[name]}" if name in verdict.numbers else name for name in names))
+                f"{name}\n      {verdict.details[name]}" if name in verdict.details else name
+                for name in dict.fromkeys(names)))
     if verdict.broken:
-        if part == "first":
-            print("\ngate: stopped here; the rest of the selected tests has not run")
+        if stopped is not None:
+            print("\ngate: stopped here; the rest of the selected tests has not run. What has passed is not run again")
         return None
-    if report["unavailable"]:
-        raise GateError(f"some selected tests could not run: {report['unavailable']}")
-    return {"second_run": verdict.second_run, "already_failing": verdict.already, "not_covered": not_covered}
+    if unavailable:
+        raise GateError(f"some selected tests could not run: {unavailable}")
+    return {"run": run["id"], "second_run": verdict.second_run, "already_failing": verdict.already, "not_covered": len(found.plan["uncovered"])}
 
 
-def ensure_tested(root: Path, parent: str, commit: str, branch: str = "") -> bool:
-    """Whether this change has a passing run, testing it when there is no record yet."""
+def _passed_before(root: Path, parent: str, commit: str) -> bool:
+    """Whether this change has a passing run that says something about it on this parent.
+
+    The record belongs to the change, whatever commits it goes on. It does not hold when one of
+    them changed a test that judged the change: that test has not seen it.
+    """
     common = _common_dir(root)
     entries = entries_between(root, parent, commit)
-    key = change_key(entries)
-
-    def recorded() -> bool:
-        record = _read(common, "passed.jsonl").get(key)
-        if record:
-            print(f"gate: this change passed at {record['time']}")
-        return record is not None
-
-    if not entries or recorded():
+    if not entries:
         return True
-    with machine_lock():
-        if recorded():  # by the run this one waited for
-            return True
-        began = time.monotonic()
-        print(f"gate: testing {len(entries)} changed file(s) on {parent[:10]}", flush=True)
+    record = _read(common, "passed.jsonl").get(change_key(entries))
+    if record is None:
+        return False
+    try:
+        passed = json.loads((_store(common) / "runs" / f"{record['run']}.json").read_text(encoding="utf-8"))["passed"]
+        since = _names(_out(root, "diff", "--name-only", "--no-renames", "-z", record["parent"], parent))
+    except (OSError, ValueError, KeyError, GateError):
+        since, passed = [], {"python": {}, "web": []}  # older than a week
+    if changed := sorted({*passed["python"], *passed["web"]}.intersection(since)):
+        print(f"gate: this change passed at {record['time']}; {TRUNK} has changed tests of it since: {', '.join(changed[:LISTED])}")
+        return False
+    print(f"gate: this change passed at {record['time']}")
+    return True
+
+
+def test_change(root: Path, parent: str, commit: str, branch: str = "") -> bool:
+    """Test a change and record its pass; only one gate may do so at a time."""
+    common = _common_dir(root)
+    entries = entries_between(root, parent, commit)
+    began = time.monotonic()
+    print(f"gate: testing {len(entries)} changed file(s) on {parent[:10]}", flush=True)
+    with memory_disk.attached():  # what the tests write
         outcome = judge_change(CandidateTree(root), parent, commit,
                                {"branch": branch, "files": [path for path, _meta in entries]})
-        duration = round(time.monotonic() - began, 1)
-        if outcome is not None:
-            _append(common, "passed.jsonl",
-                    {"key": key, "time": _now(), "parent": parent, "duration": duration, **outcome})
+    duration = round(time.monotonic() - began, 1)
+    if outcome is not None:
+        _append(common, "passed.jsonl",
+                {"key": change_key(entries), "time": _now(), "parent": parent, "duration": duration, **outcome})
     print(f"\ngate: {'passed' if outcome is not None else 'not passed'} in {duration:.0f} s. {LIMITS}")
     return outcome is not None
 
@@ -847,8 +1190,12 @@ def gate_paths(root: Path, named: list[str]) -> int:
     if not entries_between(root, parent, commit):
         print("gate: these paths do not differ from HEAD")
         return PASSED
-    if not ensure_tested(root, parent, commit):
-        return FAILED
+    if not _passed_before(root, parent, commit):
+        with machine_lock() as waited:
+            if waited:  # others have committed and edited meanwhile
+                parent, commit, files = commit_of_paths(root, named)
+            if not (waited and _passed_before(root, parent, commit)) and not test_change(root, parent, commit):
+                return FAILED
     # `git commit -- <paths>` refuses a file Git does not know yet.
     known = {*_names(_out(root, "ls-files", "-z")), *_names(_out(root, "ls-tree", "-r", "-z", "--name-only", "HEAD"))}
     new = [name for name in files if name not in known]
@@ -908,25 +1255,36 @@ def gate_merge(root: Path, branch: str, message: str | None) -> int:
         print(f"gate: {checkout} has uncommitted changes, which would stay out of the merge:\n  "
               + "\n  ".join(sorted(dirty)), file=sys.stderr)
         return FAILED
-    for _ in range(1 + REBUILDS):
-        if _git(root, "merge-base", "--is-ancestor", tip, TRUNK, check=False).returncode == 0:
-            print(f"gate: {branch} is already in {TRUNK}")
-            return PASSED
-        parent = _out(root, "rev-parse", TRUNK)
-        commit = commit_of_merge(root, parent, tip, branch, message or f"Merge branch '{branch}' into {TRUNK}")
-        # Asked before the tests to save them, and again after: others kept working.
-        if _refuse_overwriting(main, parent, commit) or not ensure_tested(root, parent, commit, branch):
-            return FAILED
-        if _refuse_overwriting(main, parent, commit):
-            return FAILED
-        done = _fast_forward(main, commit)
-        print(done.stdout + done.stderr, end="")
-        if done.returncode == 0:
-            print(f"gate: {branch} entered {TRUNK} as {commit[:10]}")
-            return PASSED
-        if _out(root, "rev-parse", TRUNK) == parent:
-            return FAILED  # Git said why
-        print(f"gate: {TRUNK} moved during the run; building the merge again", flush=True)
+    moved = 0
+    with ExitStack() as held:
+        # Held from the first test until the merge has entered: a gate that ran in between would
+        # move dev, and this one would wait behind the next to test the merge again.
+        holding = False
+        while moved <= REBUILDS:
+            if _git(root, "merge-base", "--is-ancestor", tip, TRUNK, check=False).returncode == 0:
+                print(f"gate: {branch} is already in {TRUNK}")
+                return PASSED
+            parent = _out(root, "rev-parse", TRUNK)
+            commit = commit_of_merge(root, parent, tip, branch, message or f"Merge branch '{branch}' into {TRUNK}")
+            # Asked before the tests to save them, and again after: others kept working.
+            if _refuse_overwriting(main, parent, commit):
+                return FAILED
+            if not _passed_before(root, parent, commit):
+                if not holding:
+                    holding = True
+                    if held.enter_context(machine_lock()):
+                        continue  # the runs this one waited for have moved dev
+                if not test_change(root, parent, commit, branch) or _refuse_overwriting(main, parent, commit):
+                    return FAILED
+            done = _fast_forward(main, commit)
+            print(done.stdout + done.stderr, end="")
+            if done.returncode == 0:
+                print(f"gate: {branch} entered {TRUNK} as {commit[:10]}")
+                return PASSED
+            if _out(root, "rev-parse", TRUNK) == parent:
+                return FAILED  # Git said why
+            moved += 1
+            print(f"gate: {TRUNK} moved during the run; building the merge again", flush=True)
     print(f"gate: {TRUNK} moved {1 + REBUILDS} times during the run; try again later", file=sys.stderr)
     return FAILED
 

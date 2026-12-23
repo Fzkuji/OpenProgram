@@ -17,7 +17,7 @@
 <li><strong>One lock for all projects.</strong> A folder and an identity token belong to one project only, so every change is read, decided and written inside <code translate="no">projects/.locks/.projects-registry.lock</code>. Two processes that change two projects lose neither change. A reader takes no lock: a file is replaced as a whole.</li>
 <li><strong>A file that is no project</strong> is kept as <code translate="no">project.json.unreadable-&lt;time&gt;-&lt;id&gt;</code>. Only that project is missing then. A file that cannot be read is an error, never an empty project.</li>
 <li><strong>Removing a project</strong> removes its <code translate="no">project.json</code>. Its settings and memory stay, and its conversations belong to the home project.</li>
-<li><strong>Conversion:</strong> the converter takes the old <code translate="no">projects.json</code> apart and moves it to <code translate="no">conversations-before/</code>.</li>
+<li><strong>Conversion:</strong> the converter takes the old <code translate="no">projects.json</code> apart and moves it to <code translate="no">conversations-before/</code>. Until that is done projects are read from the old file, and a change to a project does it first.</li>
 </ul>
 
 <h2 id="case-1">What happens to the folder</h2>
@@ -77,7 +77,7 @@
 <details>
 <summary>Execution and references</summary>
 <ul>
-<li>A conversation lies in the profile, never in a project's folder. One that an older version kept there is <a href="../../runtime/session/conversation-record.html#conversion">converted</a> from there, and its old folder stays unchanged.</li>
+<li>A conversation lies in the profile, never in a project's folder. One that an older version kept there is <a href="../../runtime/session/conversation-conversion.html">converted</a> from there, and its old folder stays unchanged.</li>
 <li>History reads need no working folder. New tasks are blocked with no fallback to HOME, server cwd or session workdir. Running subprocesses are not retargeted; later file operations revalidate. Worktrees are checked separately.</li>
 <li>Historical messages, authorization snapshots and rewind manifests are not rewritten. New file references are project id plus relative path; unavailable legacy paths stay unavailable. Rewind targeting a missing old location reports it and creates nothing.</li>
 <li>Project location overrides stale <code translate="no">work_dir</code>. Additional directories and <code translate="no">source_folders</code> inside the old root are rebased by relative suffix and revalidated; external ones keep absolute paths and their own checks. Missing required directories block dependent operations with a repair option.</li>

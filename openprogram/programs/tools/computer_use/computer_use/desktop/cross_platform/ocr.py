@@ -177,7 +177,8 @@ def recognize_tesseract(png: bytes) -> list[TextBox]:
     if not png or shutil.which("tesseract") is None:
         return []
     if _tesseract_languages is None:
-        listed = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=10).stdout
+        listed = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=10).stdout
         have = set(listed.split())
         _tesseract_languages = "+".join(lang for lang in _TESSERACT_LANGUAGES if lang in have) or "eng"
     done = subprocess.run(["tesseract", "stdin", "stdout", "-l", _tesseract_languages, "--psm", "11", "tsv"],

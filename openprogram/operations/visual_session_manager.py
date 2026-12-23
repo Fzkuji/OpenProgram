@@ -14,7 +14,7 @@ import time
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file
 from openprogram.host.backend.visual_runtime import (
     VisualRuntimeDriver,
     create_visual_driver,
@@ -78,7 +78,7 @@ def _safe_audit_url(raw_url: str, *, workspace_id: str) -> str:
 
 
 def _atomic_write_private_bytes(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     fd = os.open(
         tmp,

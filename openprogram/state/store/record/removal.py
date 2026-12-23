@@ -11,16 +11,17 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
 from openprogram.host._platform.filesystem import (
-    read_json_or_none, remove_tree, retry_sharing_violation, sync_directory, write_json_atomic)
+    filesystem_path, read_json_or_none, remove_tree, retry_sharing_violation, sync_directory, write_json_atomic)
 
 from . import reading
-from .database import Busy, Damaged, Deleted, NeedsNewer, close_here
+from .database import ASIDE, Busy, Damaged, Deleted, NeedsNewer, close_here
 from .files import IN_FILE, is_stored_name
+from .old_form import CHATS, PROJECTS, RECOVERY, StillOld, folders, is_presumed
 from .packing import dumps, loads, pack, unpack
 from .record import RECORD, Record, folder_name, id_of, open_record
 from .salvage import DAMAGED, WORK
@@ -166,6 +167,7 @@ def _remove_waiting(record: Record, marks: dict[str, Any]) -> bool:
     done = True
     if "text" in marks:
         paths += Path(record.folder).glob(f"{DAMAGED}*")
+        paths.append(Path(record.path + ASIDE))
         done = _remove(Path(record.folder, WORK))
     done = all([record.files.discard(str(path)) for path in paths]) and done
     for folder in {path.parent for path in paths}:
@@ -187,13 +189,13 @@ def sweep_files(record: Record) -> int:
         with record.write() as w:
             w.sql("DELETE" + _HELD_TOO_LONG.removeprefix("SELECT 1"), (HELD, late))
     try:
-        names = os.listdir(record.files.folder)
+        names = os.listdir(filesystem_path(record.files.folder))
     except FileNotFoundError:
         return 0
     removed = 0
     before = time.time() - _STALE       # a write may be about to name a younger one
     for name in names:
-        path = os.path.join(record.files.folder, name)
+        path = filesystem_path(os.path.join(record.files.folder, name))
         with record._locked():
             known = is_stored_name(name) and _is_named(record._writer(), name)
             if not known and os.stat(path).st_mtime < before:
@@ -238,39 +240,43 @@ def delete(record: Record) -> bool:
     return _empty(record)
 
 
-def discard_new(record: Record) -> None:
+def discard_new(record: Record, is_used: Callable[[sqlite3.Connection], bool] = reading.is_begun) -> None:
     """Take away a conversation whose creation failed, unless another process has begun it meanwhile."""
     try:
-        _empty(record, only_new=True)
+        _empty(record, unless=is_used)
     except (Deleted, Busy, OSError, sqlite3.Error) as error:
         _log.warning("could not take away %s: %s", record.folder, error)    # it is empty, and may be created again
 
 
-def _empty(record: Record, *, only_new: bool = False) -> bool:
+def _empty(record: Record, *, unless: Callable[[sqlite3.Connection], bool] | None = None) -> bool:
     root = Path(record.folder).parent
     trash = root / ".trash"
     trash.mkdir(exist_ok=True)
     away = trash / f"{Path(record.folder).name}.{now()}"
     close_here(record.path)
     with record._locked():
-        if only_new and reading.is_begun(record._writer()):
+        if unless is not None and unless(record._writer()):
             return False
         record._drop()
         if os.name == "nt":
             record._close_gate()    # Windows renames no folder with an open file; `removed` keeps writers out
         try:
-            retry_sharing_violation(lambda: os.rename(record.folder, away))
+            retry_sharing_violation(lambda: os.rename(filesystem_path(record.folder), filesystem_path(away)))
         except OSError:
             if os.name != "nt":
                 raise
             return False
         record._close_gate()
     done = _remove(away)
-    return _remove(_former_folder(record)) and done
+    # What stands under its id in the old form is not what was just begun.
+    return done if unless is not None else _remove(_former_folder(record)) and done
 
 
 def finish_deletions(root: str | os.PathLike[str]) -> int:
-    """Empty what :func:`delete` could not, or did not live to; how many folders are left."""
+    """Empty what :func:`delete` could not, or did not live to; how many folders are left.
+
+    Also what is there of a deleted conversation in the old form, whatever is left of it.
+    """
     root = Path(root)
     left = 0
     for mark in sorted((root / ".deleted").glob("*")):
@@ -290,9 +296,31 @@ def finish_deletions(root: str | os.PathLike[str]) -> int:
         elif folder.exists():
             _remove(folder)
         left += folder.exists()
+    for folder in _former_folders(root):
+        left += not _remove(folder)
     for away in sorted((root / ".trash").glob("*")):
         left += not _remove(away)
     return left
+
+
+def _former_folders(root: Path) -> Iterator[Path]:
+    """What is left in the old form of conversations the owner deleted. One that is only presumed so is not among them."""
+    def is_gone(name: str) -> bool:
+        return os.path.exists(filesystem_path(root / ".deleted" / name)) and not is_presumed(root, name)
+    try:
+        yield from [folder for folder in folders(root.parent / FORMER) if is_gone(folder.name)]
+        for project in folders(root.parent / PROJECTS):
+            chats = project / CHATS
+            for folder in (*folders(chats), *folders(chats / RECOVERY)):
+                if is_gone(folder_name(folder.name)):
+                    yield folder
+    except OSError:
+        _log.warning("not every folder of the old form can be looked at", exc_info=True)
+
+
+def remove_former(state: Path, name: str) -> bool:
+    """Remove the old folder of a conversation that was put away, by the name of its folder."""
+    return _remove(state / FORMER / name)
 
 
 def _former_folder(record: Record) -> Path:
@@ -301,7 +329,7 @@ def _former_folder(record: Record) -> Path:
 
 
 def _remove(folder: Path) -> bool:
-    if folder.exists():
+    if os.path.exists(filesystem_path(folder)):
         try:
             remove_tree(folder)
         except OSError:
@@ -356,7 +384,7 @@ def copies_of(record: Record, ids: Iterable[str]) -> dict[str, list[str]]:
             relatives, held = [(other, here) for other in _family(mark.get("forks") or (), mark.get("forked_from"))], []
         except FileNotFoundError:
             continue  # its creation never finished
-        except (Busy, Damaged, NeedsNewer):
+        except (Busy, Damaged, NeedsNewer, StillOld):
             relatives, held = [], list(here.values())    # not known, so the owner is asked
         todo += relatives
         if held:

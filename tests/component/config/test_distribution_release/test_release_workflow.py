@@ -16,6 +16,8 @@ import pytest
 
 from openprogram.operations.project_site import INSTALL_SCRIPT_URL
 
+from tests.support.copies import copy_checkouts, prepared
+
 from ._support import ROOT, _desktop_package
 
 
@@ -588,18 +590,14 @@ def _git(repository: Path, *arguments: str, **options) -> subprocess.CompletedPr
 RETIRED_STAND_IN = "retired-example"
 
 
-@pytest.fixture
-def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
-    monkeypatch.setenv("GIT_AUTHOR_NAME", "test")
-    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
-    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
-    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
-    repository, origin = tmp_path / "repository", tmp_path / "origin.git"
+def _build_publishing(folder: Path) -> None:
+    """A repository with everything the publishing script reads, a bare one to push to, and a ``gh``."""
+    repository, origin = folder / "repository", folder / "origin.git"
     subprocess.run(["git", "init", "--quiet", "--bare", str(origin)], check=True)
     subprocess.run(["git", "init", "--quiet", "-b", "dev", str(repository)], check=True)
-    monkeypatch.setenv("OPENPROGRAM_DOCS_PYTHON", sys.executable)
+    # Without these two Python would take the package of a checkout on PYTHONPATH, and with it the real check.
+    _file(repository / "scripts/__init__.py", "")
+    _file(repository / "scripts/docs_site/__init__.py", "")
     _file(repository / "scripts/docs_site/check.py", "")  # the real check has its own tests
     _file(repository / "scripts/docs_site/check_landing.py", "")  # so has the landing check
     for relative in (
@@ -645,7 +643,7 @@ def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
     ))
     # gh answers from GH_ASSETS (the names on the newest release and the
     # tag's draft) and logs every call, so nothing reaches GitHub.
-    fake_bin = tmp_path / "bin"
+    fake_bin = folder / "bin"
     _file(fake_bin / "gh", (
         '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GH_LOG"\n'
         'case "$*" in "release view"*"--json assets"*) printf \'%s\\n\' $GH_ASSETS ;; '
@@ -654,14 +652,29 @@ def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
         '"run list"*) echo $((100 + $(grep -c "^workflow run release.yml" "$GH_LOG"))) ;; esac\n'
     ))
     (fake_bin / "gh").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("GH_LOG", str(tmp_path / "gh.log"))
-    monkeypatch.setenv("GH_ASSETS", OFFICE_NAME)
-    monkeypatch.setenv("OPENPROGRAM_RELEASE_HOME", str(tmp_path / "release-home"))
     _file(repository / ".github/release-notes/v1.2.0.md", "# OpenProgram 1.2.0 Release Notes\n\nText.\n")
     _git(repository, "add", ".", check=True)
     _git(repository, "commit", "--quiet", "-m", "First", check=True)
+    # What the script itself installs at its first run; test_a_daily_sync starts without them.
+    subprocess.run(["sh", str(repository / "scripts/git-hooks/install.sh")], check=True, capture_output=True)
+
+
+@pytest.fixture
+def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
+    copy_checkouts(prepared(_build_publishing)[0], tmp_path)
+    repository, origin = tmp_path / "repository", tmp_path / "origin.git"
     _git(repository, "remote", "add", "origin", str(origin), check=True)
+    monkeypatch.setenv("OPENPROGRAM_DOCS_PYTHON", sys.executable)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GH_LOG", str(tmp_path / "gh.log"))
+    monkeypatch.setenv("GH_ASSETS", OFFICE_NAME)
+    monkeypatch.setenv("OPENPROGRAM_RELEASE_HOME", str(tmp_path / "release-home"))
     return repository, origin
 
 
@@ -705,6 +718,7 @@ def _publish(repository: Path, *arguments: str) -> subprocess.CompletedProcess:
 
 def test_tag_dry_run_shows_the_tag_and_changes_nothing(publishing) -> None:
     repository, origin = publishing
+    shutil.rmtree(repository / ".git/hooks")
     result = _publish(repository, "-m", "Version", "--tag", "v1.2.0", "--dry-run")
     assert result.returncode == 0, result.stderr
     assert "would release the new main commit as v1.2.0" in result.stdout
@@ -967,8 +981,10 @@ def test_a_daily_sync_pushes_dev_to_main_without_a_tag(publishing) -> None:
     _file(repository / "notes.txt", "A day's work.\n")
     _git(repository, "add", ".", check=True)
     _git(repository, "commit", "--quiet", "-m", "Day", check=True)
+    shutil.rmtree(repository / ".git/hooks")
     result = _publish(repository, "-m", "Today's work")
     assert result.returncode == 0, result.stderr
+    assert os.access(repository / ".git/hooks/pre-push", os.X_OK), "it installs the hooks that guard the push"
     main = _git(repository, "rev-parse", "refs/heads/main").stdout.strip()
     assert _git(repository, "rev-parse", "main^{tree}").stdout == _git(repository, "rev-parse", "dev^{tree}").stdout
     assert _git(origin, "for-each-ref", "--format=%(refname) %(objectname)").stdout.split() == ["refs/heads/main", main]
@@ -1055,8 +1071,7 @@ def test_history_github_already_has_is_not_checked_again(publishing) -> None:
     }
     empty = _git(repository, "hash-object", "-t", "tree", os.devnull, check=True).stdout.strip()
     old = _git(repository, "commit-tree", empty, "-m", "Before 1.0.0", env=other, check=True).stdout.strip()
-    _git(repository, "push", "--quiet", str(origin), f"{old}:refs/heads/main",
-         env={**os.environ, "OPENPROGRAM_GITHUB_PUBLISH": "1"}, check=True)
+    _git(repository, "push", "--quiet", "--no-verify", str(origin), f"{old}:refs/heads/main", check=True)
     _git(repository, "update-ref", "refs/heads/main", old, check=True)
     result = _publish(repository, "-m", "Version")
     assert result.returncode == 0, result.stderr

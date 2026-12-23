@@ -8,6 +8,7 @@ controller's and are passed in.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -34,8 +35,9 @@ from openprogram.operations.self_update.versions import build as builder
 from openprogram.operations.self_update.versions import pointer as pointers
 from openprogram.operations.self_update.versions import store
 from tests.component.self_update.versions.test_build import (  # noqa: F401
-    commit_change, git, log, repo,
+    _build_repo, commit_change, git, log, repo,
 )
+from tests.support.copies import copy_checkouts, prepared
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="build stubs are POSIX shell")
 PLATFORM = "macos-arm64"
@@ -88,24 +90,16 @@ def server(tmp_path):
 class World:
     """The official line, a publisher, one installation on the line, and the owner's own commits."""
 
-    def __init__(self, tmp_path: Path, source: Path, server) -> None:
-        self.tmp = tmp_path
-        self.source = source
+    def __init__(self, folder: Path, server) -> None:
+        self.tmp = folder
+        self.source = folder / "source"
         self.served, self.url, self.sent = server
-        commit_change(source, "apps/desktop/shell/compat.json", '{"shell_compat": 1, "min": 1, "max": 1}\n',
-                      "declare the shell")
-        self.first = git(source, "rev-parse", "HEAD")
-        self.ci = Layout(tmp_path / "ci" / "runtime")
+        self.first = git(self.source, "rev-parse", "HEAD")
+        self.ci = Layout(folder / "ci" / "runtime")
         self.ci.root.mkdir(parents=True)
-        self.state = tmp_path / "publisher"
-        self.layout = Layout(tmp_path / "state" / "runtime")
-        self.layout.root.mkdir(parents=True)
-        repository = self.layout.repo
-        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=local", str(repository)], check=True)
-        git(repository, "fetch", "-q", str(source), f"{self.first}:refs/heads/local")
-        git(repository, "update-ref", "refs/heads/release", self.first)
-        self.tree = tmp_path / "owner-tree"
-        git(repository, "worktree", "add", "-q", str(self.tree), "local")
+        self.state = folder / "publisher"
+        self.layout = Layout(folder / "state" / "runtime")
+        self.tree = folder / "owner-tree"
         self.trials: list[str] = []
         self.activated: list[str] = []
         self.fail_trial = lambda version: False
@@ -113,11 +107,52 @@ class World:
         self.real_build = builder.build_version
         self.base = ""
 
+    @staticmethod
+    def build_start(folder: Path) -> None:
+        """The line's first commit in the source, and in the installation's repository with the owner's tree."""
+        copy_checkouts(prepared(_build_repo)[0], folder)
+        source = folder / "source"
+        first = commit_change(source, "apps/desktop/shell/compat.json", '{"shell_compat": 1, "min": 1, "max": 1}\n',
+                              "declare the shell")
+        layout = Layout(folder / "state" / "runtime")
+        layout.root.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=local", str(layout.repo)], check=True)
+        git(layout.repo, "fetch", "-q", str(source), f"{first}:refs/heads/local")
+        git(layout.repo, "update-ref", "refs/heads/release", first)
+        git(layout.repo, "worktree", "add", "-q", str(folder / "owner-tree"), "local")
+
+    @staticmethod
+    def build_first_publication(folder: Path) -> tuple[publish.Publication, str, str]:
+        """The publisher after ``publish()`` from the start; also the base it built and the build's log."""
+        copy_checkouts(prepared(World.build_start)[0], folder)
+        log_file = Path(os.environ["OPENPROGRAM_TEST_LOG"])
+        before = log_file.read_text()
+        log_file.write_text("")
+        world = World(folder, (folder / "server", "", []))
+        publication = world.build_publication({"openprogram/module.py": "number = 2\n"})
+        written = log_file.read_text()
+        log_file.write_text(before)
+        shutil.rmtree(folder / "state")
+        shutil.rmtree(folder / "owner-tree")
+        return publication, world.base, written
+
     # The publisher.
 
-    def publish(self, files=None, *, release=None, message="publish", runtime=True,
-                shell_platforms=None) -> publish.Publication:
-        for name, content in (files or {"openprogram/module.py": "number = 2\n"}).items():
+    def publish(self, files=None, **options) -> publish.Publication:
+        """Publish ``files``. The first plain publish of a line is always the same: made once, and copied."""
+        if files or options or self.base or git(self.source, "rev-parse", "HEAD") != self.first:
+            return self.build_publication(files or {"openprogram/module.py": "number = 2\n"}, **options)
+        folder, (publication, self.base, written) = prepared(World.build_first_publication)
+        for old in (self.source, self.ci.root.parent, self.served):
+            shutil.rmtree(old)
+        copy_checkouts(folder, self.tmp)
+        with Path(os.environ["OPENPROGRAM_TEST_LOG"]).open("a") as log_file:
+            log_file.write(written)
+        return replace(publication, directory=self.served)
+
+    def build_publication(self, files, *, release=None, message="publish", runtime=True,
+                          shell_platforms=None) -> publish.Publication:
+        for name, content in files.items():
             commit_change(self.source, name, content, message)
         head = git(self.source, "rev-parse", "HEAD")
         built = self.real_build(self.ci, builder.BuildRequest(f"ci-{head[:8]}", head, worktree=self.source))
@@ -203,9 +238,10 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path, repo, log, server, monkeypatch):  # noqa: F811
+def world(tmp_path, log, server, monkeypatch):  # noqa: F811
     monkeypatch.setenv(channels.POINTER_VARIABLE, "latest")
-    return World(tmp_path, repo, server)
+    copy_checkouts(prepared(World.build_start)[0], tmp_path)
+    return World(tmp_path, server)
 
 
 def test_an_update_is_built_here_from_its_source_and_prebuilt_frontend(world, log):
@@ -1171,10 +1207,10 @@ def test_github_proxy_connect_header_is_ignored_on_probe_failure(monkeypatch):
 def test_authenticode_passes_path_via_env_for_spaces_and_unicode(tmp_path, monkeypatch):
     seen = {}
 
-    def fake_run(command, capture_output, text, timeout, env=None):
+    def fake_run(command, capture_output, timeout, env=None):
         seen["command"] = command
         seen["env"] = env
-        return subprocess.CompletedProcess(command, 0, '{"status":"Valid","subject":"CN=OpenProgram"}', "")
+        return subprocess.CompletedProcess(command, 0, b'{"status":"Valid","subject":"CN=OpenProgram"}', b"")
 
     monkeypatch.setattr(shells.subprocess, "run", fake_run)
     exe = tmp_path / "Program Files (Test)" / "OpenProgram 测试.exe"

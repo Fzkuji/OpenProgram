@@ -68,6 +68,9 @@ class ToolProfile:
     resolves: Callable[[Arguments], bool] | None = None
     #: The value a permission rule for a call is written under, or ``None``.
     rule_key: Callable[[Arguments | None], str | None] | None = None
+    #: The other values the same thing is known under (an application's other
+    #: names). Deny and ask rules hold for each; an allow rule for none.
+    rule_aliases: Callable[[Arguments | None], tuple[str, ...]] | None = None
     #: The card an allowed call shows the user instead of running unseen.
     interaction_manifest: Callable[[dict], dict | None] | None = None
     #: The files a call writes, whose state an approval pins.

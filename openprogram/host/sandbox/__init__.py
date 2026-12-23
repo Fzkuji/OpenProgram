@@ -47,6 +47,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from openprogram.host._platform import environment as platform_environment
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.host.sandbox import protected_writes
 from openprogram.state.sandbox.settings import (
     DEFAULT_DENY_READ,
@@ -72,6 +73,9 @@ _ENV_ALLOW = frozenset({
     "TEMP", "TZ", "PWD", "OLDPWD", "LANG", "LANGUAGE", "COLUMNS", "LINES",
 })
 _ENV_ALLOW_PREFIXES = ("LC_",)
+if sys.platform == "win32":
+    # No shell and no Python program works there without them.
+    _ENV_ALLOW |= platform_environment.WINDOWS_SYSTEM_VARIABLES
 
 # The floor under ``sandbox.pass_env``: the escape hatch that lets a user
 # add a variable back must not be able to hand a credential to every
@@ -273,6 +277,27 @@ def _bwrap_unavailable_reason(executable: str) -> str | None:
         remedy = (". AppArmor restricts these namespaces on this system, as Ubuntu 24.04 does by default; "
                   "to allow them, run `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`")
     return "Linux bubblewrap cannot create the required namespaces" + detail + remedy
+
+
+def code_isolation() -> str:
+    """What holds a snippet ``ptc_execute`` runs on this computer:
+    ``os_sandbox``, ``container``, or ``host`` for nothing.
+
+    On ``host`` the code runs with the user's own permissions. What describes
+    the tool, asks for its approval or offers it to an Agent reads this before
+    a run; the run's own answer is ``PTCResult.isolation_mode``
+    (``runtime.ptc.runner``, which picks the sandbox).
+    """
+    mode = os.environ.get("OPENPROGRAM_PTC_ISOLATION", "os_sandbox").strip().lower()
+    if mode == "host":
+        return "host"
+    if mode == "container" and shutil.which("docker"):
+        return "container"
+    if sys.platform == "darwin":
+        return "os_sandbox" if os.path.exists("/usr/bin/sandbox-exec") else "host"
+    if sys.platform.startswith("linux"):
+        return "os_sandbox" if shutil.which("bwrap") else "host"
+    return "host"
 
 
 def is_available() -> bool:
@@ -633,6 +658,24 @@ def unavailable_policy() -> str:
     return v if v in UNAVAILABLE_POLICY else default
 
 
+def runs_without_a_sandbox(policy: SandboxPolicy | None) -> bool:
+    """Whether a command under ``policy`` runs in the host shell because the
+    sandbox cannot run here. False when there is no policy, and when the
+    command is refused instead: ``sandbox.unavailable_policy`` is ``refuse``,
+    or the policy limits the network to named domains."""
+    return (policy is not None and policy.network_domains is None
+            and unavailable_policy() != UNAVAILABLE_POLICY_REFUSE
+            and unavailable_reason() is not None)
+
+
+def unconfined_note() -> str:
+    """The line in the result of a local command that ran without the
+    sandbox its settings ask for, or an empty string."""
+    if not runs_without_a_sandbox(resolve_policy()):
+        return ""
+    return f"This ran WITHOUT a sandbox: {unavailable_reason()}"
+
+
 def set_mode(enabled: bool) -> None:
     """Persist the on/off state. Used by the ``/sandbox`` toggles."""
     from openprogram.state.settings import set_setting
@@ -867,6 +910,13 @@ def validate_write_path(path, *, cwd: str | None = None) -> str | None:
     return None
 
 
+def _real_path(path: str) -> str:
+    """The real path of ``path``; one below a share of this computer is the local path it stands for."""
+    real = os.path.realpath(drive_path(path))
+    local = drive_path(real)
+    return real if local == real else os.path.realpath(local)
+
+
 def validate_read_path(path) -> str | None:
     """Return a sandbox-policy violation for a direct file read, if any.
 
@@ -881,7 +931,7 @@ def validate_read_path(path) -> str | None:
     matcher = read_denier()
     if matcher is None:
         return None
-    target = os.path.realpath(os.path.expanduser(os.fspath(path)))
+    target = _real_path(os.path.expanduser(os.fspath(path)))
     if not matcher(target):
         return None
     policy = resolve_policy()
@@ -904,7 +954,7 @@ def read_denier():
         if runtime_facts.turn_request_source() == "self_update_verify" else None
     )
     def verifier_denied(target: str) -> bool:
-        real = os.path.realpath(target)
+        real = _real_path(target)
         return verifier_root is not None and (real == verifier_root or real.startswith(verifier_root + os.sep))
 
     policy = resolve_policy()
@@ -927,7 +977,7 @@ def read_denier():
         return [p for p, rxs in items if any(rx.match(normalized) for rx in rxs)]
 
     def _denied(target: str) -> bool:
-        real = os.path.realpath(target)
+        real = _real_path(target)
         if verifier_denied(real):
             return True
         denies = _hits(deny_items, real)

@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.state.worktree.context import current_worktree_path
 
 
@@ -34,7 +35,8 @@ _LOG = logging.getLogger(__name__)
 def resolve_path(file_path: str) -> tuple[str, Optional[str]]:
     """Return ``(absolute_path, outside_warning)``.
 
-    Rules:
+    A path spelled the way Git Bash prints it (``/c/Users/me``) is first read
+    as the Windows path it names (``drive_path``). Then:
 
       * No worktree bound + relative path → returns the path as-is
         with no warning. The caller's existing absolute-path check
@@ -47,6 +49,7 @@ def resolve_path(file_path: str) -> tuple[str, Optional[str]]:
       * Worktree bound + absolute path *outside* worktree → no
         rewrite, warning string returned.
     """
+    file_path = drive_path(file_path)
     wt = current_worktree_path()
     if not wt:
         return file_path, None

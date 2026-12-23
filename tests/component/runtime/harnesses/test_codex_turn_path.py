@@ -8,13 +8,13 @@ stored with its cards.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 from openprogram.runtime.execution.model import ExecutionStatus
 from tests.component.agent.execution.test_agent_continuation_real import (  # noqa: F401 - fixture
     _chat, _pending_question, _question_action, _wait, real_agent_chat,
 )
+from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_codex_app_server.py")
 
@@ -37,9 +37,7 @@ def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tm
     from openprogram.runtime.harnesses.codex import client
 
     harness = real_agent_chat
-    binary = tmp_path / "codex"
-    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    binary.chmod(0o755)
+    binary = install(tmp_path / "codex", FAKE)
     log = tmp_path / "codex.log"
     (tmp_path / "scenario.json").write_text(json.dumps([TURN]))
     monkeypatch.setenv("OPENPROGRAM_CODEX_BINARY", str(binary))

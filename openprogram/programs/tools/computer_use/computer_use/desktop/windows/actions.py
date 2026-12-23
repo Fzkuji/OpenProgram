@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from ..cross_platform.base import BadArgument, NotDispatched, ComputerUseError, check_cancelled, find_text, seconds_arg
+from .delivery import refuse_higher_privilege
 from .send_input import _Forward
 from .win32 import EXPAND_COLLAPSE, INVOKE, LEGACY, RANGE_VALUE, SELECTION_ITEM, TEXT, TOGGLE, VALUE
 from . import win32
@@ -21,8 +22,11 @@ class Actions:
                 raise NotDispatched(f"unknown action {action!r}")
             if action in self.STATELESS or (action in self.AT_FOCUS and args.get("element") is None):
                 app = self.resolve_app(args.get("app") or "", launch=False)
-                return handler(app, self._states.get((session, app.pid)), args)
-            app, state = self._state_for(session, args.get("app") or "")
+                state = self._states.get((session, *app.state_key))
+            else:
+                app, state = self._state_for(session, args.get("app") or "")
+            if action not in ("wait", "copy"):
+                refuse_higher_privilege(app.pid, app.name)
             return handler(app, state, args)
 
     def _do_wait(self, app, state, args) -> str:

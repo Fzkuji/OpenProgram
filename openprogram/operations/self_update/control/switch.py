@@ -11,7 +11,8 @@ each step is safe to repeat.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+import errno
 import json
 import logging
 import os
@@ -30,12 +31,14 @@ from openprogram.host._platform import runtime_layout as paths
 from ..versions import impact as impacts
 from ..versions import pointer as pointers
 from ..versions import store as sealed
+from ..versions.removal import remove_tree
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.host._platform.served_version import needed_by_worker
 from .held_turns import count as count_held
 from .maintenance import enter_maintenance, leave_maintenance
 from .rollback_intent import RECOVERY_SECONDS, begin_rollback
 from openprogram.host._platform import filesystem
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 _log = logging.getLogger(__name__)
 
@@ -92,16 +95,28 @@ def _write_text_atomic(path: Path, text: str) -> None:
             os.unlink(tmp)
 
 
+def _clear(target: Path) -> None:
+    """Delete an earlier copy, its read-only files (Git's objects) included."""
+    def remove() -> None:
+        remaining = remove_tree(target)
+        if remaining:
+            raise PermissionError(errno.EACCES, "an earlier copy could not be deleted", remaining[0])
+
+    filesystem.retry_sharing_violation(remove)
+
+
 def _copy_tree(source: Path, target: Path) -> None:
     """Copy a folder, as a copy-on-write clone where the file system can make one."""
+    # A copy's own path is longer than what it copies: files below it can pass Windows' MAX_PATH.
+    source, target = filesystem.deep_directory(source), filesystem.deep_directory(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.rmtree(target, ignore_errors=True)  # A resumed switch repeats this, and cp would nest inside an existing copy.
+    _clear(target)  # A resumed switch repeats this, and cp would nest inside an existing copy.
     clone = {"darwin": ["cp", "-c", "-R"]}.get(sys.platform) or (
         ["cp", "--reflink=auto", "-R"] if sys.platform.startswith("linux") else None)
     if clone is not None and subprocess.run([*clone, str(source), str(target)], capture_output=True).returncode == 0:
         return
-    shutil.rmtree(target, ignore_errors=True)
-    shutil.copytree(source, target, symlinks=True)
+    _clear(target)
+    filesystem.copy_tree(source, target)
 
 
 class Failed(RuntimeError):
@@ -180,7 +195,9 @@ class LiveHost:
     # Git ----------------------------------------------------------------
 
     def _git(self, cwd: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        from ..official.repository import repeat_refused_write
+
+        return repeat_refused_write(args[0], lambda: run_with_deadline(
             [
                 "git",
                 "-c",
@@ -193,8 +210,8 @@ class LiveHost:
                 str(cwd),
                 *args,
             ],
-            capture_output=True, text=True, timeout=timeout,
-            env={**os.environ, "GIT_EDITOR": "true", "GIT_TERMINAL_PROMPT": "0"})
+            encoding="utf-8", errors="replace", text=True, timeout=timeout,
+            env={**os.environ, "GIT_EDITOR": "true", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}))
 
     def local_tip(self) -> str:
         result = self._git(self.layout.repo, "rev-parse", "--verify", "refs/heads/local^{commit}")
@@ -255,9 +272,10 @@ class LiveHost:
         result = self._git(self.layout.repo, "bundle", "create", str(target), "refs/heads/local", timeout=600)
         if result.returncode != 0:
             _log.warning("repository backup failed: %s", result.stderr.strip()[:300])
-            target.unlink(missing_ok=True)
-        for old in sorted(directory.glob("*.bundle"))[:-3]:
-            old.unlink(missing_ok=True)
+        failed = [target] if result.returncode != 0 else []
+        for old in [*failed, *sorted(set(directory.glob("*.bundle")) - set(failed))[:-3]]:
+            with suppress(OSError):  # One a scanner holds goes with the next backup.
+                filesystem.remove_file(old)
 
     # Build and trial ------------------------------------------------------
 
@@ -421,23 +439,25 @@ class LiveHost:
         """
         from openprogram.runtime.execution.store.run_records import RunRecords
 
-        target = self.state_dir / "backups" / f"pre-switch-{update_id}"
+        # The copies lie deeper than the data, some of them past Windows' MAX_PATH.
+        state = filesystem.deep_directory(self.state_dir)
+        target = state / "backups" / f"pre-switch-{update_id}"
         target.mkdir(parents=True, exist_ok=True)
         for name in SNAPSHOT_FOLDERS:
-            if (self.state_dir / name).is_dir():
-                _copy_tree(self.state_dir / name, target / name)
-        revisions = RunRecords(self.state_dir).global_path
+            if (state / name).is_dir():
+                _copy_tree(state / name, target / name)
+        revisions = RunRecords(state).global_path
         if revisions.is_file():
             shutil.copy2(revisions, target / revisions.name)
-        backups = self.state_dir / "backups"
-        for source in self.state_dir.rglob("*.db"):
-            if backups in source.parents or self.layout.root in source.parents:
+        backups, root = state / "backups", filesystem.deep_directory(self.layout.root)
+        for source in state.rglob("*.db"):
+            if backups in source.parents or root in source.parents:
                 continue
-            relative = source.relative_to(self.state_dir)
+            relative = source.relative_to(state)
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             damaged = False
-            origin = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+            origin = sqlite3.connect(filesystem.read_only_database_uri(source), uri=True, timeout=30)
             try:
                 copy = sqlite3.connect(destination, timeout=30)
                 try:
@@ -453,10 +473,10 @@ class LiveHost:
             for suffix in ("-wal", "-shm"):
                 sidecar = Path(f"{destination}{suffix}")
                 filesystem.retry_sharing_violation(lambda p=sidecar: p.unlink(missing_ok=True))
-        config = self.state_dir / "config.json"
+        config = state / "config.json"
         if config.is_file():
             shutil.copy2(config, target / "config.json")
-        return str(target)
+        return filesystem.plain_path(target)
 
     def is_up(self, record: UpdateRecord, commit: str, *, loaded: bool = True) -> int | None:
         """The worker's pid once it answers with this identity; with ``loaded``, only one started on it."""
@@ -735,8 +755,7 @@ class SwitchController:
 
     def _reopen_admission(self) -> None:
         leave_maintenance(self.update_id)
-        switching = self.layout.root / "switching"
-        filesystem.retry_sharing_violation(lambda: switching.unlink(missing_ok=True))
+        filesystem.remove_file(self.layout.root / "switching")
 
     def _announce_switch(self, *, deadline: float) -> None:
         """Tell the App that the worker and the pointer may name different versions until ``deadline``."""
@@ -1191,8 +1210,8 @@ def _durable(request) -> bool:
 def _local_tip(store: SelfUpdateStore) -> str:
     """What ``local`` is now; a queued request was prepared against an older tip."""
     layout = paths.for_state(store.root.parent)
-    result = subprocess.run(["git", "-C", str(layout.repo), "rev-parse", "--verify", "refs/heads/local^{commit}"],
-                            capture_output=True, text=True, timeout=30)
+    result = run_with_deadline(["git", "-C", str(layout.repo), "rev-parse", "--verify", "refs/heads/local^{commit}"],
+                               encoding="utf-8", errors="replace", text=True, timeout=30)
     if result.returncode != 0:
         raise RuntimeError("the local line cannot be read")
     return result.stdout.strip()
@@ -1210,7 +1229,7 @@ def clear_finished_admission(store: SelfUpdateStore, layout: Layout) -> bool:
     except (RuntimeError, ValueError, OSError):
         return False  # Not this function's to judge; the marker's deadline still applies.
     leave_maintenance(marker["update_id"])
-    (layout.root / "switching").unlink(missing_ok=True)
+    filesystem.remove_file(layout.root / "switching")
     return True
 
 
@@ -1241,7 +1260,7 @@ def record_guard_rollback(store: SelfUpdateStore, record: UpdateRecord, layout: 
         **record.state.detail, "reason": reason, "error": reason, "rollback": "launcher",
     })
     leave_maintenance(record.request.update_id)
-    (layout.root / "switching").unlink(missing_ok=True)
+    filesystem.remove_file(layout.root / "switching")
     return True
 
 
@@ -1299,7 +1318,8 @@ def controlling(directory: Path) -> Iterator[bool]:
         try:
             yield True
         finally:
-            said.unlink(missing_ok=True)
+            with suppress(OSError):  # It names a process that ends, so one left behind misleads nobody.
+                filesystem.remove_file(said)
 
 
 def run(update_id: str, *, store: SelfUpdateStore | None = None, host: Any = None) -> int:

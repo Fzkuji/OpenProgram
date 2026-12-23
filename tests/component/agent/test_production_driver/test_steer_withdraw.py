@@ -1,4 +1,4 @@
-"""A steer taken back before its safe point never reaches the turn."""
+"""A steer taken back before its safe point never reaches the turn, and the delivery of one locks in the common order."""
 
 from __future__ import annotations
 
@@ -6,11 +6,8 @@ from openprogram.runtime.execution.model import CommandStatus, ExecutionStatus
 from ._support import AttemptStore, _admitted, threading
 
 
-def _running_turn(tmp_path, execution_id):
-    from openprogram.models.providers.types import Model
+def _steered_turn(tmp_path, execution_id):
     from openprogram.runtime.agent.turns.request import TurnRequest
-    from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
-    from openprogram.runtime.conversation.production_driver import AgentProductionDriver
     from openprogram.runtime.execution.control import RuntimeControlService
     from openprogram.runtime.execution.driver import DriverRegistry
 
@@ -31,12 +28,21 @@ def _running_turn(tmp_path, execution_id):
             expected_version=running.status_version, actor={"surface": "test"},
             payload={"message": f"{name} instruction"},
         )
-    queue: list[dict] = []
     request = TurnRequest(
         session_id=running.session_id, user_text="durable agent turn",
         agent_id="default", source="component", user_msg_id="user-anchor",
     )
     request._execution_revision_id = running.revision_id
+    return store, execution, active, control, request
+
+
+def _running_turn(tmp_path, execution_id):
+    from openprogram.models.providers.types import Model
+    from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
+    from openprogram.runtime.conversation.production_driver import AgentProductionDriver
+
+    store, execution, active, control, request = _steered_turn(tmp_path, execution_id)
+    queue: list[dict] = []
     hook = AgentProductionDriver(store, control_service=control)._safe_point_hook(
         active, request, threading.Event(), steer_queue=queue, steer_consumed_ids=set(),
     )
@@ -131,3 +137,23 @@ def test_the_only_steer_withdrawn_at_the_boundary_is_ignored(tmp_path, monkeypat
     assert {store.get_command(f"steer-{name}").rejection_code for name in ("first", "second")} == {"withdrawn"}
     current = store.get_execution(execution.execution_id)
     assert current.status is ExecutionStatus.RUNNING
+
+
+def test_delivering_a_steer_locks_the_conversation_before_the_runs(tmp_path):
+    """The delivery writes the message inside its change of the runs. Taking the
+    conversation only there, it waited a minute for a pause that already had the
+    conversation and waited for the runs."""
+    from openprogram.runtime.conversation.production_driver import AgentProductionDriver
+
+    store, _execution, active, control, request = _steered_turn(tmp_path, "exec-steer-order")
+    held = []
+
+    def runner(*, request, cancel_event, execution_context):
+        with execution_context["persist_steer"]("steer-first", "message-1"):
+            held.append(store.tables.records.holds_conversation(request.session_id))
+
+    driver = AgentProductionDriver(store, turn_runner=runner, control_service=control)
+    driver._run_turn(active, request, threading.Event())
+
+    assert held == [True]
+    assert store.get_command("steer-first").status is CommandStatus.APPLIED

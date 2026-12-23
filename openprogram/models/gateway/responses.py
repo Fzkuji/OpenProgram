@@ -427,7 +427,7 @@ def _config_model() -> str:
     try:
         import tomllib
         from .agents.codex import config_path
-        value = tomllib.loads(config_path().read_text(encoding="utf-8")).get("model")
+        value = tomllib.loads(config_path().read_text(encoding="utf-8-sig")).get("model")
     except Exception:  # noqa: BLE001 - no config: nothing to follow
         return ""
     return value if isinstance(value, str) and "/" in value else ""

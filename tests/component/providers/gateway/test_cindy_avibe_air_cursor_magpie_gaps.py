@@ -200,7 +200,7 @@ def test_air_ide_adds_an_agent_per_wsl_distro(wsl, air_home, monkeypatch) -> Non
     servers = _json(acp)["agent_servers"]
     entry = servers["OpenProgram (WSL Ubuntu-24.04)"]
     distro = root / "Ubuntu-24.04"
-    assert servers["OpenProgram"]["command"] == "/opt/bin/opencode" and servers["Goose"]["command"] == "goose"
+    assert servers["OpenProgram"]["command"] == os.path.abspath("/opt/bin/opencode") and servers["Goose"]["command"] == "goose"
     assert entry == {"command": str(distro / "home/me/.opencode/bin/opencode"), "args": ["acp"],
                      "env": {"OPENCODE_CONFIG": "/home/me/.jetbrains/openprogram-opencode.json"}}
     cfg = distro / "home" / "me" / ".jetbrains" / "openprogram-opencode.json"
@@ -275,9 +275,9 @@ def test_cursor_local_looks_in_the_desktops_downloads_folder(home, monkeypatch) 
 def test_user_folders(home, monkeypatch) -> None:
     from openprogram.models.gateway.agents import user_folders as uf
     assert uf.xdg_value(home, '"$HOME/Téléchargements"') == str(home / "Téléchargements")
-    assert uf.xdg_value(home, '"/data/dl"') == "/data/dl"
+    assert uf.xdg_value(home, '"/data/dl"') == str(Path("/data/dl"))
     assert uf.xdg_value(home, '"$HOME"') == str(home)
-    assert uf.xdg_value(home, '"/a\\"b"') == '/a"b'
+    assert uf.xdg_value(home, '"/a\\"b"') == str(Path('/a"b'))
     for bad in ("$HOME/x", '"x/y"', '"$XDG/x"', '"'):
         assert uf.xdg_value(home, bad) == ""
     monkeypatch.setattr(sys, "platform", "linux")

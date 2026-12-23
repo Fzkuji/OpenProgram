@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import threading
 import time
@@ -17,7 +18,7 @@ def _request(update_id: str) -> UpdateRequest:
         origin_turn_id="turn-1",
         origin_assistant_id="assistant-1",
         agent_id="default",
-        repo="/tmp/openprogram",
+        repo=os.path.abspath("/tmp/openprogram"),
         worktree_id="wt-1",
         base_sha="1" * 40,
         candidate_sha="2" * 40,

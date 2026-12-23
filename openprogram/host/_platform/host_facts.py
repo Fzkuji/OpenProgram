@@ -8,10 +8,13 @@ the sandbox is in force and can run here (which shell a command runs in,
 and the platform advice ``openprogram doctor`` prints). The host layer
 registers one provider per fact here when it loads
 (``openprogram.host.lower_layers``, installed by the root package); the
-functions below ask for it.
+functions below ask for it. The folder Git Bash calls ``/tmp`` comes the
+same way: ``filesystem`` needs it to read a path, and ``command_shell``,
+which knows the shell, is built on ``filesystem``.
 
 Without a registered provider each answer is what it is in a process where
-neither layer loaded: no setting is stored, and there is no sandbox.
+neither layer loaded: no setting is stored, there is no sandbox, and
+``/tmp`` has the meaning Windows gives it.
 """
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ FACTS = frozenset({
     "setting_value",
     "sandbox_in_force",
     "sandbox_unavailable_reason",
+    "git_bash_temp_folder",
 })
 
 
@@ -54,8 +58,15 @@ def sandbox_unavailable_reason() -> str | None:
     return provider() if provider else "the sandbox is not loaded in this process"
 
 
+def git_bash_temp_folder() -> str | None:
+    """The Windows folder commands call ``/tmp``, or None when they do not run in Git Bash."""
+    provider = _providers.get("git_bash_temp_folder")
+    return provider() if provider else None
+
+
 __all__ = [
     "FACTS",
+    "git_bash_temp_folder",
     "register",
     "sandbox_in_force",
     "sandbox_unavailable_reason",

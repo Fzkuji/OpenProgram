@@ -7,12 +7,15 @@ import fnmatch
 import json
 import logging
 import math
+import os
 from pathlib import Path
+import re
 import secrets
 import threading
 import time
 from typing import Any, Literal, Mapping
 
+from openprogram.host._platform.filesystem import drive_path, plain_path, resolved_path
 from openprogram.state.relational import (
     RelationalStore,
     SchemaMigration,
@@ -219,6 +222,94 @@ def _eval_leaf(actual: Any, spec: Any) -> bool:
     return True
 
 
+#: Tool arguments that hold a path. Windows opens one file by many spellings.
+_PATH_ATTRIBUTE = re.compile(r"resource\.args\.(?:path|paths|file|file_path|target_file|notebook_path|workdir|cwd)")
+_PATH_OPS = frozenset({"eq", "in", "prefix", "glob", "contains", "intersects", "subset_of"})
+_PATH_NOT_OPS = frozenset({"neq", "not_in", "not_contains"})
+
+
+def _one_spelling(value: Any, op: str = "eq", *, follow: bool = True) -> Any:
+    r"""``value`` as the one spelling a Windows path is compared in; a list item by item.
+
+    ``C:/x``, ``c:\X``, ``/c/x``, ``\\localhost\C$\x``, ``\x`` on the current
+    drive and a path through a link of a folder all become the same text;
+    without ``follow`` links keep their names. Of a ``prefix`` or a ``glob``
+    only the folders in front of the last or first unfinished name are read
+    this way. A relative path, and the text ``contains`` looks for, keep their
+    words.
+    """
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_one_spelling(item, op, follow=follow) for item in value]
+    if not isinstance(value, str):
+        return value
+    path = value if op == "contains" else drive_path(plain_path(value))
+    wildcard = re.search(r"[*?\[]", path) if op == "glob" else None
+    head, rest = (path[:wildcard.start()], path[wildcard.start():]) if wildcard else (path, "")
+    if op != "contains" and re.match(r"(?:[A-Za-z]:)?[\\/]", head):
+        absolute = resolved_path if follow else os.path.abspath
+        if op in ("prefix", "glob"):
+            folder, name = os.path.split(head)
+            head = os.path.join(absolute(folder), name)
+        else:
+            folder, name = os.path.split(absolute(head))
+            # ``x.txt:stream`` is part of the file ``x.txt``.
+            head = os.path.join(folder, name.split(":", 1)[0])
+    return (head + rest).replace("\\", "/").casefold()
+
+
+def _names_folder_of(expected: Any, op: str, path: Any) -> bool:
+    """Whether a ``prefix`` or ``glob`` that ends at a whole folder name holds for ``path``.
+
+    The name may be a link to a folder: ``C:\\link`` and ``C:\\link*`` hold for what
+    is in it by its own path too.
+    """
+    if not isinstance(expected, str) or not isinstance(path, str):
+        return False
+    folder, star, rest = expected.partition("*") if op == "glob" else (expected, "", "")
+    if not re.match(r"(?:/|\\|[A-Za-z]:[\\/]).", folder) or re.search(r"[?\[]", folder):
+        return False
+    named = _one_spelling(folder).rstrip("/") + "/" + star + rest.replace("\\", "/").casefold()
+    return any(_eval_leaf(_one_spelling(path) + end, {op: named}) for end in ("", "/"))
+
+
+def _remote_spelling(value: Any) -> Any:
+    """``value`` as written on another machine: only a drive path has several spellings there."""
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_remote_spelling(item) for item in value]
+    if isinstance(value, str) and re.match(r"[A-Za-z]:[\\/]|\\\\", value):
+        return value.replace("\\", "/").casefold()
+    return value
+
+
+def _eval_path_leaf(actual: Any, spec: Any, *, remote: bool = False) -> bool:
+    """:func:`_eval_leaf` for a path on Windows, where a policy holds for every spelling of a file.
+
+    A ``remote`` path names a file of another machine, so nothing on this one is looked up for it.
+    """
+    if actual is _MISSING:
+        return _eval_leaf(actual, spec)
+    for op, expected in (spec if isinstance(spec, Mapping) else {"eq": spec}).items():
+        met = _eval_leaf(actual, {op: expected})
+        # What one spelling meets is met; what one spelling breaks is broken.
+        if remote and op in _PATH_OPS | _PATH_NOT_OPS:
+            read = _eval_leaf(_remote_spelling(actual), {op: _remote_spelling(expected)})
+            met = met or read if op in _PATH_OPS else met and read
+        elif op in _PATH_OPS | _PATH_NOT_OPS:
+            read_as = op.removeprefix("not_")
+            if read_as == "contains" and not isinstance(actual, str):
+                read_as = "eq"  # A whole path in a list of them.
+            for follow in (True, False):
+                if met is (op in _PATH_OPS):
+                    break
+                met = _eval_leaf(_one_spelling(actual, follow=follow),
+                                 {op: _one_spelling(expected, read_as, follow=follow)})
+            if not met and op in ("prefix", "glob"):
+                met = _names_folder_of(expected, op, actual)
+        if not met:
+            return False
+    return True
+
+
 def evaluate_conditions(conditions: Any, ctx: Mapping[str, Any]) -> bool:
     """Safely evaluate declarative JSON condition trees against ``ctx`` without eval/exec."""
     if not isinstance(conditions, Mapping) or not conditions:
@@ -235,7 +326,12 @@ def evaluate_conditions(conditions: Any, ctx: Mapping[str, Any]) -> bool:
                 return False
         else:
             actual = _lookup_attr(ctx, key)
-            if not _eval_leaf(actual, val):
+            on_windows = os.name == "nt" and _PATH_ATTRIBUTE.fullmatch(str(key))
+            if on_windows:
+                met = _eval_path_leaf(actual, val, remote=_lookup_attr(ctx, "context.remote_files") is True)
+            else:
+                met = _eval_leaf(actual, val)
+            if not met:
                 return False
     return True
 

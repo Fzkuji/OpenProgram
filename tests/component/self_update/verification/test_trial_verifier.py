@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import time
 import zlib
 
@@ -179,6 +181,13 @@ def test_a_trial_refuses_a_ui_interaction(store):
     grant = _publish(store, update_id)
     with pytest.raises(ValueError, match="page only"):
         ui_checks._observe_trial_page(store, store.load(update_id), {"id": "c", "timeout_seconds": 5, "interaction": {"kind": "scroll"}}, grant)
+
+
+def test_the_browser_process_of_a_check_can_open_a_socket(tmp_path):
+    environment = system_probe.browser_environment(tmp_path)
+    assert environment["PLAYWRIGHT_BROWSERS_PATH"] == str(tmp_path)
+    subprocess.run([sys.executable, "-I", "-c", "import asyncio; asyncio.new_event_loop().close()"],
+                   env=environment, check=True, timeout=60)
 
 
 def test_the_verifier_observes_the_trial_and_runs_in_the_live_worker(store, monkeypatch, tmp_path):

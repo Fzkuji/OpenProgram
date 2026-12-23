@@ -85,7 +85,8 @@ openprogram config set ui.web_port 8101</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEB_PORT</code></th><td>唯一 worker 端口（默认 18100）；低于命令行参数，高于已存偏好</td><td><code translate="no">openprogram/operations/worker/lifecycle.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_WEB</code></th><td><code translate="no">1</code>：worker 跳过前端构建检查，不提供 web UI</td><td><code translate="no">openprogram/operations/worker/runner.py</code></td></tr>
-<tr><th scope="row"><code translate="no">OPENPROGRAM_UTILITY_HOST</code></th><td><code translate="no">off</code>：<a href="design/runtime/operations/worker-processes.html#utility-host">辅助主机</a>的任务在 Worker 里运行，不另起进程</td><td><code translate="no">openprogram/operations/utility_host/service.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_UTILITY_HOST</code></th><td><code translate="no">off</code>：<a href="design/runtime/operations/worker-processes.html#utility-host">辅助主机</a>的任务在 Worker 里运行，不另起进程，包括旧对话的转换：Worker 此时需要转换所用的内存，2.3 GB 的日志最多 1.2 GB</td><td><code translate="no">openprogram/operations/utility_host/service.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_NO_CATALOGUE_FETCH</code></th><td><code translate="no">1</code>：不下载 models.dev 的模型目录；<code translate="no">cache/models_dev.json</code> 里已有的副本照用，没有就不用</td><td><code translate="no">openprogram/models/providers/catalog/sources/models_dev.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_BASE</code></th><td>文档挂载路径（默认 <code translate="no">/docs/</code>；须以 <code translate="no">/</code> 开头和结尾）。发布工作流把它设成网站地址里的路径</td><td><code translate="no">scripts/docs_site/build.py</code></td></tr>
 </tbody>
 </table>
@@ -132,5 +133,5 @@ openprogram config set ui.web_port 8101</code></pre>
 </table>
 <details>
 <summary>内部变量</summary>
-<p>HTTP 和 SSE 超时 <code translate="no">OPENPROGRAM_HTTPX_*</code>、<code translate="no">OPENPROGRAM_SSE_*</code>；TCP keepalive <code translate="no">OPENPROGRAM_TCP_*</code>；按 provider 的重试 <code translate="no">OPENPROGRAM_&lt;PROVIDER&gt;_MAX_RETRIES</code>；<code translate="no">OPENPROGRAM_JOB_WORKERS</code>；<code translate="no">OPENPROGRAM_IMAGE_DIR</code>。完整列表：<code translate="no">grep -rn "OPENPROGRAM_" openprogram/</code>。</p>
+<p>HTTP 和 SSE 超时 <code translate="no">OPENPROGRAM_HTTPX_*</code>、<code translate="no">OPENPROGRAM_SSE_*</code>；TCP keepalive <code translate="no">OPENPROGRAM_TCP_*</code>；按 provider 的重试 <code translate="no">OPENPROGRAM_&lt;PROVIDER&gt;_MAX_RETRIES</code>；<code translate="no">OPENPROGRAM_JOB_WORKERS</code>；<code translate="no">OPENPROGRAM_IMAGE_DIR</code>。完整列表：<code translate="no">git grep -n OPENPROGRAM_ -- openprogram</code>。</p>
 </details>

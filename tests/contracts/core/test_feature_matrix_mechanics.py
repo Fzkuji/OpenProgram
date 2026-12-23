@@ -10,7 +10,7 @@ from typing import Callable
 
 import pytest
 
-from scripts.checks.check_feature_matrix import MatrixError, check_matrix
+from scripts.checks.check_feature_matrix import MatrixError, check_matrix, main
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -341,6 +341,7 @@ def test_feature_matrix_checker_rejects_published_drift(
     matrix_path: Path,
     mutation,
     message: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     original = matrix_path.read_text(encoding="utf-8")
     changed = mutation(original)
@@ -351,15 +352,24 @@ def test_feature_matrix_checker_rejects_published_drift(
     with pytest.raises(MatrixError, match=re.escape(message)):
         check_matrix(candidate)
 
-    completed = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/checks/check_feature_matrix.py"), str(candidate)],
-        cwd=ROOT,
-        capture_output=True,
-        check=False,
-        text=True,
+    with pytest.raises(SystemExit) as ended:
+        main([str(candidate)])
+    assert ended.value.code == 1
+    assert message in capsys.readouterr().err
+
+
+def test_the_checker_run_as_a_script_reports_through_its_exit_status(tmp_path: Path, matrix_path: Path) -> None:
+    broken = tmp_path / "feature-matrix.html"
+    broken.write_text("", encoding="utf-8")
+    script = ROOT / "scripts/checks/check_feature_matrix.py"
+    failed, passed = (
+        subprocess.run([sys.executable, str(script), str(path)], cwd=ROOT, capture_output=True, check=False, text=True)
+        for path in (broken, matrix_path)
     )
-    assert completed.returncode == 1
-    assert message in completed.stderr
+    assert failed.returncode == 1
+    assert failed.stderr.startswith("feature-matrix: ")
+    assert passed.returncode == 0, passed.stderr
+    assert passed.stdout.startswith("feature-matrix: features=")
 
 
 def _eval_table_versions(path: Path) -> dict[str, tuple[set[str], set[int]]]:

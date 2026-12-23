@@ -14,7 +14,7 @@ from tests.component.self_update.verification import test_system_probe as _test_
 from tests.component.self_update.verification import test_verification_channel as _test_verification_channel
 from tests.component.self_update.delivery.test_install_transaction import (
     INSTALLER,
-    prepare,
+    activated,
     phase,
     version,
 )
@@ -36,9 +36,8 @@ def accepted(verifier, installation, monkeypatch):
     from openprogram.interfaces.server.routes.settings import system as system_routes
 
     v = verifier
-    install, artifact, target, tmp = installation
-    transaction = prepare(install, artifact)
-    install("--activate", transaction)
+    install, _artifact, target, tmp = installation
+    transaction = activated(install)
     update = v.store.root / v.request.update_id
     installer = update / "controller/install-app.sh"
     installer.parent.mkdir()

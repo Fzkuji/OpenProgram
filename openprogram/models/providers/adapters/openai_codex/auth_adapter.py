@@ -43,6 +43,7 @@ from openprogram.models.auth.types import (
     CredentialData,
 )
 from openprogram.host._platform.filesystem import replace_file, restrict_descriptor_to_user
+from openprogram.state.files.text_encoding import read_text
 
 _log = logging.getLogger(__name__)
 
@@ -215,8 +216,8 @@ def read_shared_login(path: Optional[Path] = None) -> Optional[dict[str, str]]:
     """The ChatGPT tokens in the Codex CLI's ``auth.json``, or ``None``."""
     path = Path(path) if path else codex_auth_path()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(read_text(path))
+    except (OSError, ValueError):
         return None
     if (data.get("auth_mode") or "chatgpt").lower() != "chatgpt":
         return None
@@ -517,8 +518,8 @@ def import_from_codex_file(*, auth_path: Optional[Path] = None) -> Optional[Cred
     if not path.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(read_text(path))
+    except (OSError, ValueError):
         return None
     # Codex CLI stores two shapes:
     #   1. ChatGPT OAuth  → {"auth_mode": "chatgpt", "tokens": {...}}

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.host._platform import filesystem
-from openprogram.state.store.document_history import DocumentHistory
+from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
 from openprogram.state.store.project import project_store
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
 from openprogram.state.store.snapshot.checkpoint.paths import session_backup_root, turn_backup_dir
@@ -165,3 +165,111 @@ def test_deleting_a_conversation_removes_its_long_recovery_files(tmp_path):
     blob = _long_blob(root)
     store.delete_session("s1")
     assert not blob.exists() and not root.exists()
+
+
+def test_deleting_a_conversation_removes_long_files_in_its_working_folder(tmp_path):
+    from openprogram.state.store import SessionStore
+
+    store = SessionStore(root_path=tmp_path / "sessions")
+    store.create_session("s1", agent_id="main", title="t")
+    folder = store._session_dir("s1")
+    blob = _long_blob(store.session_workdir("s1") / "node_modules")
+    assert len(str(blob)) > 260
+    store.delete_session("s1")
+    assert not blob.exists() and not filesystem.deep_directory(folder).exists()
+
+
+def test_a_document_with_a_long_path_of_its_own_is_saved_and_restored(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    relative = "/".join(["nested-folder"] * 20 + ["note.md"])
+    target = filesystem.deep_directory(project).joinpath(*relative.split("/"))
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"first")
+    monkeypatch.setattr(project_store, "get_project",
+                        lambda project_id: SimpleNamespace(id=project_id, path=str(project), is_default=True))
+    history = DocumentHistory(tmp_path / "history")
+    revision = lambda raw: hashlib.sha256(raw).hexdigest()
+
+    saved = history.publish("p1", relative, b"second", baseline_revision=revision(b"first"),
+                            expected_mtime=target.stat().st_mtime)
+    assert (saved["status"], target.read_bytes()) == ("committed", b"second")
+    assert saved["mtime"] == target.stat().st_mtime
+    with pytest.raises(DocumentHistoryError, match="baseline"):
+        history.publish("p1", relative, b"third", baseline_revision=revision(b"first"))
+    history.restore("p1", relative, saved["version_id"], side="before",
+                    baseline_revision=revision(b"second"), idempotency_key="restore")
+    assert target.read_bytes() == b"first"
+    created = relative.replace("note.md", "new.md")
+    assert history.publish("p1", created, b"new", baseline_revision="absent")["status"] == "committed"
+    assert (target.parent / "new.md").read_bytes() == b"new"
+
+
+def test_a_turns_edit_of_a_file_with_a_long_path_is_restored(tmp_path):
+    folder = tmp_path / "work"
+    while len(str(folder)) < 270:
+        folder = folder / "nested-folder"
+    native = filesystem.deep_directory(folder)
+    native.mkdir(parents=True)
+    (native / "a.txt").write_bytes(b"before")
+    session = tmp_path / "sessions" / "s1"
+    session.mkdir(parents=True)
+    journal = CheckpointStore(session)
+    journal.backup_before_edit("t1", str(folder / "a.txt"))
+    (native / "a.txt").write_bytes(b"after")
+    journal.commit_after_edit("t1", str(folder / "a.txt"), operation="edit")
+    [row] = journal.list_mutations("t1")
+    assert (row["operation"], row["before"]["kind"], row["after"]["kind"]) == ("modify", "regular", "regular")
+    result = journal.apply_history_operation("t1", "revert", idempotency_key="key")
+    assert result["status"] == "committed", result
+    assert (native / "a.txt").read_bytes() == b"before"
+
+
+def test_a_point_in_time_checkpoint_holds_conversations_whose_files_pass_260_characters_in_it(tmp_path):
+    from openprogram.operations import backup
+    from openprogram.state.store.record import close_all, open_record
+    from tests.support.conversation_record import texts, user
+
+    state = _deep(tmp_path / "home", 80)
+    session_id = "i" * (245 - len(str(state / "conversations" / "files" / ("0" * 64))))     # fits in the state folder itself
+    record = open_record(session_id, create=True, root=state / "conversations")
+    user(record, "a", "first")
+    with record.write() as w:
+        stored = w.file(w.find("a"), KEPT)
+    checkpoint = backup.create_pitr_checkpoint(state_dir=state)
+    user(record, "b", "second")
+    close_all()
+    record.files.path(stored).unlink()
+    assert backup.restore_pitr_checkpoint(checkpoint["checkpoint_id"], state_dir=state)
+    again = open_record(session_id, root=state / "conversations")
+    assert texts(again) == ["first"] and again.files.read(stored) == KEPT
+    close_all()
+
+
+def test_a_converted_conversation_takes_its_long_files_along(tmp_path):
+    from openprogram.operations.convert_records import convert_some
+    from tests.support.old_conversations import folder, unpack
+
+    state = unpack(_deep(tmp_path / "home", 80), "helpers")
+    old = folder(state, "helpers")
+    _long_blob(old / "workdir" / "node_modules")
+    _long_blob(old.parent / ".file-recovery" / "helpers" / "blobs")
+    [converted] = convert_some(state).results
+    assert (converted.state, converted.reason) == ("converted", "")
+    now = filesystem.deep_directory(state / "conversations" / "helpers")
+    for kept in (now / "work" / "node_modules", now / "file-undo" / "blobs"):
+        [copied] = [path for path in kept.rglob("candidate.*")]
+        assert copied.read_bytes() == KEPT and len(str(copied)) > 260
+
+
+def test_an_attachment_with_a_long_path_is_named_as_a_file_of_its_conversation(tmp_path):
+    """Else the message does not keep it, and a sweep removes it."""
+    from openprogram.state.store.record import close_all, open_record
+    from openprogram.state.store.session.files.held import hold
+
+    record = open_record("s" * 60, create=True, root=_deep(tmp_path / "home", 150) / "conversations")
+    path = hold(record.folder, KEPT, name="a.txt", attached=True)
+    assert len(str(path)) > 260 and path == Path(record.files.folder, path.name)
+    _text, [named] = record.files.portable(str(path), attached=True)
+    assert named.stored == path.name and not _text.startswith("\\\\?\\")
+    assert hold(record.folder, KEPT, name="a.txt", attached=True) == path
+    close_all()

@@ -19,7 +19,7 @@
 - **`p2p_turn.py`** — RFC 5766 / 8656 async TURN/TURNS relay client for symmetric NAT traversal
 - **`p2p_udp.py`** — Serverless P2P E2EE UDP hole-punching, reliable MTU-safe framing & 1-hop Peer-Hop bounce transport
 - **`port_tunnel.py`** — Signed Cross-Node Loopback Port Tunneling (127.0.0.1 proxying w/ SHA-256 token & CSP sandbox)
-- **`pty_bridge.py`** — Cross-Node Streaming Multiplayer PTY Manager (POSIX PTY + Windows pipe fallback + DLP scrubbing + instant revocation)
+- **`pty_bridge.py`** — Cross-Node Streaming Multiplayer PTY Manager (POSIX PTY, Windows pseudo console, DLP scrubbing, instant revocation)
 - **`relay_client.py`** — Outbound WebSocket client connecting NAT-isolated nodes to remote blind E2EE relay servers
 - **`relay_rpc.py`** — Wire-live E2EE RPC multiplex channel over MeshRelayBroker with zero-trust peer ACLs
 - **`relay_tunnel.py`** — Zero-Config E2EE NAT Relay & Blind Frame Broker (X25519 + HKDF-SHA256 + AES-256-GCM)
@@ -28,11 +28,12 @@
 - **`session_sync.py`** — Bidirectional secret-scrubbed SessionStore DAG replication across paired mesh computers
 - **`telemetry.py`** — Hardware, runtime toolchain, GPU, battery & local LLM prober for multi-computer mesh scheduling
 - **`transport.py`** — The connections of the mesh in the Worker, held only while the mesh has to run
+- **`transport_loop.py`** — Run a P2P transport's coroutines on the event loop that owns its sockets
 - **`turn_stream.py`** — Live token-by-token cross-computer turn streaming and mirror fanout for unified multi-computer UX
 - **`unified_exec.py`** — Unified mesh:// URI resolver and cross-computer command/file orchestrator
 - **`use.py`** — Whether the mesh has to run here now, and until when
 - **`visual_proxy.py`** — Cross-mesh remote visual runtime proxy & peer-hosted visual driver lifecycle
 - **`workspace_sync.py`** — Continuous Content-Addressed Merkle Delta Sync for paired project workspaces
-- **`workspace_watcher.py`** — Event-driven local filesystem watcher for sub-second P2P bidirectional workspace sync
+- **`workspace_watcher.py`** — Local filesystem watcher for P2P bidirectional workspace sync
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

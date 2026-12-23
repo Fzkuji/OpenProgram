@@ -19,6 +19,7 @@ from ..markdown import (
     paragraph_spans,
     parse_topic_tree,
 )
+from ..markdown.parser import read_topic_text
 from ..markdown.syntax import (
     BLOCK_SUFFIX,
     CITATION_GROUP,
@@ -542,7 +543,7 @@ def _parse_destination(
 def _physical_record_groups(workspace: Any) -> dict[str, tuple[str, ...]]:
     groups: dict[str, tuple[str, ...]] = {}
     for path in (workspace.stage_dir / "topics").rglob("*.md"):
-        text = path.read_text(encoding="utf-8")
+        text = read_topic_text(path)
         lines = text.splitlines()
         for start, end in workspace._paragraph_spans(text):
             paragraph = "\n".join(lines[start:end])
@@ -565,7 +566,7 @@ def _fresh_evidence_label(workspace: Any, index: int) -> str:
     used = {
         match.group("id")
         for path in (workspace.stage_dir / "topics").rglob("*.md")
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in read_topic_text(path).splitlines()
         if (match := definition_match(line))
     }
     counter = index
@@ -627,7 +628,7 @@ def _heading_rows(lines: list[str]) -> list[tuple[int, int, tuple[str, ...]]]:
 def _ensure_heading_section(path: Path, headings: tuple[str, ...]) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = (
-        path.read_text(encoding="utf-8").splitlines()
+        read_topic_text(path).splitlines()
         if path.exists()
         else []
     )
@@ -662,7 +663,7 @@ def _ensure_heading_section(path: Path, headings: tuple[str, ...]) -> list[str]:
         part for part in (before, middle, after) if part
     )
     path.write_text(rendered.rstrip() + "\n", encoding="utf-8")
-    return path.read_text(encoding="utf-8").splitlines()
+    return read_topic_text(path).splitlines()
 
 
 def _section_bounds(
@@ -741,7 +742,7 @@ def _locate_record(
     memory_id: str,
 ) -> tuple[Path, tuple[str, ...], int, int, list[str], list[str]]:
     for path in sorted((workspace.stage_dir / "topics").rglob("*.md")):
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_topic_text(path).splitlines()
         for start, end, headings in paragraph_spans(lines):
             paragraph = "\n".join(lines[start:end])
             suffix = BLOCK_SUFFIX.search(paragraph)
@@ -821,7 +822,7 @@ def _move_records(workspace: Any, change: MemoryChange) -> set[str]:
         path, _headings, start, end, ids, citations = _locate_record(
             workspace, memory_id
         )
-        text = path.read_text(encoding="utf-8")
+        text = read_topic_text(path)
         if not set(ids) <= selected:
             raise TransactionError(
                 "INVALID_ARGUMENT",
@@ -863,7 +864,7 @@ def _move_records(workspace: Any, change: MemoryChange) -> set[str]:
         by_path.setdefault(path, []).append((start, end, citations))
     changed: set[str] = set()
     for path, spans in by_path.items():
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_topic_text(path).splitlines()
         for start, end, _citations in sorted(spans, reverse=True):
             del lines[start:end]
         moved_citations = {
@@ -924,7 +925,7 @@ def _replace_legacy_record(
 ) -> bool:
     """Edit one legacy unit while retaining peer units and unbound prose."""
     assert change.memory_id
-    text = path.read_text(encoding="utf-8")
+    text = read_topic_text(path)
     lines = text.splitlines()
     for start, end in workspace._paragraph_spans(text):
         paragraph = "\n".join(lines[start:end])
@@ -985,7 +986,7 @@ def _replace_record(
     label: str | None,
 ) -> None:
     assert change.memory_id
-    text = path.read_text(encoding="utf-8")
+    text = read_topic_text(path)
     try:
         start, end, ids, citations = _record_span(
             workspace, text, change.memory_id

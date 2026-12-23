@@ -211,7 +211,7 @@ def export_local_sessions_to_mesh(
         return {"sessions": 0, "messages": 0}
     st = mesh_store if mesh_store is not None else get_mesh_state_store()
     try:
-        rows = ss.list_sessions(limit=max(1, int(max_sessions)), include_archived=False)
+        rows = ss.list_sessions(limit=max(1, int(max_sessions)), include_archived=False, with_record=True)
     except TypeError:
         rows = ss.list_sessions()[: max(1, int(max_sessions))]
     sessions_touched = 0

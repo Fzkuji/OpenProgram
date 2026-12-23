@@ -5,25 +5,30 @@ rebuild gives the same rows. It is written after what it says has reached the
 disk, and an older state of a record never replaces a newer one. Only
 :meth:`Catalog.compare` may do that, inside the lock of the record: after a
 power failure or with a restored backup the record is older than its row.
+
+A conversation of the form before this one has no record yet. Its row is made
+from what the former program's list said (:meth:`Catalog.note_old`), so that
+every list shows it, and is replaced by the real one when it is converted.
 """
 from __future__ import annotations
 
 import logging
 import os
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
 from openprogram.host._platform.filesystem import read_json_or_none
 from openprogram.host._platform.processes import process_start_token, process_started_as
-from openprogram.state.store.record import reading
+from openprogram.state.store.record import old_form, reading
 from openprogram.state.store.record.database import (
     Busy, Damaged, Database, Deleted, NeedsNewer, StoreError, Transaction)
 from openprogram.state.store.record.documents import DOCUMENT, NAMED, is_open
 from openprogram.state.store.record.packing import dumps, loads, plain
 from openprogram.state.store.record.run_rows import EXECUTIONS, UNFINISHED, answered, is_unfinished
-from openprogram.state.store.record.record import RECORD, Record, folder_name, id_of, record_at, visit, watch
+from openprogram.state.store.record.record import RECORD, Record, folder_name, id_of, is_deleted, record_at, visit, watch
 from openprogram.state.store.record.write import now
 
 from .derived import STATE, Derived, id_in_mark, set_state
@@ -32,10 +37,14 @@ from .texts import is_drawn, said
 _log = logging.getLogger(__name__)
 
 #: Raised when :func:`row_of` gives another row for the same record: every row is then made again.
-RULE = 2
+RULE = 4
+#: Instead of it in the row of a conversation that has no record yet: any row made from a record replaces it.
+_OLD = 0
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.
 SHOWN = ("channel", "account_id", "peer_display", "peer_id", "group", "sort_at", "sort_since", "agent_trial",
          "harness", "model_override", "external_archive_sync")
+#: What the row of a conversation without a record says besides: ``waiting`` or ``refused``, and why.
+OLD_FORM, OLD_FORM_REASON = "old_form", "old_form_reason"
 _FIELDS = ("title", "project", "agent_id", "source", "created", "updated", "archived", "pinned", "unread", "status",
            "removed", "branch", "imported_from", *SHOWN)
 #: The followed sources, as a space of a record.
@@ -60,6 +69,7 @@ COLUMNS = ("id", "project", "agent", "source", "title", "preview", "created", "u
 #: What stands behind it is no change of the list.
 _SIZE = COLUMNS.index("size")
 _STAMP = COLUMNS.index("stamp")
+_MORE = COLUMNS.index("more")
 _READ = ",".join(COLUMNS[:_STAMP])
 
 
@@ -72,7 +82,7 @@ class Conversation(NamedTuple):
     source: str | None
     title: str | None
     preview: str
-    created: int | None         # nothing: a draft, which no list shows
+    created: int | None         # nothing: a draft without a message, which no list shows
     updated: int | None
     archived: bool
     pinned: bool
@@ -160,11 +170,33 @@ def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str,
         more["origin"] = came_from.partition(":")[0]
     elif isinstance(brought := fields.get("imported_from"), dict) and brought.get("agent"):
         more["origin"] = brought["agent"]       # an import that is not followed names no source
-    created = fields.get("created")
+    if (created := fields.get("created")) is None:
+        # Something that only wrote messages noted no beginning. Without one a conversation stands in no list.
+        created = (db.execute("SELECT created FROM node ORDER BY n LIMIT 1").fetchone() or (None,))[0]
     return (id, fields.get("project"), fields.get("agent_id"), fields.get("source"), plain(fields.get("title")),
             _preview(record, db, head), created, fields.get("updated") or (last[0] if last else created),
             *(int(bool(fields.get(name))) for name in ("archived", "pinned", "unread")),
             "running" if unfinished else fields.get("status") or "idle", messages, dumps(more), pages * page, stamp, RULE)
+
+
+def _row_of_old(id: str, about: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The columns of ``_READ`` for a conversation without a record, from the row the former program's list had.
+
+    One that list did not have is a draft, or was left out of it: no list shows it, and it is found by its id.
+    """
+    def at(name: str) -> int | None:
+        value = about.get(name)
+        return round(value * 1000) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+    created, updated, status = at("created_at"), at("updated_at"), about.get("status")
+    more = {name: about[name] for name in (*SHOWN, "origin") if about.get(name) is not None}
+    more[OLD_FORM] = about.get("old_form") or "waiting"
+    if about.get("reason"):
+        more[OLD_FORM_REASON] = about["reason"]
+    return (id, about.get("project"), about.get("agent_id"), about.get("source"), plain(about.get("title")),
+            plain(about.get("preview")) or "", created, updated or created,
+            *(int(bool(about.get(name))) for name in ("archived", "pinned", "unread")),
+            # What ran in it then is over: the conversion says so too (``settle.py``).
+            "idle" if not isinstance(status, str) or status == "running" else status, 0, dumps(more), 0)
 
 
 def _runs_in(how_far: Any) -> bool:
@@ -236,9 +268,14 @@ CREATE INDEX document_named ON document(name, open)
     # -- the list --------------------------------------------------------------
 
     def conversations(self, *, project: str | None = None, agent: str | None = None, source: str | None = None,
-                      archived: bool | None = False, limit: int | None = 100, offset: int = 0) -> list[Conversation]:
-        """The conversations, newest activity first. ``archived=None`` gives those and the others."""
+                      archived: bool | None = False, limit: int | None = 100, offset: int = 0,
+                      with_record: bool = False) -> list[Conversation]:
+        """The conversations, newest activity first. ``archived=None`` gives those and the others.
+
+        ``with_record`` leaves out those that are not converted yet, for who goes on to open each.
+        """
         where, values = _listed(project=project, agent=agent, source=source, archived=archived)
+        where += f" AND rule<>{_OLD}" if with_record else ""
         return self.ask(lambda db: [_conversation(row) for row in db.execute(
             f"SELECT {_READ} FROM conversation WHERE {where} ORDER BY updated DESC, id LIMIT ? OFFSET ?",
             (*values, -1 if limit is None else limit, offset))])
@@ -278,9 +315,10 @@ CREATE INDEX document_named ON document(name, open)
 
         ``at_rest`` leaves out those a process has open to write: their records may be ahead of the catalog,
         by streamed text for instance, so what holds for the stamp here need not hold for them.
+        One without a record is not among them: there is nothing to read.
         """
         rest = " AND id NOT IN (SELECT conversation FROM open)" if at_rest else ""
-        return self.ask(lambda db: dict(db.execute(f"SELECT id, stamp FROM conversation WHERE gone=0{rest}")))
+        return self.ask(lambda db: dict(db.execute(f"SELECT id, stamp FROM conversation WHERE gone=0 AND rule<>{_OLD}{rest}")))
 
     # -- keeping it ------------------------------------------------------------
 
@@ -387,6 +425,51 @@ CREATE INDEX document_named ON document(name, open)
             w.sql("INSERT INTO source(key, conversation, fate) VALUES(?,?,'deleted') ON CONFLICT(key) DO UPDATE SET "
                   "conversation=excluded.conversation, fate='deleted', facts=NULL WHERE fate<>'followed'", (key, id))
 
+    # -- those without a record --------------------------------------------------
+
+    def note_old(self, seen: old_form.Look | None = None, *, only: str | None = None) -> bool:
+        """Bring the rows of the conversations that are there in the old form only up to date; whether one changed.
+
+        It looks at the names of their folders and at the list of the former program, and at no conversation. ``seen``
+        is a look the caller has, ``only`` the one conversation it is about. A row whose conversation was not found goes,
+        unless something could not be looked at.
+        """
+        seen = seen or old_form.look(self.root.parent)
+        found = old_form.listed(self.root, seen)
+        there = self.ask(lambda db: {row[0]: row for row in db.execute(
+            f"SELECT {_READ} FROM conversation WHERE gone=0 AND rule=?", (_OLD,)) if only in (None, row[0])})
+        rows = {id: _row_of_old(id, about) for id, about in found.items()}
+        if there == rows:
+            return False
+
+        def write(w: Transaction) -> bool:
+            changed = False
+            for id in there.keys() - rows.keys() if not seen.unseen else ():
+                # Its record is there and its row follows, or its folder is gone.
+                if not os.path.exists(self.root / folder_name(id) / RECORD):
+                    changed |= w.sql("SELECT rule FROM conversation WHERE id=?", (id,)).fetchone() == (_OLD,) and self._gone(w, id)
+            for id, row in rows.items():
+                if there.get(id) != row:
+                    changed |= self._write_old(w, row)
+            return changed
+        return self.note(write)
+
+    def old(self) -> list[Conversation]:
+        """The conversations without a record, the listed ones and the others."""
+        return self.ask(lambda db: [_conversation(row) for row in db.execute(
+            f"SELECT {_READ} FROM conversation WHERE gone=0 AND rule=? ORDER BY updated DESC, id", (_OLD,))])
+
+    def _write_old(self, w: Transaction, row: tuple[Any, ...]) -> bool:
+        """Write a row without a record, unless there is one meanwhile or its owner deleted it."""
+        id = row[0]
+        there = w.sql("SELECT rule FROM conversation WHERE id=? AND gone=0", (id,)).fetchone()
+        if there not in (None, (_OLD,)) or os.path.exists(self.root / folder_name(id) / RECORD) or is_deleted(self.root, id):
+            return False
+        names = (*COLUMNS, "listed", "gone", "changed")
+        w.sql(f"INSERT OR REPLACE INTO conversation({','.join(names)}) VALUES({','.join('?' * len(names))})",
+              (*row, -1, _OLD, int(row[COLUMNS.index("created")] is not None), 0, w.stamp))
+        return True
+
     # -- comparison ------------------------------------------------------------
 
     @property
@@ -402,7 +485,7 @@ CREATE INDEX document_named ON document(name, open)
         the row can take on a state that is older than the one it has.
         """
         there = self.ask(lambda db: {row[0]: row for row in db.execute(
-            f"SELECT {','.join(COLUMNS)} FROM conversation WHERE gone=0")})
+            f"SELECT {','.join(COLUMNS)} FROM conversation WHERE gone=0 AND rule<>{_OLD}")})
         names = self._folders() if only is None else [folder_name(id) for id in only]
         executions = self._keys("execution", "id")
         unfinished = self._keys("unfinished", "space||' '||key")
@@ -447,6 +530,7 @@ CREATE INDEX document_named ON document(name, open)
         for id in lost:
             self.forget(id)
         if only is None:
+            self.note_old()
             self._compare_the_rest()
         return Compared(looked, changed, lost, unreadable)
 
@@ -660,10 +744,37 @@ def is_process(process: str) -> bool:
     return process_started_as(int(pid), started) is not False
 
 
+#: The folders whose conversations of the old form this process has noted.
+_noted: set[str] = set()
+_noting = threading.Lock()
+
+
+def _after_fork() -> None:
+    global _noting
+    _noting = threading.Lock()      # another thread of the parent may have held it
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
 def open_catalog(root: str | os.PathLike[str] | None = None) -> Catalog:
-    """The catalog beside the folder ``root`` of the conversations, one object for this process. It needs no closing."""
-    return Catalog.at(root)
+    """The catalog beside the folder ``root`` of the conversations, one object for this process. It needs no closing.
+
+    The first time in a process it also has a row for each conversation that is not converted yet.
+    """
+    catalog = Catalog.at(root)
+    key = str(catalog.root)
+    if key not in _noted:
+        with _noting:
+            if key not in _noted:
+                try:
+                    catalog.note_old()
+                    _noted.add(key)
+                except (StoreError, OSError, sqlite3.Error):
+                    _log.warning("the conversations of the old form are not listed yet", exc_info=True)
+    return catalog
 
 
-__all__ = ["Catalog", "Changed", "Compared", "Conversation", "EXECUTIONS", "SHOWN", "SOURCES", "Source", "is_process",
+__all__ = ["Catalog", "Changed", "Compared", "Conversation", "EXECUTIONS", "OLD_FORM", "OLD_FORM_REASON", "SHOWN", "SOURCES", "Source", "is_process",
            "open_catalog", "row_of", "this_process"]

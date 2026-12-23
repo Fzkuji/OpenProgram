@@ -134,12 +134,17 @@ class OutputPump:
     command wait when it prints faster than the disk takes it.
     """
 
-    def __init__(self, read: Callable[[int], bytes], store: Callable[[bytes], None]) -> None:
+    def __init__(self, read: Callable[[int], bytes], store: Callable[[bytes], None],
+                 read_ended: Callable[[], None] | None = None) -> None:
+        """``read_ended`` is called once nothing more is read, at the end of the
+        output or after a failed read."""
         self._read = read
         self._store = store
+        self._read_ended = read_ended
         self._changed = threading.Condition()
         self._pending = bytearray()
         self._ended = False
+        self._reading = True
         #: The name of the exception that ended reading or storing early.
         self.error: str | None = None
         self._threads = [threading.Thread(target=work, daemon=True, name=name)
@@ -162,6 +167,13 @@ class OutputPump:
         with self._changed:
             self._ended = True
             self._changed.notify_all()
+        self._reading = False
+        if self._read_ended is not None:
+            self._read_ended()
+
+    def reading(self) -> bool:
+        """Whether more output may still arrive."""
+        return self._reading
 
     def _store_all(self) -> None:
         due = 0.0

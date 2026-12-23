@@ -20,6 +20,7 @@ content, edit = fork with new content, checkout = pure HEAD move).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import uuid
@@ -433,7 +434,7 @@ async def post_chat_retry(request: Request = None, body: dict = None):
         return JSONResponse(
             content={"error": "session_id and msg_id required"}, status_code=400,
         )
-    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
     # Same blocking store and admission work as edit; keep it off the loop.
@@ -558,7 +559,7 @@ async def post_chat_rewind_plan(request: Request = None, body: dict = None):
     restore_observed = _observed_paths(body)
     if restore_observed is None:
         return JSONResponse(content={"error": "restore_observed must be a list of paths"}, status_code=400)
-    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
     return JSONResponse(content=await run_in_threadpool(
@@ -578,7 +579,7 @@ async def post_chat_rewind_points(request: Request = None, body: dict = None):
     session_id = (body if isinstance(body, dict) else {}).get("session_id")
     if not isinstance(session_id, str) or not session_id:
         return JSONResponse(content={"error": "session_id required"}, status_code=400)
-    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
     points = await run_in_threadpool(
@@ -599,7 +600,7 @@ async def post_chat_rewind_marks(request: Request = None, body: dict = None):
     session_id = (body if isinstance(body, dict) else {}).get("session_id")
     if not isinstance(session_id, str) or not session_id:
         return JSONResponse(content={"error": "session_id required"}, status_code=400)
-    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
     marks = await run_in_threadpool(list_rewind_marks, session_id)
@@ -634,7 +635,7 @@ async def post_chat_rewind(request: Request = None, body: dict = None):
                 content={"error": "FORBIDDEN", "message": "the files:write scope is required"},
                 status_code=403,
             )
-    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
     result = await run_in_threadpool(
@@ -671,7 +672,7 @@ async def _switch_response(request: Request | dict | None, body: dict | None, un
     session_id = body.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         return JSONResponse(content={"error": "session_id required"}, status_code=400)
-    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
     result = await run_in_threadpool(
@@ -716,7 +717,7 @@ async def post_chat_edit(request: Request = None, body: dict = None):
             content={"error": "session_id, msg_id, content required"},
             status_code=400,
         )
-    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
     attachments = body.get("attachments")
@@ -762,7 +763,7 @@ async def post_chat_checkout(request: Request = None, body: dict = None):
         return JSONResponse(
             content={"error": "session_id and msg_id required"}, status_code=400,
         )
-    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err
     return await run_in_threadpool(_checkout, _srv, session_id, target_id, body)
@@ -840,7 +841,7 @@ async def post_chat_branch_session(request: Request = None, body: dict = None):
         )
     session_id = raw_session_id.strip() if isinstance(raw_session_id, str) else None
     if session_id:
-        tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+        tenant_err = await asyncio.to_thread(_authorize_chat_write_session, actor, session_id, bound_session)
         if tenant_err is not None:
             return tenant_err
     data = await run_in_threadpool(

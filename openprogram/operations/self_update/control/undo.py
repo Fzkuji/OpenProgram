@@ -26,6 +26,7 @@ import re
 import subprocess
 from typing import Callable
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from ..versions import pointer as pointers
 from ..versions import store as versions
 from openprogram.host._platform.runtime_layout import Layout, valid_id
@@ -65,10 +66,12 @@ def _run(cwd: Path, *arguments: str, timeout: float = 60) -> subprocess.Complete
     environment = {key: value for key, value in os.environ.items() if key not in _REMOVED_VARIABLES}
     environment["LC_ALL"] = "C"
     try:
-        return subprocess.run(
+        from ..official.repository import repeat_refused_write
+
+        return repeat_refused_write(arguments[0], lambda: run_with_deadline(
             ["git", "-C", str(cwd), *arguments],
-            capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=environment,
-        )
+            text=True, encoding="utf-8", errors="replace", timeout=timeout, env=environment,
+        ))
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         raise UndoError(f"git could not run: {type(exc).__name__}") from exc
 

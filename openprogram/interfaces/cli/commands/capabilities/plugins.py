@@ -16,6 +16,13 @@ def _cmd_plugins_list(as_json: bool = False) -> int:
     from openprogram.extensions.plugins import trust as _trust
 
     plugins = list_plugins()
+    # This process only reads the files; the worker is what runs the plugins.
+    answer = _worker("/api/plugins", method="GET", timeout=10) or {}
+    for row in answer.get("plugins") or []:
+        for p in plugins:
+            if p.name == row.get("name") and p.manifest.root == row.get("root"):
+                p.loaded = bool(row.get("loaded"))
+                p.error = row.get("error") or p.error
     if as_json:
         import json as _json
         print(_json.dumps([{
@@ -40,13 +47,13 @@ def _cmd_plugins_list(as_json: bool = False) -> int:
         else:
             flags.append("disabled")
         if p.error:
-            flags.append("ERROR")
+            flags.append("WARNING" if p.loaded else "ERROR")
         flag_str = " ".join(flags)
         version = p.manifest.version or "?"
         desc = (p.manifest.description or "").strip()[:60]
         print(f"  {p.name:32s} v{version:8s}  [{flag_str}]  {desc}")
         if p.error:
-            print(f"    error: {p.error.splitlines()[0]}")
+            print(f"    {'warning' if p.loaded else 'error'}: {p.error.splitlines()[0]}")
     return 0
 
 
@@ -160,7 +167,8 @@ def _cmd_plugins_update(all_flag: bool, name: str | None) -> int:
     return 0
 
 
-def _worker(path: str, body: dict | None = None) -> dict | None:
+def _worker(path: str, body: dict | None = None, *, method: str = "POST",
+            timeout: float = 120) -> dict | None:
     """Ask the running worker, so a change applies to it at once.
 
     Returns its JSON answer (with ``_status``), or ``None`` when no worker
@@ -171,9 +179,10 @@ def _worker(path: str, body: dict | None = None) -> dict | None:
         from openprogram.host.security.backend_endpoint import resolve_backend_endpoint
         import httpx
         endpoint = resolve_backend_endpoint()
-        with httpx.Client(timeout=120, follow_redirects=False, trust_env=False) as client:
-            response = client.post(endpoint.base_url + path, json=body or {}, headers={
-                "Authorization": endpoint.authorization_header, "Origin": endpoint.origin})
+        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+            response = client.request(
+                method, endpoint.base_url + path, json=None if method == "GET" else body or {},
+                headers={"Authorization": endpoint.authorization_header, "Origin": endpoint.origin})
     except Exception:
         return None
     try:
@@ -187,10 +196,15 @@ def _worker(path: str, body: dict | None = None) -> dict | None:
 
 
 def _report(answer: dict, done: str) -> int:
-    if answer["_status"] >= 400 or answer.get("error"):
+    """Print the worker's answer. A plugin that runs may carry an ``error``
+    all the same, such as a hook this computer cannot run: a warning."""
+    running = bool(answer.get("loaded") and answer.get("enabled"))
+    if answer["_status"] >= 400 or (answer.get("error") and not running):
         print(f"Error: {answer.get('error') or answer}", file=sys.stderr)
         return 1
     print(done)
+    if answer.get("error"):
+        print(f"Warning: {answer['error']}", file=sys.stderr)
     return 0
 
 
@@ -206,6 +220,8 @@ def _cmd_plugins_enable(name: str) -> int:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     print(f"Enabled: {p.name} (applies when the worker starts)")
+    if p.error:
+        print(f"Warning: {p.error}", file=sys.stderr)
     return 0
 
 

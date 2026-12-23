@@ -527,3 +527,14 @@ def test_result_listener_fires_only_when_notify_and_deferred_or_failed(tmp_path,
         assert len(notified) == 1
     finally:
         monkeypatch.setattr(app_archive, "_result_listener", None)
+
+
+def test_a_deepseek_session_is_locked_while_its_lock_file_is(tmp_path) -> None:
+    from openprogram.host._platform import locking
+    folder = tmp_path / "sessions" / "project" / "s-1"
+    folder.mkdir(parents=True)
+    with open(folder / "session.lock", "wb") as theirs:
+        assert not app_archive._dsh_locked(tmp_path, "s-1")
+        locking.whole_file_flock(theirs.fileno(), locking.LOCK_EX)
+        assert app_archive._dsh_locked(tmp_path, "s-1")
+    assert not app_archive._dsh_locked(tmp_path, "s-1")

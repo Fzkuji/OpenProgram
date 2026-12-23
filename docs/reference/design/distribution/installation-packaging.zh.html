@@ -354,8 +354,8 @@
 <tbody>
 <tr><th scope="row">单端口 worker、健康与恢复、运行时内的 Web、能力清单、共用运行时归档、固定 App 安装、图标、CLI 安装器、标签驱动的 Release</th><td>已实现</td></tr>
 <tr><th scope="row">macOS 已签名 DMG 和 ZIP</th><td>已实现；Apple 关卡属于<a href="developer-id.zh.html">外部</a></td></tr>
-<tr><th scope="row">Windows 桌面</th><td>已实现，v1.2.0 首次发布；未在真实 Windows 上运行过。<a href="windows-support.zh.html#implementation-status">Windows 支持</a></td></tr>
-<tr><th scope="row">薄壳和 seed</th><td>已实现，Linux App 从 v1.1.0 起使用，Windows App 从 v1.2.0 起使用。打包后的外壳通过 macOS 冒烟；Linux deb 和 AppImage 在 arm64 的 Xvfb 下通过。签名的 macOS App 默认是薄壳。待完成：x86_64 Linux 安装包、真实 Windows 运行，以及 macOS 隐私授权检查（<a href="developer-id.zh.html">Developer ID</a>）。supervisor 中仍有 <code translate="no">legacy_app</code> 和对 App 的依赖</td></tr>
+<tr><th scope="row">Windows 桌面</th><td>已实现，v1.2.0 首次发布；Release 任务会安装、启动并卸载它。<a href="windows-support.zh.html#implementation-status">Windows 支持</a></td></tr>
+<tr><th scope="row">薄壳和 seed</th><td>已实现，Linux App 从 v1.1.0 起使用，Windows App 从 v1.2.0 起使用。打包后的外壳通过 macOS 冒烟；Linux deb 和 AppImage 在 arm64 的 Xvfb 下通过。签名的 macOS App 默认是薄壳。待完成：x86_64 Linux 安装包和 macOS 隐私授权检查（<a href="developer-id.zh.html">Developer ID</a>）。supervisor 中仍有 <code translate="no">legacy_app</code> 和对 App 的依赖</td></tr>
 <tr><th scope="row">Linux 桌面</th><td>已实现，v1.1.0 首次发布。Linux 上的更新激活和回退还需要再跑一次端到端验证</td></tr>
 <tr><th scope="row">Release 工作流</th><td>独立任务和未签名形态已实现并作为脚本测试；工作流本身还没有在 GitHub 上运行过</td></tr>
 <tr><th scope="row">每个文件一份</th><td>已实现；第一个不再带无版本号副本和各任务校验文件的发行版是 v1.3.0。等受支持的版本里没有哪个 <code translate="no">openprogram upgrade</code> 还要运行时 <code translate="no">.sha256</code>，它们也可以去掉</td></tr>

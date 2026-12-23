@@ -43,10 +43,7 @@ def backup_path(path: Path) -> Path:
 
 def _parse(raw: bytes) -> Any:
     """The JSON document in ``raw``; ``ValueError`` when it is not one."""
-    text = raw.decode("utf-8")  # UnicodeDecodeError is a ValueError
-    if not text.strip():
-        raise ValueError("empty document")
-    return json.loads(text)
+    return json.loads(raw)  # Reads a byte order mark too; UnicodeDecodeError is a ValueError.
 
 
 def is_valid_json(raw: bytes | None) -> bool:

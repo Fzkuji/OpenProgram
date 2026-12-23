@@ -371,6 +371,8 @@ async def handle_clear_sessions(ws, cmd: dict):
             sid = row.get("id")
             if sid:
                 ids.add(sid)
+        # 旧格式中没有列出的会话（旧索引里没有它们）也要删除，否则转换后会重新出现。
+        ids.update(row.id for row in db.catalog.old())
     except Exception as e:
         _s._log(f"[clear_sessions] list: {e}")
 

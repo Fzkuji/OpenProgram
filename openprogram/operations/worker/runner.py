@@ -553,6 +553,18 @@ def _serving_begins() -> None:
         store.serving_begins(runtime.layout, runtime.version)
 
 
+def _convert_in_children() -> None:
+    """A conversation of the old form that is opened here is converted by a child process, not by this one."""
+    from openprogram.state.facts import old_conversations
+
+    def convert(root: Path, session_id: str) -> bool:
+        from openprogram.operations.utility_host.conversations import convert_now
+
+        return convert_now(session_id, root.parent)
+
+    old_conversations.register(convert=convert)
+
+
 def _remember_worker_environment() -> None:
     """What the controller gives a worker it starts where no service does."""
     from openprogram.operations.self_update.delivery.controller import save_worker_environment
@@ -1008,20 +1020,13 @@ def _before_bind():
 
     # The runtime asks self-update before it admits turns and claims Jobs.
     runtime_gate.register()
+    _convert_in_children()
     _remember_worker_environment()
     _register_install()
     _refresh_login_item()
     # A request left for an earlier worker with this PID is not for this one.
     from .lifecycle import clear_stop_request
     clear_stop_request()
-
-    from openprogram.state.paths import get_state_dir
-    if (get_state_dir() / "projects" / "projects.json").exists():     # of an earlier version
-        try:
-            from openprogram.operations.convert_records import convert_projects
-            worker_print(f"projects: {convert_projects(get_state_dir())} have a file of their own")
-        except Exception as exc:  # noqa: BLE001 - tried again with the first conversation that is converted
-            worker_print(f"projects not converted: {type(exc).__name__}: {exc}")
 
     # This process now owns the profile: read the sessions that were still
     # running before anything can ask about them.
@@ -1215,8 +1220,7 @@ def run_foreground() -> int:
         # Old whole outputs of runs outside any conversation go once a day.
         try:
             from openprogram.state.store.session.files.tool_output_collection import start_daily
-            from openprogram.operations.convert_records import waiting
-            start_daily(waiting)
+            start_daily()
         except Exception as exc:  # noqa: BLE001
             worker_print(f"tool output collection failed to start: {type(exc).__name__}")
 

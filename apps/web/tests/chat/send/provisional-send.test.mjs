@@ -28,7 +28,8 @@ class FakeWebSocket extends window.EventTarget {
   readyState = 0;
   frames = [];
   constructor(url) { super(); this.url = url; FakeWebSocket.instances.push(this); }
-  send(raw) { this.frames.push(JSON.parse(raw)); }
+  /** The hook's keepalive is the bare word "ping", no frame. */
+  send(raw) { if (raw !== "ping") this.frames.push(JSON.parse(raw)); }
   close() {
     this.readyState = WebSocket.CLOSED;
     const event = new Event("close");

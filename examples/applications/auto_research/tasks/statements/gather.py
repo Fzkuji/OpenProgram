@@ -136,7 +136,7 @@ def urls_in(text: str) -> list[str]:
 
 
 def git(paper: Path, *args: str) -> str:
-    done = subprocess.run(["git", "-C", str(paper), *args], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", str(paper), *args], capture_output=True, encoding="utf-8", errors="replace")
     return done.stdout if done.returncode == 0 else ""
 
 

@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import os
+import sys
 import threading
 
 import pytest
 
 from openprogram import Agent
+from openprogram.host._platform import command_shell
+from openprogram.host._platform.processes import process_alive
 from openprogram.host.cancellation import Cancelled, _current_cancel, cancel_scope, check_cancelled, on_cancel
 from openprogram.models.providers.types import ToolCall
 from openprogram.programs._host.runtime import function
@@ -138,25 +140,22 @@ def test_the_limit_of_code_holds_while_a_program_it_called_works():
 
 
 def test_a_command_the_code_did_not_wait_for_is_stopped_with_the_code(tmp_path):
+    script, noted = tmp_path / "wait.py", tmp_path / "pid"
+    script.write_text(f"import os, time\nopen({str(noted)!r}, 'w').write(str(os.getpid()))\ntime.sleep(15)\n",
+                      encoding="utf-8")
+    command = command_shell.resolve_shell(sandboxed=False).program_line([sys.executable, str(script)])
+
     async def drive():
         result = await _code(
             "import asyncio, os\n"
-            f"asyncio.create_task(tools.call('bash', command='echo $$ > {tmp_path}/pid; exec sleep 15'))\n"
+            f"asyncio.create_task(tools.call('bash', command={command!r}))\n"
             "while not (os.path.exists('pid') and os.path.getsize('pid')):\n"
             "    await asyncio.sleep(0.02)\n"
             "return 'over'", bash, timeout_s=10, cwd=str(tmp_path))
-        pid = int((tmp_path / "pid").read_text())
-        return result.return_value, await asyncio.to_thread(wait_until, lambda: not _works(pid), timeout=5)
+        pid = int(noted.read_text())
+        return result.return_value, await asyncio.to_thread(wait_until, lambda: not process_alive(pid), timeout=5)
 
     assert asyncio.run(drive()) == ("over", True)
-
-
-def _works(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def test_the_record_of_a_program_out_of_time_says_so_whoever_writes_it(tmp_path):

@@ -8,6 +8,7 @@ pin, which the person makes, names exactly its text.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,6 +27,12 @@ def write(root: Path, name: str, description: str = "", body: str = "steps") -> 
     md.parent.mkdir(parents=True, exist_ok=True)
     md.write_text(f"---\nname: {name}\ndescription: {description or name}\n---\n\n{body}\n", encoding="utf-8")
     return md
+
+
+def written_long_ago(root: Path) -> None:
+    """Give everything below ``root`` a change time that no later change can share (``loader.change_time``)."""
+    for path in [root, *root.rglob("*")]:
+        os.utime(path, (1_700_000_000, 1_700_000_000))
 
 
 def trust_all(folder: Path) -> None:
@@ -101,6 +108,8 @@ def test_two_conversations_of_one_worker_are_offered_their_own_projects_skills(w
 
 def test_the_list_is_the_same_text_until_a_skill_changes_and_costs_no_walk(worker, monkeypatch):
     trust_all(worker.folders["alpha"])
+    for folder in (worker.state, *worker.folders.values()):
+        written_long_ago(folder)
     first = block("s-alpha")
     counts = {"walk": 0, "pins read": 0}
     real_walk, real_loads = loader.os.walk, pins.json.loads

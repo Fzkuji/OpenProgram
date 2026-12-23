@@ -6,7 +6,6 @@ import json
 import os
 import re
 import stat
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -46,29 +45,43 @@ def _git_output(
     max_bytes: int = 8 * 1024 * 1024,
     input_data: bytes | None = None,
 ) -> bytes:
-    from openprogram.host._platform.process_ownership import no_window_creation_flags
+    from openprogram.host._platform.git_locks import READ_WITHOUT_LOCKS, let_git_end, remove_locks_left_by
+    from openprogram.host._platform.process_ownership import ProcessTreeOwner
+    command = ["git", "-C", str(root), *args]
+    started = time.time()
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as stdin:
         if input_data is not None:
             stdin.write(input_data)
             stdin.seek(0)
-        process = subprocess.Popen(
-            ["git", "-C", str(root), *args],
+        tree = ProcessTreeOwner()  # On Windows git.exe is a launcher whose child does the work.
+        process = tree.popen(
+            command,
             stdin=stdin,
             stdout=stdout,
             stderr=stderr,
-            creationflags=no_window_creation_flags(),
+            env={**os.environ, **READ_WITHOUT_LOCKS},
         )
-        deadline = time.monotonic() + timeout
+
+        def stop() -> None:
+            let_git_end(process)
+            if not tree.terminate():
+                process.kill()
+            process.wait()
+            remove_locks_left_by(command, since=started)
+
+        # Most of these end within a few milliseconds, and a review runs a
+        # dozen of them one after the other.
+        deadline, pause = time.monotonic() + timeout, 0.0005
         while process.poll() is None:
             if os.fstat(stdout.fileno()).st_size > max_bytes:
-                process.kill()
-                process.wait()
+                stop()
                 raise _OutputLimitError("git output exceeds review limit")
             if time.monotonic() >= deadline:
-                process.kill()
-                process.wait()
+                stop()
                 raise TimeoutError("git command timed out")
-            time.sleep(0.01)
+            time.sleep(pause)
+            pause = min(pause * 1.5, 0.01)
+        tree.release()
         if process.returncode != 0:
             stderr.seek(0)
             raise OSError(stderr.read(64 * 1024).decode("utf-8", errors="replace").strip())

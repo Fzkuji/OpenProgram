@@ -23,6 +23,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Optional
 
+from openprogram.host._platform.process_ownership import run_with_deadline
+
 _GIT_TIMEOUT_SECS = 60.0
 
 # https://github.com/<owner>/<repo>/pull/<number>[...]
@@ -82,10 +84,10 @@ def fetch_pr_info(pr_number: int, *, cwd: str) -> PrInfo:
     found)."""
     gh = _require_gh()
     try:
-        proc = subprocess.run(
+        proc = run_with_deadline(
             [gh, "pr", "view", str(pr_number),
              "--json", "headRefName,headRepositoryOwner,isCrossRepository"],
-            cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_GIT_TIMEOUT_SECS,
+            cwd=cwd, text=True, encoding="utf-8", errors="replace", timeout=_GIT_TIMEOUT_SECS,
         )
     except subprocess.TimeoutExpired as e:
         raise PrRefError(f"gh pr view timed out after {_GIT_TIMEOUT_SECS}s") from e
@@ -111,8 +113,8 @@ def fetch_pr_info(pr_number: int, *, cwd: str) -> PrInfo:
 
 
 def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    proc = run_with_deadline(
+        ["git", *args], cwd=cwd, text=True, encoding="utf-8", errors="replace",
         timeout=_GIT_TIMEOUT_SECS,
     )
     return proc.returncode, proc.stdout, proc.stderr

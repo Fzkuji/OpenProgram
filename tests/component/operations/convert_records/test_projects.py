@@ -5,9 +5,12 @@ import json
 
 import pytest
 
-from openprogram.operations.convert_records import convert_projects, convert_some
-from openprogram.operations.convert_records import projects as converter
+from openprogram.operations.convert_records import convert_some
+from openprogram.state.store.project import former_list as converter
+from openprogram.state.store.project import registry
+from openprogram.state.store.project.former_list import convert_projects
 from openprogram.state.store.record import Record
+from openprogram.state.store.record.old_form import named
 from tests.support.old_conversations import unpack
 
 
@@ -37,7 +40,7 @@ def test_each_project_gets_its_file_and_the_list_goes(old):
     assert _made(old, "p2")["location_state"] == "missing"
     assert not (old / "projects" / "projects.json").exists() and not (old / "out").exists()
     assert (old / "projects" / "p1" / "settings.json").exists()
-    assert converter.named(old) == {"a": "p1", "b": "p1", "c": "p2"}
+    assert named(old) == {"a": "p1", "b": "p1", "c": "p2"}
     assert convert_projects(old) == 0
 
 
@@ -73,3 +76,23 @@ def test_a_conversation_gets_the_project_of_the_list(tmp_path):
         record.close()
     assert found == {"helpers": "p1", "rewound": "default"}
     assert (tmp_path / "conversations-before" / "projects.json").is_file()
+
+
+def test_the_projects_are_there_before_they_have_files_and_a_change_makes_them(old, monkeypatch):
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: old)
+    assert {id: row["name"] for id, row in registry.rows().items()} == {"p1": "Notes", "p2": "Paper"}
+    assert registry.row("p1") == {"id": "p1", "name": "Notes", "path": "/x", "location_state": "available", "colour": "green"}
+    assert not (old / "projects" / "p1" / "project.json").exists()      # nobody who reads waits for the files
+    with registry.changing():
+        registry.save({**registry.row("p2"), "name": "Changed"})
+        registry.remove("p1")
+    assert {id: row["name"] for id, row in registry.rows().items()} == {"p2": "Changed"}
+    assert not (old / "projects" / "projects.json").exists()
+    assert convert_projects(old) == 0 and registry.row("p1") is None
+
+
+def test_no_project_is_missing_while_another_process_makes_the_files(old, monkeypatch):
+    monkeypatch.setattr(registry, "folder", lambda: old / "projects")
+    looks = registry.former_rows
+    monkeypatch.setattr(registry, "former_rows", lambda folder: (convert_projects(old), looks(folder))[1])
+    assert set(registry.rows()) == {"p1", "p2"} and not (old / "projects/projects.json").exists()

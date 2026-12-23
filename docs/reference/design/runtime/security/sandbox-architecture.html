@@ -103,7 +103,7 @@
 <thead class="sr"><tr><th scope="col">Scope</th><th scope="col">Paths</th></tr></thead>
 <tbody>
 <tr><th scope="row">By name, anywhere</th><td><code translate="no">.bashrc</code> <code translate="no">.bash_profile</code> <code translate="no">.bash_login</code> <code translate="no">.profile</code> <code translate="no">.zshrc</code> <code translate="no">.zprofile</code> <code translate="no">.zshenv</code> <code translate="no">.zlogin</code> <code translate="no">.gitconfig</code> <code translate="no">.gitmodules</code> <code translate="no">.ripgreprc</code> <code translate="no">.mcp.json</code> <code translate="no">.vscode/</code> <code translate="no">.idea/</code> <code translate="no">.claude/settings.json</code> <code translate="no">.claude/settings.local.json</code> <code translate="no">.claude/commands/</code> <code translate="no">.claude/agents/</code> <code translate="no">.claude/hooks/</code></td></tr>
-<tr><th scope="row">Home folders</th><td><code translate="no">~/.ssh</code> <code translate="no">~/Library/LaunchAgents</code> <code translate="no">~/.config/autostart</code> <code translate="no">~/.config/systemd</code> <code translate="no">~/.config/git</code> <code translate="no">~/.claude</code>, and every OpenProgram state folder, whose config could turn the sandbox off next turn. A writable root inside one (a session worktree) stays writable; the name rules still apply inside it.</td></tr>
+<tr><th scope="row">Home folders</th><td><code translate="no">~/.ssh</code> <code translate="no">~/Library/LaunchAgents</code> <code translate="no">~/.config/autostart</code> <code translate="no">~/.config/systemd</code> <code translate="no">~/.config/git</code> <code translate="no">~/.claude</code>; on Windows also the Startup folder and the <code translate="no">WindowsPowerShell</code> and <code translate="no">PowerShell</code> folders in Documents, wherever Windows keeps Documents; and every OpenProgram state folder, whose config could turn the sandbox off next turn. A writable root inside one (a session worktree) stays writable; the name rules still apply inside it.</td></tr>
 <tr><th scope="row">Starting repository</th><td>Its <code translate="no">.git/hooks</code> and <code translate="no">.git/config</code>. Only that existing repository, so <code translate="no">git init</code> and <code translate="no">git clone</code> keep working.</td></tr>
 </tbody>
 </table>
@@ -220,7 +220,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Area</th><th scope="col">Open</th></tr></thead>
 <tbody>
-<tr><th scope="row">Windows</th><td>Approved file writes pass local regressions; native x64 and arm64 execution not verified; no process sandbox</td></tr>
+<tr><th scope="row">Windows</th><td>No native process sandbox: commands are isolated only through WSL2 and bubblewrap. Approved file writes are tested on Windows x64; arm64 is not verified</td></tr>
 <tr><th scope="row">Question waits</th><td>End-to-end acceptance of the durable declaration</td></tr>
 <tr><th scope="row">Rule persistence</th><td>The permanent rule-save failure path is not exercised by filesystem failure injection</td></tr>
 <tr><th scope="row">Not implemented</th><td>Resource quotas, per-tool sandbox overrides, a complete background Auto-classifier interface, and non-macOS domain proxy allowlists</td></tr>

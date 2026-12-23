@@ -533,7 +533,7 @@ def _list_agents_impl(
     matched: list[tuple[dict, str, str, bool | None, str]] = []
     for r in rows:
         sid = str(r.get("id") or "")
-        meta = _load_session_meta(db, sid, r)
+        meta = r if r.get("old_form") else _load_session_meta(db, sid, r)
         if meta.get("agent_trial"):
             continue
         if not source_filter:

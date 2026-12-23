@@ -88,6 +88,7 @@ def _prompt_first_run_setup(console) -> bool:
     """
     import sys as _sys
     from openprogram.interfaces.cli.setup_sections.wizard import run_full_setup
+    from openprogram.interfaces.cli.terminal import is_tty
 
     console.print()
     console.print(
@@ -97,7 +98,7 @@ def _prompt_first_run_setup(console) -> bool:
     )
     console.print()
 
-    if not _sys.stdin.isatty():
+    if not is_tty(_sys.stdin):
         console.print(
             "[dim]Non-interactive stdin detected. Run "
             "`openprogram setup` manually, then re-run.[/]"

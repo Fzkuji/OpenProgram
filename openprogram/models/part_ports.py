@@ -3,8 +3,9 @@
 Inside the models layer a lower part reaches a higher one only through a
 port it owns (``auth.provider_port``, ``auth.context``,
 ``providers.usage_port``, ``providers.catalog.listed_models``,
-``providers.catalog.remote_port``, ``providers.catalog.enabled_models``). The
-assembly (``openprogram.models.lower_layers``) fills them when the root
+``providers.catalog.remote_port``, ``providers.catalog.enabled_models``,
+``usage.harnesses.common``). The assembly
+(``openprogram.models.lower_layers``) fills them when the root
 package loads, before any part has. Importing a port's own module would
 load its part — the provider adapters, the credential store — on every
 ``import openprogram``, so the assembly leaves each port's behaviours here

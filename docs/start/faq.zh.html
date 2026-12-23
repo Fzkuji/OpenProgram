@@ -8,7 +8,10 @@
 <p>只要你没有自己设端口，OpenProgram 会自己换到下一个空闲端口，所以 18100 被别的程序或同一台电脑上的另一个账户占着时，你什么都不用做。你设的端口不会被换掉：App 和 <code translate="no">openprogram web</code> 会写明是哪个程序占着它。</p>
 <pre translate="no"><code>openprogram worker status         # 本账户的端口，或谁占着它
 openprogram ports --port 18110    # 持久化，下次启动生效
-lsof -ti:18100 | xargs kill       # 释放残留进程占用的端口，然后重启</code></pre>
+
+# 释放残留进程占用的端口，然后重启
+lsof -ti:18100 | xargs kill       # macOS、Linux
+Stop-Process -Id (Get-NetTCPConnection -LocalPort 18100 -State Listen).OwningProcess    # PowerShell</code></pre>
 <p>仅本次运行：<code translate="no">OPENPROGRAM_WEB_PORT</code>。</p>
 </details>
 <details id="empty-lists">
@@ -67,7 +70,8 @@ openprogram setup                # 重新运行向导</code></pre>
 <thead class="sr"><tr><th scope="col">路径</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">config.json</code></th><td>设置</td></tr>
-<tr><th scope="row"><code translate="no">projects/</code></th><td>对话和记忆</td></tr>
+<tr><th scope="row"><code translate="no">conversations/</code></th><td>对话</td></tr>
+<tr><th scope="row"><code translate="no">projects/</code>、<code translate="no">memory/</code></th><td>项目和记忆</td></tr>
 <tr><th scope="row"><code translate="no">logs/</code></th><td>日志</td></tr>
 <tr><th scope="row"><code translate="no">usage.db</code></th><td>token 用量</td></tr>
 </tbody>
@@ -97,7 +101,7 @@ openprogram setup                # 重新运行向导</code></pre>
 <h2 id="extending">扩展</h2>
 <details>
 <summary>已安装的 agent Program 没出现</summary>
-<p><code translate="no">openprogram programs list</code>，然后重启 OpenProgram 或在 Programs 页点刷新。没有条目时，<code translate="no">OPENPROGRAM_DEBUG_REGISTRY=1 openprogram programs list</code> 显示原因。<a href="../capabilities/installing-programs.zh.html">目录约定</a>。</p>
+<p><code translate="no">openprogram programs list</code>，然后重启 OpenProgram 或在 Programs 页点刷新。没有条目时，<code translate="no">OPENPROGRAM_DEBUG_REGISTRY=1 openprogram programs list</code>（PowerShell：<code translate="no">$env:OPENPROGRAM_DEBUG_REGISTRY=1; openprogram programs list</code>）显示原因。<a href="../capabilities/installing-programs.zh.html">目录约定</a>。</p>
 </details>
 <details id="browser-extensions">
 <summary>Chrome 或 Edge 浏览器扩展</summary>

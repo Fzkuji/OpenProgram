@@ -10,6 +10,8 @@ import re
 import stat
 
 from openprogram.programs._host.runtime import function
+from openprogram.host._platform.filesystem import filesystem_path, past_max_path
+from openprogram.state.files.text_encoding import BYTE_ORDER_MARKS
 from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_abort_edit,
     checkpoint_after_edit,
@@ -51,18 +53,12 @@ def _read_text_preserving_encoding(file_path: str) -> tuple[str | None, str, byt
     Returns ``(text, encoding_name, bom_bytes, error_message)``.
     """
     try:
-        with open(file_path, "rb") as bf:
+        with open(filesystem_path(file_path), "rb") as bf:
             raw = bf.read()
     except Exception as e:
         return None, "utf-8", b"", f"Error reading {file_path}: {type(e).__name__}: {e}"
 
-    for bom, enc in (
-        (codecs.BOM_UTF8, "utf-8"),
-        (codecs.BOM_UTF32_LE, "utf-32-le"),
-        (codecs.BOM_UTF32_BE, "utf-32-be"),
-        (codecs.BOM_UTF16_LE, "utf-16-le"),
-        (codecs.BOM_UTF16_BE, "utf-16-be"),
-    ):
+    for bom, enc in BYTE_ORDER_MARKS:
         if raw.startswith(bom):
             try:
                 return raw[len(bom) :].decode(enc), enc, bom, None
@@ -118,15 +114,16 @@ def _write_encoded_checked(file_path: str, new_text: str, encoding: str, bom: by
     files = current_files()
     abs_key = os.path.abspath(file_path)
     expected = files.get(abs_key)
+    native = filesystem_path(file_path)
     if expected is None:
-        Path(file_path).write_bytes(payload)
+        Path(native).write_bytes(payload)
         return
-    info = os.lstat(file_path) if os.path.lexists(file_path) else None
+    info = os.lstat(native) if os.path.lexists(native) else None
     if info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
         write_checked_atomic(file_path, payload, expected_state=expected, source_state={})
         return
     validate({file_path: expected})
-    Path(file_path).write_bytes(payload)
+    Path(native).write_bytes(payload)
 
 
 _DESCRIPTION = (
@@ -192,11 +189,11 @@ def edit(file_path: str,
     if not os.path.isabs(file_path):
         return f"Error: file_path must be absolute, got {file_path!r}"
     from openprogram.host.sandbox import validate_write_path
-    violation = validate_write_path(file_path)
+    violation = validate_write_path(past_max_path(file_path))
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("edit", violation)
-    if not os.path.exists(file_path):
+    if not os.path.exists(filesystem_path(file_path)):
         return f"Error: file not found: {file_path}"
     if not target_symbol and old_string == new_string:
         return "Error: old_string and new_string are identical — nothing to change"

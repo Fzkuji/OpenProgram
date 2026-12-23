@@ -22,6 +22,19 @@ const MAX_PATH = 1024;
 /** A Windows drive (`C:\`, `C:/`), which is not a URL scheme. */
 const DRIVE = /^[A-Za-z]:[\\/]/;
 
+/** A Windows network folder (`\\server\share`). */
+const NETWORK = /^\\\\[^\\/?.][^\\/]*[\\/]/;
+
+/** An absolute path as Windows writes it: on a drive or in a network folder. */
+export function isWindowsPath(path: string): boolean {
+  return DRIVE.test(path) || NETWORK.test(path);
+}
+
+/** A path that needs no folder to be found from, on any system. */
+export function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || isWindowsPath(path);
+}
+
 /** A trailing `:12`, `:12:3` or `#L12` (an editor location) is not part of the file name. */
 function withoutLocation(path: string): string {
   return path.replace(/:\d+(?::\d+)?$/, "").replace(/#L\d+(?:-L?\d+)?$/, "");
@@ -44,11 +57,14 @@ function pathShaped(path: string): boolean {
   return /^[^\s/][^/]*\.[A-Za-z0-9]{1,8}$/.test(name) && !/\s/.test(name.slice(name.lastIndexOf(".")));
 }
 
+/** `file:///tmp/a` is `/tmp/a`, and `file:///C:/a` or `/C:/a` is `C:/a`. */
+function withoutFileScheme(path: string): string {
+  return path.replace(/^file:\/\//, "").replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+}
+
 /** The path an inline code span names, or null. */
 export function codeSpanPath(text: string): string | null {
-  let path = text.trim();
-  if (path.startsWith("file://")) path = path.slice(7);
-  path = withoutLocation(path);
+  const path = withoutLocation(withoutFileScheme(text.trim()));
   return pathShaped(path) ? path : null;
 }
 
@@ -62,10 +78,10 @@ export function codeSpanPath(text: string): string | null {
 export function linkHrefPath(href: string): string | null {
   let path = href.trim();
   if (!path || path.startsWith("#") || path.startsWith("//")) return null;
-  if (path.startsWith("file://")) path = path.slice(7);
-  else if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !DRIVE.test(path)) return null;
+  // Decoded first: a rendered link holds `C:\` as `C:%5C`.
   try { path = decodeURIComponent(path); } catch { return null; }
-  path = withoutLocation(path);
+  path = withoutLocation(withoutFileScheme(path));
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !DRIVE.test(path)) return null;
   if (isAppRoute(path)) return null;
   return pathShaped(path) ? path : null;
 }
@@ -77,7 +93,7 @@ export function linkHrefPath(href: string): string | null {
  *  a file that is gone says so. Anything else is null. */
 export function localPathHref(href: string): string | null {
   const raw = href.trim();
-  if (!/^(?:file:\/\/|\/(?!\/)|~\/|\.\.?\/)/i.test(raw) && !DRIVE.test(raw)) return null;
+  if (!/^(?:file:\/\/|\/(?!\/)|~\/|\.\.?\/|[a-z]:(?:[\\/]|%5c))/i.test(raw)) return null;
   return linkHrefPath(raw);
 }
 
@@ -100,6 +116,17 @@ export function isAppRoute(href: string): boolean {
 /** The file's name, the last segment of either separator. */
 export function fileName(path: string): string {
   return path.replace(/\\/g, "/").split("/").pop() || path;
+}
+
+/** The last folder or file name of a path, "" for a root. */
+export function folderName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+}
+
+/** A project-relative path as the absolute one, with `root`'s own separator. */
+export function absolutePathIn(root: string, relative: string): string {
+  const separator = isWindowsPath(root) && root.includes("\\") ? "\\" : "/";
+  return root.replace(/[\\/]+$/, "") + separator + (separator === "\\" ? relative.replace(/\//g, "\\") : relative);
 }
 
 /** `path` relative to `root` when it lies inside it, else null. */

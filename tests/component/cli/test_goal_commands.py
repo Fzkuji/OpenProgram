@@ -469,6 +469,7 @@ def test_reading_the_version_before_cancellation_does_not_launch_recovery(worker
 
 
 def test_goals_cli_reports_a_corrupt_web_token_as_json(tmp_path):
+    import os
     import subprocess
     import sys
 
@@ -482,7 +483,9 @@ def test_goals_cli_reports_a_corrupt_web_token_as_json(tmp_path):
     (web / "token").write_bytes(b"\xff")
     run = subprocess.run(
         [sys.executable, "-B", "-m", "openprogram", "goals", "show", "local_probe", "--json"],
-        env={"HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "OPENPROGRAM_DATA_DIR": str(state)},
+        # Windows starts no sockets without SYSTEMROOT.
+        env={"HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "OPENPROGRAM_DATA_DIR": str(state),
+             **{name: os.environ[name] for name in ("SYSTEMROOT", "SYSTEMDRIVE") if name in os.environ}},
         capture_output=True, text=True, timeout=30,
     )
     assert run.returncode == 1

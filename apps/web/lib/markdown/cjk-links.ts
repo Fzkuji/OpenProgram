@@ -43,7 +43,8 @@ function webAddress(src: string): string | null {
   return url.length > scheme && !/^www\.?$/i.test(url) ? url : null;
 }
 
-const FULLWIDTH_LINK = /^\[((?:\\.|[^\[\]\n])+)\]（\s*((?:https?:\/\/|file:\/\/|\/(?!\/)|~\/|[A-Za-z]:[\\/])[^（）\n]*?)\s*）/;
+// A backslash has one reading in the text, as in ./spaced-path-links.ts.
+const FULLWIDTH_LINK = /^\[((?:\\.|[^\[\]\\\n])+\\?)\]（\s*((?:https?:\/\/|file:\/\/|\/(?!\/)|~\/|[A-Za-z]:[\\/])[^（）\n]*?)\s*）/;
 
 export const cjkLinks: MarkedExtension = {
   tokenizer: {

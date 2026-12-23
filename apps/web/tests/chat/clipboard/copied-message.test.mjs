@@ -21,6 +21,10 @@ test("the images a message shows are copied with its text", () => {
   ]);
 });
 
+test("an image on a Windows drive is copied too", () => {
+  assert.deepEqual(copiedParts("![chart](C:\\work\\out\\chart.png)").files, [{ filename: "chart.png", source: "C:\\work\\out\\chart.png" }]);
+});
+
 test("pasting the copied text gives its files back; other text gives none", () => {
   const files = [{ filename: "chart.png", source: "/work/out/chart.png" }];
   rememberCopiedMessage("Look at this\n", "s1", files);

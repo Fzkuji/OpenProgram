@@ -29,6 +29,7 @@ export function conversationSummary(c: { id?: unknown; [field: string]: unknown 
     status: (c.status as ConvSummary["status"] | null | undefined) || undefined,
     unread: !!c.unread,
     project: (c.project as string | null | undefined) ?? "",
+    not_converted: (c.not_converted as string | null | undefined) || undefined,
     sort_at: (c.sort_at as number | undefined) || 0,
     sort_since: (c.sort_since as number | undefined) || 0,
     workspace_alignment: (

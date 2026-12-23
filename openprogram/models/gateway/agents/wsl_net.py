@@ -48,6 +48,8 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
+from openprogram.host._platform.processes import console_text
+
 _log = logging.getLogger(__name__)
 
 #: WSL's networking modes in which a distro's 127.0.0.1 is Windows' (magpie ``HostLoopback``).
@@ -133,7 +135,7 @@ def _ipconfig() -> str:
     try:
         reply = subprocess.run(["ipconfig"], capture_output=True, timeout=10,
                                creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)))
-        text = reply.stdout.decode("utf-8", "replace")
+        text = console_text(reply.stdout)
     except (OSError, subprocess.SubprocessError):
         text = ""
     with _ipconfig_mu:

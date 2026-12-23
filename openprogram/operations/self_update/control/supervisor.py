@@ -213,7 +213,7 @@ def _build_candidate(_record: UpdateRecord, _update_dir: Path) -> Artifact:
     for directory in (artifact_root, build_home, build_tmp):
         if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
             raise RuntimeError("candidate staging path is not a private directory")
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
         directory.chmod(0o700)
     if artifact.exists() or artifact.is_symlink():
         raise RuntimeError("candidate artifact path already exists")
@@ -395,7 +395,7 @@ def _running_work():
     if isinstance(sessions, SessionStore):
         fresh = SessionStore(sessions.root_path)
         try:
-            inventory = fresh.list_sessions(include_archived=True, limit=100_000)
+            inventory = fresh.list_sessions(include_archived=True, limit=100_000, with_record=True)
         finally:
             fresh.close()
     else:

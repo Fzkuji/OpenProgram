@@ -30,6 +30,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.filesystem import written_file_uri_path
+
 from ..artifacts import store
 from . import serve as mcp_serve
 from .memory import (
@@ -445,7 +447,7 @@ class Caller:
         """The file ``path`` names, relative to the caller's folder (magpie ``readLocal``)."""
         raw = str(path or "").strip()
         if raw.startswith("file://"):
-            raw = (root_dirs([raw]) or [raw])[0]
+            raw = written_file_uri_path(raw) or raw
         where = Path(raw).expanduser()
         if not where.is_absolute():
             if not self.folder:

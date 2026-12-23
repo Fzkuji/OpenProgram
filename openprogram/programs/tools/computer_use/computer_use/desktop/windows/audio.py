@@ -15,6 +15,7 @@ import threading
 import time
 
 from ..cross_platform import audio
+from . import win32
 
 LOOPBACK_DEVICE = "VAD\\Process_Loopback"
 ACTIVATION_PROCESS_LOOPBACK = 1
@@ -176,8 +177,7 @@ def _activate(pid: int):
 
 
 def _run(recording: Recording) -> None:
-    import comtypes
-    comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+    comtypes = win32.com()
     kernel32 = ctypes.WinDLL("kernel32")
     event = kernel32.CreateEventW(None, False, False, None)
     try:

@@ -11,6 +11,8 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, publish_new_file
+
 MCP_TOKEN_ENV = "OPENPROGRAM_MCP_TOKEN"
 
 _CREATE_FAILED = "could not create MCP server token"
@@ -97,7 +99,7 @@ def _prepare_parent(target: Path, *, create: bool, message: str) -> os.stat_resu
                 ):
                     raise MCPTokenError(message)
                 try:
-                    os.mkdir(current, 0o700)
+                    os.mkdir(current, PRIVATE_DIRECTORY_MODE)
                 except FileExistsError:
                     pass
                 next_info = os.lstat(current)
@@ -165,7 +167,7 @@ def _create_token_windows(target: Path, parent_info: os.stat_result) -> str:
 
     Windows has no CPython descriptor-relative link/unlink API. A unique file
     is written and fsynced in the already validated parent, then published by
-    an atomic hard-link create. The target is never replaced, concurrent
+    :func:`publish_new_file`. The target is never replaced, concurrent
     creators still have one winner, every ancestor is revalidated around the
     write, and no ACL or POSIX mode mutation is attempted.
     """
@@ -187,15 +189,19 @@ def _create_token_windows(target: Path, parent_info: os.stat_result) -> str:
         _revalidate_parent(target, parent_info, _CREATE_FAILED)
         _write_all(descriptor, token.encode("ascii"))
         os.fsync(descriptor)
+        # Windows renames no open file, and a rename publishes this one.
+        os.close(descriptor)
+        descriptor = None
         _revalidate_parent(target, parent_info, _CREATE_FAILED)
         try:
-            os.link(temporary, target, follow_symlinks=False)
+            publish_new_file(temporary, target)
         except FileExistsError:
             raise MCPTokenError(_EXISTS) from None
         published = True
         published_info = os.lstat(target)
         _verify_private_regular(published_info, _CREATE_FAILED)
-        if not _same_file(initial_info, published_info):
+        # By content: a FAT drive may give a renamed file another number.
+        if target.read_bytes() != token.encode("ascii"):
             raise MCPTokenError(_CREATE_FAILED)
         _revalidate_parent(target, parent_info, _CREATE_FAILED)
         succeeded = True

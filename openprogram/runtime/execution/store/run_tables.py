@@ -75,7 +75,7 @@ def _opening_call() -> str:
     nearest caller and of the outermost one on this thread. For the memory sample."""
     frame, calls = sys._getframe(1), []
     while frame is not None:
-        name = frame.f_code.co_filename
+        name = frame.f_code.co_filename.replace(os.sep, "/")
         if "openprogram" in name and "/runtime/execution/store/" not in name:
             calls.append(f"{name.rsplit('/', 1)[-1]}:{frame.f_code.co_name}")
         frame = frame.f_back
@@ -187,10 +187,11 @@ class TableHandle:
 class _Held:
     """What this process has read of the runs of one conversation."""
 
-    __slots__ = ("asked_at", "content", "opened_by", "seen")
+    __slots__ = ("asked_at", "content", "file", "opened_by", "seen")
 
     def __init__(self) -> None:
         self.seen = 0                           # the stamp of the record up to which its rows were taken in
+        self.file: int | None = None            # the number of the file it was read from
         self.content: tuple | None = None       # what the files looked like then; nothing when they have to be asked
         self.asked_at = 0.0
         self.opened_by = "?"
@@ -494,7 +495,7 @@ class RunTables:
     def ensure_session(self, session_id: str) -> None:
         """Bring the runs of a conversation into memory as every process left them.
 
-        When nobody wrote the record since, that costs a look at two files.
+        When nobody wrote the record since, that costs a look at two files, and on Windows a read that finds nothing.
         """
         self._check_order()
         with self.lock:
@@ -522,7 +523,9 @@ class RunTables:
         if held is not None and content is not None and content == held.content:
             held.asked_at = time.time()
             return
-        found = None if content is None else self.records.read(session_id, _KEPT, 0 if held is None else held.seen)
+        # A backup that was put back is another file. Its stamps say nothing of what was read from the one before.
+        anew = held is None or (content is not None and held.file not in (None, content[0][0]))
+        found = None if content is None else self.records.read(session_id, _KEPT, 0 if anew else held.seen)
         if found is None:
             if held is not None:
                 self._drop(session_id)      # its owner deleted it
@@ -530,9 +533,13 @@ class RunTables:
         if held is None:
             held = self._held[session_id] = _Held()
             held.opened_by = _opening_call()
+        elif anew:
+            self._unlink_others(session_id, {(table, name) for table, name, _value in found[1]})
         held.seen, rows = found
+        held.file = content[0][0]
         held.asked_at = time.time()
-        # Windows brings the times of a file that is open up to date only now and then.
+        # Times on Windows move in steps, and a journal that was folded is written over at the same size: commits
+        # in one step cannot be told apart there. The record is asked each time for what changed since `seen`.
         held.content = None if os.name == "nt" else content
         self._fold(rows)
 
@@ -597,16 +604,29 @@ class RunTables:
         self._delete_session_rows(session_id)
         self._held.pop(session_id, None)
 
+    def _unlink_others(self, session_id: str, kept: Set[tuple[str, str]]) -> None:
+        """Drop the rows of a conversation that its record does not have. The live events were never in it."""
+        for table, key in self._session_keys(session_id):
+            if (table, row_key(key)) not in kept and (
+                    table not in MEMORY_TABLES or self.stored[table][key]["kind"] in LOGGED_EVENT_KINDS):
+                self._unlink(table, key)
+
     def _delete_session_rows(self, session_id: str) -> None:
+        for table, key in self._session_keys(session_id):
+            self._unlink(table, key)
+
+    def _session_keys(self, session_id: str) -> list[tuple[str, tuple]]:
+        found: list[tuple[str, tuple]] = []
         owned = {row["execution_id"] for row in self.matching("executions", {"session_id": session_id}, None)}
         for table, spec in TABLES.items():
             if table in GLOBAL_TABLES:
                 continue
             for column, wanted in (("session_id", session_id), ("execution_id", owned), ("job_id", owned)):
                 if column in spec.columns:
-                    for row in list(self.matching(table, {column: wanted}, None)):
-                        self._unlink(table, tuple(row[name] for name in spec.key))
+                    found += [(table, tuple(row[name] for name in spec.key))
+                              for row in self.matching(table, {column: wanted}, None)]
                     break
+        return found
 
     def forget_finished_sessions(self, idle_seconds: float, *, now: float | None = None) -> int:
         """Free the memory of conversations with nothing unfinished that have been quiet this long.
@@ -716,7 +736,7 @@ class RunTables:
             held = self._held[session_id] = _Held()
             held.opened_by = _opening_call()
         self._fold(write.rows_after(_KEPT, held.seen))
-        held.seen, held.content, held.asked_at = write.stamp - 1, None, time.time()
+        held.seen, held.content, held.asked_at = write.newest(), None, time.time()
         return True
 
     def _take_global(self) -> None:
@@ -770,10 +790,11 @@ class RunTables:
         try:
             while self._writes:
                 session_id = next(iter(self._writes))
-                writing, write = self._writes.pop(session_id)
+                seen = self._writes[session_id][1].newest()
+                writing, _write = self._writes.pop(session_id)
                 writing.__exit__(None, None, None)
                 written.append(session_id)
-                self._held[session_id].seen = write.stamp
+                self._held[session_id].seen = seen
         except BaseException:
             for session_id in written:
                 # It is written and stays; what is taken back in memory is read again.

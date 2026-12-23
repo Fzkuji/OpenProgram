@@ -530,6 +530,7 @@ def test_models_dev_public_loader_uses_fixed_registry_client(
     monkeypatch, managed_clients, _isolated_models_dev_cache
 ):
     models_dev = _isolated_models_dev_cache
+    monkeypatch.delenv("OPENPROGRAM_NO_CATALOGUE_FETCH")  # the client is a stand-in here
 
     models_dev.lookup("openai", "gpt-test")
 

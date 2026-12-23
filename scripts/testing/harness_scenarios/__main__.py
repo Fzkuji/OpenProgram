@@ -40,8 +40,14 @@ def worker_environment(home):
         "OPENPROGRAM_DATA_DIR": str(home / "state"),
     }
     if os.name == "nt":
-        env["SystemRoot"] = os.environ["SystemRoot"]
+        env.update({name: os.environ[name] for name in ("SystemRoot", "SystemDrive")})
     return env
+
+
+def worker_command(mode, checkout, task, index, disabled=None):
+    """An isolated interpreter that writes no compiled files, and reads those the caller already has."""
+    compiled = ["-X", f"pycache_prefix={sys.pycache_prefix}"] if sys.pycache_prefix else []
+    return [sys.executable, "-I", "-B", *compiled, str(WORKER), mode, str(checkout), task, str(index), disabled or ""]
 
 
 def _trial(root, task, index, disabled, timeout):
@@ -53,8 +59,7 @@ def _trial(root, task, index, disabled, timeout):
         for mode, checkout in (("run", root), ("score", ROOT)):
             try:
                 result = subprocess.run(
-                    [sys.executable, "-I", "-B", str(WORKER), mode, str(checkout),
-                     task, str(index), disabled or ""],
+                    worker_command(mode, checkout, task, index, disabled),
                     cwd=home, env=env, timeout=timeout,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )

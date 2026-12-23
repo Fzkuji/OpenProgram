@@ -2914,9 +2914,9 @@
      }
     },
     "modules": {
-     "most": 630,
-     "least": 610,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 647,
+     "least": 302,
+     "reason": "The code that is loaded ahead of its first use goes on while the page asks for its first reads, so how much of it falls into this path depends on the threads: the same code counted 302 and 647. What the Worker loads in all is held by modules_total of warmed_up",
      "from": {
       "openprogram.programs.tools": 214,
       "libraries of openprogram/host/security/safe_http.py": 113,

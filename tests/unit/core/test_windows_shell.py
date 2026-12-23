@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import sys
 
 import pytest
@@ -13,6 +12,9 @@ GIT_BASH = ShellProfile("git-bash", r"C:\Git\bin\bash.exe", "install")
 POWERSHELL_51 = ShellProfile(
     "powershell51", r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "path",
     edition="5.1")
+
+
+SOURCE = "OPENPROGRAM_INTERNAL_SHELL_COMMAND"
 
 
 def use_host(monkeypatch, profile):
@@ -36,7 +38,7 @@ def test_windows_invocation_falls_back_to_powershell(monkeypatch) -> None:
     monkeypatch.setattr(local._sandbox, "resolve_policy", lambda **kwargs: None)
     use_host(monkeypatch, POWERSHELL_51)
 
-    args, use_shell, _env, sandboxed = local._invocation("Write-Output ok")
+    args, use_shell, env, sandboxed = local._invocation("Write-Output ok")
 
     assert args[0] == r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
     assert args[1:-1] == [
@@ -45,26 +47,27 @@ def test_windows_invocation_falls_back_to_powershell(monkeypatch) -> None:
         "-NonInteractive",
         "-ExecutionPolicy", "Bypass",
         "-OutputFormat", "Text",
-        "-EncodedCommand",
+        "-Command",
     ]
-    assert "\nWrite-Output ok\n" in base64.b64decode(args[-1]).decode("utf-16-le")
+    assert "\nWrite-Output ok\n" in env[SOURCE]
     assert use_shell is False
     assert sandboxed is False
 
 
 def _powershell_source(command: str) -> str:
-    args, _env = terminal.powershell_invocation("powershell.exe", command, {})
-    return base64.b64decode(args[-1]).decode("utf-16-le")
+    _args, env = terminal.powershell_invocation("powershell.exe", command, {})
+    return env[SOURCE]
 
 
 def test_powershell_command_reaches_the_shell_byte_for_byte():
     # Quotes, percent signs, carets and non-ASCII text never meet cmd.exe or
-    # CRT argv quoting: the whole source travels as one base64 argument.
+    # CRT argv quoting: the source travels in the environment, and the command
+    # line that reads it is the same for every command.
     command = 'Write-Output "50% ^ \'引号\' `"x`"" | Out-String\n# trailing comment'
-    args, _env = terminal.powershell_invocation("powershell.exe", command, {})
-    assert all(ch.isalnum() or ch in "+/=" for ch in args[-1])
-    source = base64.b64decode(args[-1]).decode("utf-16-le")
-    before, found, after = source.partition(command)
+    args, env = terminal.powershell_invocation("powershell.exe", command, {})
+    assert args == terminal.powershell_invocation("powershell.exe", "x" * 100_000, {})[0]
+    assert '"' not in args[-1] and "\n" not in args[-1]
+    before, found, after = env[SOURCE].partition(command)
     assert found
     # The command starts and ends on its own lines, so a closing comment or
     # here-string cannot swallow what follows it.
@@ -72,7 +75,7 @@ def test_powershell_command_reaches_the_shell_byte_for_byte():
 
 
 def test_powershell_passes_on_the_last_programs_exit_code():
-    # -EncodedCommand alone turns every failure into 1; a hook's "exit 2"
+    # -Command alone turns every failure into 1; a hook's "exit 2"
     # from a program, or git diff's 1 versus 2, would be lost.
     after = _powershell_source("git diff --exit-code").rpartition("git diff --exit-code")[2]
     assert after == "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
@@ -95,8 +98,30 @@ def test_windows_powershell_5_1_writes_redirected_files_as_utf8():
 
 
 def test_powershell_7_keeps_its_own_file_encoding():
-    args, _env = terminal.powershell_invocation(r"C:\Program Files\PowerShell\7\pwsh.exe", "echo hi", {})
-    assert "Out-File:Encoding" not in base64.b64decode(args[-1]).decode("utf-16-le")
+    _args, env = terminal.powershell_invocation(r"C:\Program Files\PowerShell\7\pwsh.exe", "echo hi", {})
+    assert "Out-File:Encoding" not in env[SOURCE]
+
+
+def test_only_a_command_that_names_input_is_fed_from_the_pipeline():
+    # Feeding every command would take the stdin its programs read themselves.
+    def run(command):
+        return terminal.powershell_invocation("powershell.exe", command, {})[0][-1]
+
+    assert "| . (Invoke-Expression" in run("$INPUT | ConvertFrom-Json")
+    assert "| . (Invoke-Expression" not in run("[Console]::In.ReadToEnd()")
+    assert run("$inputs = 1") == run("echo hi")
+
+
+@pytest.mark.parametrize("profile, line", [
+    (GIT_BASH, r"""'C:\a b\python.exe' 'O'"'"'Brien.py'"""),
+    (POWERSHELL_51, r"& 'C:\a b\python.exe' 'O''Brien.py'"),
+])
+def test_a_program_is_called_in_the_shells_own_syntax(profile, line):
+    assert profile.program_line([r"C:\a b\python.exe", "O'Brien.py"]) == line
+
+
+def test_powershell_quotes_typographic_apostrophes_too():
+    assert POWERSHELL_51.program_line(["O\u2019Brien"]) == "& 'O\u2019\u2019Brien'"
 
 
 def test_host_shell_invocation_is_the_command_tools_shell(monkeypatch):

@@ -18,6 +18,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import types
 
@@ -74,16 +75,25 @@ def test_a_pipe_with_bytes_on_a_descriptor_is_read(tmp_path):
         assert print_input.resolve_prompt("go", stream) == "go\n\n<stdin>\ndata\n</stdin>"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="an open pipe nobody writes to")
 def test_an_open_pipe_that_stays_empty_is_not_waited_for():
     read_end, write_end = os.pipe()
     try:
         with os.fdopen(read_end, "rb", closefd=True) as stream:
+            threads = set(threading.enumerate())
             started = time.monotonic()
             assert print_input.resolve_prompt("go", stream) == "go"
             assert time.monotonic() - started < print_input.PIPED_INPUT_GRACE_S + 0.5
+            # A thread left reading would block every program that inherits the pipe on Windows.
+            assert set(threading.enumerate()) <= threads
     finally:
         os.close(write_end)
+
+
+@pytest.mark.parametrize("arg, expected", [("-", "只 看 1\n"), ("go", "go\n\n<stdin>\n只 看 1\n</stdin>")])
+def test_a_pipe_is_utf8_whatever_the_code_page(arg, expected):
+    # cp1252 is the text layer of standard input on an English Windows, and has no byte 0x8f.
+    stream = io.TextIOWrapper(io.BytesIO("只 看 1\n".encode()), encoding="cp1252", errors="surrogateescape")
+    assert print_input.resolve_prompt(arg, stream) == expected
 
 
 def test_a_terminal_is_not_read():
@@ -169,7 +179,7 @@ def test_each_stop_signal_exits_128_plus_its_number():
 @pytest.mark.slow
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
 @pytest.mark.parametrize("sig, code", [
-    (signal.SIGINT, 130), (signal.SIGTERM, 143), (signal.SIGHUP, 129),
+    (signal.SIGINT, 130), (signal.SIGTERM, 143), (getattr(signal, "SIGHUP", 1), 129),
 ], ids=["sigint", "sigterm", "sighup"])
 def test_a_stopped_run_exits_with_its_signal_s_code(tmp_path, sig, code):
     marks, work, home = tmp_path / "marks", tmp_path / "work", tmp_path / "home"

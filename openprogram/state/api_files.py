@@ -13,6 +13,7 @@ from typing import Any
 
 _log = logging.getLogger(__name__)
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.state.object_store import (
     LocalFSObjectStore,
     ObjectStore,
@@ -128,7 +129,7 @@ class ApiFileStore:
             if blobs_dir is not None
             else (resolved_db.parent / "blobs")
         )
-        self._blobs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._blobs_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         if object_store is not None:
             self._object_store: ObjectStore = object_store
         elif configured_object_store_backend() == "s3":

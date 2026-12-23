@@ -44,7 +44,7 @@ from openprogram.state.store.appended_lines import FileMark, Read
 from openprogram.state.store.session.external_import import antigravity as _ag
 from openprogram.state.store.session.external_import import antigravity_db
 
-from .common import cut_prompt, parse_ts, real_homes
+from .common import cut_prompt, in_folder, parse_ts, real_homes, started_by
 from .store import Batch, Call
 
 AGENT = "agy"
@@ -105,7 +105,7 @@ def titles(home: Path) -> dict[str, str]:
 
 def resume_command(session_id: str, cwd: str | None) -> str:
     cmd = f"agy --conversation {shlex.quote(session_id)}"
-    return f"cd {shlex.quote(cwd)} && {cmd}" if cwd else cmd
+    return in_folder(cwd, cmd, started_by(AGENT))
 
 
 # -- shared with the app's reader ------------------------------------------------

@@ -14,7 +14,7 @@ import json
 import logging
 import os
 
-from openprogram.host._platform.filesystem import replace_file, restrict_to_user, sync_directory
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file, restrict_to_user, sync_directory
 from pathlib import Path
 import re
 import secrets
@@ -209,7 +209,7 @@ def resolve_keyring(state_dir: Path | str | None = None) -> tuple[str, dict[str,
         cached = _KEYRING_CACHE.get(cache_key)
         if cached is not None:
             return cached[0], dict(cached[1])
-        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        base.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
             locking.flock(lock_fd, locking.LOCK_EX)
@@ -275,7 +275,7 @@ def rotate_master_key(
     next_kid = _key_id(next_key)
 
     with _KEY_LOCK:
-        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        base.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
             locking.flock(lock_fd, locking.LOCK_EX)
@@ -1015,7 +1015,7 @@ class BYOKKeyManager:
             if not create and not self._registry_path.exists():
                 yield
                 return
-            self._registry_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self._registry_path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             lock_path = self._registry_path.with_suffix(self._registry_path.suffix + ".lock")
             descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
@@ -1046,7 +1046,7 @@ class BYOKKeyManager:
         return raw if isinstance(raw, dict) else {}
 
     def _save_locked(self, data: dict[str, dict[str, Any]]) -> None:
-        self._registry_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._registry_path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         _atomic_private_write_text(
             self._registry_path,
             json.dumps(data, indent=2, sort_keys=True) + "\n",

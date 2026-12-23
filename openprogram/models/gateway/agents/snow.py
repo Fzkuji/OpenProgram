@@ -34,6 +34,8 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.state.files.text_encoding import read_text
+
 from . import context_cap
 from .base import ROOT, Agent, Field, Wiring, Write
 
@@ -59,7 +61,7 @@ def profile_path(name: str = PROFILE) -> Path:
 
 def _read(path: Path) -> Optional[dict[str, Any]]:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
     except OSError:
         return None
     from ..edit.jsonc import to_json
@@ -76,7 +78,7 @@ def active() -> str:
     if data is not None and isinstance(data.get("activeProfile"), str):
         return data["activeProfile"]
     try:
-        legacy = (home() / "active-profile.txt").read_text(encoding="utf-8").strip()
+        legacy = read_text(home() / "active-profile.txt").strip()
     except OSError:
         legacy = ""
     return legacy or "default"
@@ -143,7 +145,7 @@ def _wire(at: Wiring) -> list[Write]:
         # here, so it is the user's config that is copied, not ours
         default = profile_path("default")
         if not default.exists() and config.is_file():
-            writes.append(Write(default, "file", content=config.read_text(encoding="utf-8")))
+            writes.append(Write(default, "file", content=read_text(config)))
     text = _text(profile_for(base, mine, at))
     # the profile is OpenProgram's whole: it goes on disconnect even when
     # edited since (magpie removes magpie.json); what the user changed in it

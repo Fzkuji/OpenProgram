@@ -13,7 +13,7 @@
 │   ├── files/&lt;sha256&gt;.&lt;ext&gt; 附件、图片、压缩后超过 1 MB 的文本
 │   └── file-undo/          对话编辑过的文件的早先版本
 ├── .deleted/&lt;id&gt;           不得恢复的对话
-├── .converting/            <a href="#conversion">转换</a>：正在生成的、等待的和被拒绝的
+├── .converting/            <a href="#conversion">转换</a>：正在生成的、锁、被拒绝的
 └── .trash/                 正在清空的文件夹</code></pre>
 <p>文件夹名中，除 <code translate="no">a-z 0-9 . _ -</code> 以外的字符都写成 <code translate="no">%xx</code>，大写字母也一样：在 macOS 和 Windows 上 <code translate="no">a</code> 与 <code translate="no">A</code> 是同一个名字。超过 100 个字符的名字用 SHA-256 缩短。</p>
 
@@ -144,7 +144,7 @@
 <h2 id="copies">复制与恢复</h2>
 <ul>
 <li><strong><code translate="no">copy(record, target)</code></strong> 把记录写成一个文件，内容是同一时刻的状态。它只占用一次读取，不持有锁，写入方可以继续。加上 <code translate="no">files=True</code> 时，在同一次读取里把记录引用的每个文件链接到副本旁边。期间有清除操作删除了其中的文件，就重新开始，所以副本不会引用缺少的文件。</li>
-<li><strong><code translate="no">put_in_place(copy, path)</code></strong> 恢复副本。它在锁内先删除原有记录的日志，再替换记录，否则 SQLite 会把旧日志写进新文件。已经打开这个对话的进程从下一次读取起读到恢复的记录。</li>
+<li><strong><code translate="no">put_in_place(copy, path)</code></strong> 恢复副本。它在锁内先删除原有记录的日志，再替换记录，否则 SQLite 会把旧日志写进新文件。已经打开它的进程从此读到恢复的记录；在 Windows 上这时恢复失败，不改变任何内容。</li>
 <li><strong><code translate="no">openprogram backup</code></strong> 使用这两个函数。</li>
 </ul>
 
@@ -174,23 +174,7 @@ changed = record.changes(stamp)                   # 之后保存 changed.stamp</
 <p>导出是为了交给别人，因此已删除或已回退的消息在其中只是空行，它们的调用、缩短后的结果和覆盖它们的摘要也不导出，除非使用 <code translate="no">--withdrawn</code>。</p>
 
 <h2 id="conversion">旧格式的转换</h2>
-<p>只有 <code translate="no">openprogram/operations/convert_records/</code> 读取旧版本的只追加日志（<code translate="no">projects/&lt;project&gt;/chats/&lt;id&gt;/</code>）。Worker 启动后，它在 <a href="../operations/worker-processes.zh.html">utility host</a> 的 <code translate="no">bulk</code> 进程中运行，从最新的对话开始，直到没有等待的为止。等待转换的对话不出现在任何列表中。<code translate="no">.converting/list.json</code> 记录等待的和被拒绝的对话。</p>
-<ol>
-<li>在 <code translate="no">conversations/.converting/&lt;name&gt;/</code> 中生成记录。当时正在运行或在等人的轮次变为 <code translate="no">interrupted</code>（<code translate="no">settle.py</code>）。</li>
-<li>与日志比较两次。<strong>字段：</strong>节点、分支、已撤回的内容、每个摘要的范围、运行行、文档、轮次日志和文件。<strong>视图：</strong>每个分支的消息、最后一屏和下一次请求，两边都用产品自己的代码渲染。</li>
-<li>写入一条说明，记下它由哪些日志生成；然后关闭、落盘，并改名为 <code translate="no">conversations/&lt;name&gt;/</code>。</li>
-<li>更新分叉关系和目录。旧文件夹最后才移到 <code translate="no">conversations-before/&lt;name&gt;/</code>，内容不变。位于用户项目内的旧文件夹留在原处。</li>
-</ol>
-<ul>
-<li><strong>拒绝：</strong>只要有差异就丢弃记录，保留旧文件夹；列表只写每种差异出现的次数，不写任何文本。日志或转换规则改变后再试。</li>
-<li><strong>重试：</strong>文件被其他程序占用、内存不足或数据库出错，都不说明对话本身有问题。对话继续等待：第一次 5 分钟，以后每次加倍，最长一天。磁盘已满时结束这一步。</li>
-<li><strong>损坏的行：</strong>前一条消息丢失时，消息接在主线上最近的较早消息之后，聊天界面在该处说明（<code translate="no">unreadable_before</code>）。</li>
-<li><strong>被强制结束：</strong>尚未改名的部分重新生成。两个文件夹都在时，说明表示比较已通过，只差收尾。</li>
-<li><strong>项目：</strong>旧的 <code translate="no">projects.json</code> 拆成每个项目一个 <code translate="no">project.json</code>，在 Worker 查询任何项目之前完成。列出某个对话的项目写进它的记录；列表优先于对话自己的说法。</li>
-<li><strong>日志旁的文件：</strong><code translate="no">file-undo/</code> 和不在记录中的文件，如 <code translate="no">events.jsonl</code>、<code translate="no">always_on_reports.jsonl</code> 和 <code translate="no">topics.json</code>，进入新文件夹。检查点和锁文件不复制。</li>
-<li><strong>已删除：</strong><code translate="no">.deleted/</code> 中的 id 不转换，其旧文件夹被删除。对话中第一次清除消息或删除对话时，它在 <code translate="no">conversations-before/</code> 中的文件夹一并删除。</li>
-<li><strong>开销：</strong>499 个对话共 176,500 个节点，用了 111 秒 CPU；内存最多 1.2 GB，出现在 2.3 GB 的日志上。</li>
-</ul>
+<p>旧版本的对话从启动起就在列表中，在后台转换，或在有人打开时转换：<a href="conversation-conversion.zh.html">旧对话的转换</a>。</p>
 
 <h2 id="limits">由测试保证的上限</h2>
 <p>工作量由 SQLite 计数。文本从 50 MB 增加到 2,000 MB 时，最多增加 5%。</p>
@@ -208,4 +192,4 @@ changed = record.changes(stamp)                   # 之后保存 changed.stamp</
 <p>另外：100 个字符的增量最多写 5 KB 日志，一次调用最多 40 KB，文件最多为文本的 0.65 倍，一屏最多占用 5 MB 内存。</p>
 
 <h2 id="status">实现状态</h2>
-<p>列表中的对话都以这种形式保存。等待转换的对话不在列表里，最新的先转换。打开等待中的对话或向它发送消息时，先转换它（<code translate="no">utility_host/conversations.py</code> 的 <code translate="no">convert_now()</code>）。还有对话在等待时，不从其他应用导入对话。</p>
+<p>能够打开的对话都以这种形式保存。</p>

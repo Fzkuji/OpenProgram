@@ -285,7 +285,7 @@ def _other_reports(session_id: str, agent_id: str, config: dict) -> list[dict]:
         return []
     rows: list[dict] = []
     try:
-        for other in _db().list_sessions(agent_id=agent_id, limit=OTHER_REPORT_CONVERSATIONS):
+        for other in _db().list_sessions(agent_id=agent_id, limit=OTHER_REPORT_CONVERSATIONS, with_record=True):
             if other.get("id") != session_id:
                 rows.extend(store.load_reports(other["id"], OTHER_REPORT_TITLES))
     except Exception:  # noqa: BLE001 - only a hint against repeating; the check-in runs without it
@@ -378,7 +378,7 @@ def _check_in_running(state: dict) -> bool:
 
 def _agent_check_in_running(agent_id: str) -> bool:
     """Whether a check-in of this Agent is running in any of its conversations."""
-    sessions = _db().list_sessions(agent_id=agent_id, limit=AGENT_SESSIONS_SCANNED, include_archived=True)
+    sessions = _db().list_sessions(agent_id=agent_id, limit=AGENT_SESSIONS_SCANNED, include_archived=True, with_record=True)
     return any(_check_in_running(store.load_state(str(session["id"]))) for session in sessions)
 
 
@@ -1419,10 +1419,13 @@ def report_scheduled(session_id: str, task_id: str, title: str, text: str,
 def _post_when_free(session_id: str, agent_id: str, row: dict[str, Any], *,
                     wait_s: float = REPORT_POST_WAIT_S, poll_s: float = REPORT_POST_POLL_S) -> None:
     """Wait for the running turn (the check-in that reported, or the owner's
-    turn), then add the report to the conversation's main chain."""
+    turn), then add the report to the conversation's main chain. A turn that
+    ends soon is seen to have ended soon: the looks begin 0.05 s apart."""
     deadline = time.monotonic() + wait_s
+    pause = min(0.05, poll_s)
     while _turn_running(session_id) and time.monotonic() < deadline:
-        time.sleep(poll_s)
+        time.sleep(pause)
+        pause = min(pause * 1.5, poll_s)
     try:
         post_report_message(session_id, agent_id, row)
     except Exception as exc:  # noqa: BLE001 - the report stays in the Activity panel
@@ -1436,7 +1439,7 @@ def recover_reports(started_at: float) -> None:
     hour old that never reached the conversation. Reports from ``started_at``
     on belong to this Worker. Run once per Worker start: a second run is safe
     once the first one's sends have finished, not while they are going."""
-    for session in _db().list_sessions(limit=sys.maxsize, include_archived=True):
+    for session in _db().list_sessions(limit=sys.maxsize, include_archived=True, with_record=True):
         session_id = str(session["id"])
         try:
             _recover_session_reports(session_id, str(session.get("agent_id") or "main"), started_at)

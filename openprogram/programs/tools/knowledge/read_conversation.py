@@ -198,7 +198,7 @@ def _resolve_session_by_title_or_agent(
         agent_rows = []
         for spec in agents:
             for r in store.list_sessions(limit=500, agent_id=spec.id, include_archived=True) or []:
-                meta = _session_meta(store, r.get("id")) or r
+                meta = r if r.get("old_form") else _session_meta(store, r.get("id")) or r
                 if not meta.get("agent_trial") and r.get("id") != cur:
                     agent_rows.append(meta)
         if len(agent_rows) == 1:

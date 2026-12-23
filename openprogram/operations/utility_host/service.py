@@ -14,8 +14,9 @@ file is repeated with every file named. A child that cannot be started, or
 that runs other code than this Worker, is given up until the Worker restarts:
 what somebody waits for then runs here, scheduled jobs do not run.
 
-:data:`bulk` runs the finite jobs. :class:`_Follow` is the other process: it reads
-what other apps write, for ``external_import.live.run``.
+:data:`bulk` runs the finite jobs. :class:`_Follow` is a process that reads
+what other apps write, for ``external_import.live.run``. :class:`_Converting` has those
+that turn conversations of the old form into records.
 """
 from __future__ import annotations
 
@@ -163,9 +164,10 @@ class _Child:
 
 
 def child_command(process: str) -> list[str]:
-    """The child runs the code of the Worker, also after a deploy; ``-B`` because installed files are sealed."""
+    """The child runs the code of the Worker, also after a deploy; ``-B`` because installed files are sealed,
+    ``-X utf8`` as the Worker runs on Windows, which ``-I`` keeps the environment from saying."""
     isolated = ["-I"] if sys.flags.isolated else []
-    return [own_interpreter(), *isolated, "-B", "-m", "openprogram.operations.utility_host", process]
+    return [own_interpreter(), *isolated, "-B", "-X", "utf8", "-m", "openprogram.operations.utility_host", process]
 
 
 class UtilityHost:
@@ -333,7 +335,7 @@ class UtilityHost:
                     self._run_in_child(run)
                 elif run.crashes:
                     self._fail(run, "crashed")  # what ended a process is never tried in the Worker
-                elif self._jobs[run.name].child_only:
+                elif self._jobs[run.name].child_only and (self.in_child or not self._jobs[run.name].here_when_off):
                     self._fail(run, "unavailable")
                 else:
                     self._run_here(run)
@@ -680,7 +682,67 @@ class _Follow:
             self._host.begin_stop()
 
 
+class _Converting:
+    """The ``convert`` processes, for conversations of the old form.
+
+    Lane 0 converts what somebody opens and nothing else, so that nobody waits behind the background. It has a second
+    and a third process for one that is opened while another, perhaps a very long one, is being converted. The other lanes
+    share what is left. The processes are made when they are asked, and end with :meth:`end` once nothing waits."""
+
+    #: How many conversations somebody opened are converted at once.
+    OPENED = 3
+
+    def __init__(self) -> None:
+        self._hosts: dict[int, UtilityHost] = {}
+        self._opened: dict[int, dict[str, Future]] = {}     # by the lane of its process: what each was asked, until it is done
+        self._lock = threading.Lock()
+        self._stopping = False
+
+    def ask(self, lane: int, args: dict[str, Any]) -> Future:
+        """One run of ``conversations.convert``. Lane 0 is for what somebody waits for."""
+        with self._lock:
+            if self._stopping:
+                raise JobFailed("conversations.convert", "stopping")
+            if lane == 0:
+                return self._open(args)
+            return self._host(lane).ask("conversations.convert", args)
+
+    def _host(self, lane: int) -> UtilityHost:
+        if lane not in self._hosts:
+            self._hosts[lane] = UtilityHost("convert")
+        return self._hosts[lane]
+
+    def _open(self, args: dict[str, Any]) -> Future:
+        """Have the process convert it that has the least to do; the lanes below 0 are those beside the first."""
+        ids = json.dumps(args, sort_keys=True)
+        busy: dict[int, int] = {}
+        for lane in range(0, -self.OPENED, -1):
+            asked = self._opened[lane] = {key: future for key, future in self._opened.get(lane, {}).items() if not future.done()}
+            if ids in asked:
+                return asked[ids]
+            busy[lane] = len(asked)
+        lane = min(busy, key=lambda lane: (busy[lane], -lane))
+        future = self._host(lane).ask("conversations.convert", args)
+        if any(args.get("first") or ()):        # else it only starts the process, and whoever comes next needs just that
+            self._opened[lane][ids] = future
+        return future
+
+    def end(self) -> None:
+        with self._lock:
+            hosts, self._hosts, self._opened = list(self._hosts.values()), {}, {}
+        for host in hosts:
+            host.begin_stop()
+        for host in hosts:
+            host.stop()
+
+    def begin_stop(self) -> None:
+        self._stopping = True
+        for host in list(self._hosts.values()):
+            host.begin_stop()
+
+
 follow = _Follow()
+converting = _Converting()
 
 
 def install() -> None:
@@ -691,16 +753,18 @@ def install() -> None:
 
 
 def begin_stop() -> None:
-    """The Worker is stopping: answer everybody who waits and let both processes end themselves."""
+    """The Worker is stopping: answer everybody who waits and let the processes end themselves."""
     bulk.begin_stop()
     follow.begin_stop()
+    converting.begin_stop()
 
 
 def stop() -> None:
-    """Both processes are gone when this returns, at most about two seconds later."""
+    """The processes are gone when this returns, at most a few seconds later."""
     begin_stop()
     bulk.stop()
     follow.end()
+    converting.end()
 
 
 def first_page_served() -> None:
@@ -712,5 +776,5 @@ def first_page_served() -> None:
     bulk.allow_scheduled()
 
 
-__all__ = ["JobFailed", "UtilityHost", "begin_stop", "bulk", "first_page_served", "follow", "harness_report",
+__all__ = ["JobFailed", "UtilityHost", "begin_stop", "bulk", "converting", "first_page_served", "follow", "harness_report",
            "import_summaries", "import_transcript", "install", "stop"]

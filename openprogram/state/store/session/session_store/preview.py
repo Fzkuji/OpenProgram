@@ -5,7 +5,7 @@ A message can carry wrapping that is not words the person wrote: the
 envelope OpenProgram sends an outside agent the owner's words in, and the
 ``<pasted_content>`` tags an imported Claude conversation keeps around
 pasted text. The preview shows the words alone, on one line, cut at 80
-characters."""
+characters. A file is named only by a message without words."""
 
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ def message_preview(text: str) -> str:
     """The preview line for a user message's text (also safe to apply to
     a preview already made: it changes nothing then)."""
     words = unwrap_owner_input(str(text or ""))
+    if "[attach" in words:      # what a marker begins with; nothing that starts the program needs the module
+        from openprogram.state.messages.attachment_markers import markers_as_names, strip_markers
+        words = strip_markers(words) if strip_markers(words).strip() else markers_as_names(words)
     words = _PASTED_TAG.sub(" ", words)
     words = _SPACES.sub(" ", words).strip()
     return (words[:77] + "…") if len(words) > 80 else words

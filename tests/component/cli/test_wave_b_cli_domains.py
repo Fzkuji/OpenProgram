@@ -298,7 +298,7 @@ def test_cli_usage_commands(monkeypatch, capsys):
 
 
 def test_cli_gateway_commands(monkeypatch, capsys):
-    agent = SimpleNamespace(id="codex", name="Codex", kind="cli", protocol="openai-responses")
+    agent = SimpleNamespace(id="codex", name="Codex", kind="cli", protocol="openai-responses", sign_in="")
     monkeypatch.setattr("openprogram.models.gateway.agents.all_agents", lambda: [agent])
     monkeypatch.setattr("openprogram.models.gateway.agents.detected", lambda: [agent])
     monkeypatch.setattr("openprogram.models.gateway.agents.find", lambda q: agent if q == "codex" else None)

@@ -65,6 +65,24 @@ def test_create_then_restore_removes_file(session_dir, workdir):
     assert not target.exists()
 
 
+def test_a_read_only_file_is_restored_and_removed(session_dir, workdir):
+    changed, new = workdir / "changed.txt", workdir / "new.txt"
+    changed.write_text("before")
+    store = CheckpointStore(session_dir)
+    for target in (changed, new):
+        store.backup_before_edit("turn1", str(target))
+    changed.write_text("after")
+    new.write_text("after")
+    for target in (changed, new):
+        target.chmod(0o444)
+    try:
+        assert sorted(store.restore_turn("turn1")) == sorted([str(changed), str(new)])
+        assert changed.read_text() == "before" and [p.name for p in workdir.iterdir()] == ["changed.txt"]
+    finally:
+        for target in workdir.iterdir():
+            target.chmod(0o644)
+
+
 def test_idempotent_within_turn(session_dir, workdir):
     """Calling checkpoint twice in the same turn for the
     same file: only the first backup wins (we want pre-turn state,
@@ -301,3 +319,18 @@ def test_snapshot_rejects_metadata_change_during_read(
         store.backup_before_edit("changing", str(target))
     assert target.read_text() == "original"
     assert store.restore_turn("changing") == []
+
+
+def test_a_restore_that_cannot_replace_the_file_keeps_it(tmp_path, monkeypatch):
+    target = tmp_path / "work.txt"
+    target.write_text("before")
+    store = CheckpointStore(tmp_path / "session")
+    store.backup_before_edit("turn1", str(target))
+    target.write_text("after")
+    target.chmod(0o444)
+    with monkeypatch.context() as patched:
+        patched.setattr(checkpoint_store, "replace_file", lambda *_names: (_ for _ in ()).throw(PermissionError("held")))
+        assert store.restore_turn("turn1") == []
+    assert target.read_text() == "after" and [p.name for p in tmp_path.glob("work.txt*")] == ["work.txt"]
+    assert store.restore_turn("turn1") == [str(target)]
+    assert target.read_text() == "before"

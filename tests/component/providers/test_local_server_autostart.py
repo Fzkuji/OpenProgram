@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import stat
 import sys
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.host._platform.processes import kill_process_tree
 from openprogram.models.providers.streaming import local_server
 
 _FAKE_SERVER = textwrap.dedent('''\
@@ -44,8 +46,10 @@ def fake(tmp_path, monkeypatch):
     # (a ``#!`` line cannot name an interpreter whose path has spaces).
     script = tmp_path / "fake_server.py"
     script.write_text(_FAKE_SERVER)
-    program = tmp_path / "fake-server"
-    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    windows = sys.platform == "win32"
+    program = tmp_path / ("fake-server.cmd" if windows else "fake-server")
+    program.write_text(f'@"{sys.executable}" "{script}" %*\n' if windows else
+                       f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     program.chmod(program.stat().st_mode | stat.S_IEXEC)
     port = _free_port()
     config: dict = {}
@@ -58,7 +62,7 @@ def fake(tmp_path, monkeypatch):
                           logs=tmp_path / "logs", started=started)
     for process in local_server._started.values():
         if process.poll() is None:
-            process.kill()
+            kill_process_tree(process.pid)
             process.wait(5)
     local_server._started.clear()
     local_server.forget_failures()
@@ -114,6 +118,33 @@ def test_a_failing_start_says_why_and_is_not_retried_at_once(fake):
     with pytest.raises(local_server.LocalServerStartError):
         local_server.ensure_running_blocking("vllm", fake.base)
     assert time.monotonic() - began < 1
+
+
+def test_a_program_given_by_name_starts(fake, monkeypatch):
+    """As ``npx`` is, which is a ``.cmd`` file on Windows."""
+    monkeypatch.setenv("PATH", str(fake.program.parent) + os.pathsep + os.environ["PATH"])
+    fake.config["vllm"] = {"server": {"autostart": True, "command": f"fake-server {fake.port} 0 0"}}
+    assert local_server.ensure_running_blocking("vllm", fake.base) is True
+    assert _answers(fake.base)
+
+
+def test_a_quoted_path_in_the_command_line_starts(fake, tmp_path):
+    """``--command`` is one string: a path with blanks is quoted in it."""
+    folder = tmp_path / "Program Files"
+    folder.mkdir()
+    script = folder / "fake server.py"
+    script.write_text(_FAKE_SERVER)
+    fake.config["llamacpp"] = {"server": {"autostart": True,
+                                           "command": f'"{sys.executable}" "{script}" {fake.port} 0 0'}}
+    assert local_server.server_settings("llamacpp")[1] == [sys.executable, str(script), str(fake.port), "0", "0"]
+    assert local_server.ensure_running_blocking("llamacpp", fake.base) is True
+    assert _answers(fake.base)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows command-line rules")
+def test_a_windows_command_line_keeps_its_backslashes():
+    assert local_server._command_of(r' "C:\Program Files\llama\llama-server.exe" -m C:\models\a.gguf --alias="my model" ') == [
+        r"C:\Program Files\llama\llama-server.exe", "-m", r"C:\models\a.gguf", "--alias=my model"]
 
 
 def test_a_server_that_never_answers_times_out(fake, monkeypatch):

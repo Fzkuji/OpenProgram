@@ -33,6 +33,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+from openprogram.host._platform.processes import console_text
 from openprogram.host._platform.runtime_layout import running_base
 from openprogram.host.security import http_proxy
 
@@ -100,15 +102,6 @@ def _lan(text: str) -> bool:
     except ValueError:
         return False
     return address.version == 4 and any(address in net for net in _LAN_NETWORKS)
-
-
-def _decode_windows_output(raw: bytes) -> str:
-    for encoding in ("utf-8", "oem", "mbcs"):
-        try:
-            return raw.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
-            continue
-    return raw.decode("utf-8", "replace")
 
 
 def _is_virtual_adapter(header: str) -> bool:
@@ -207,7 +200,7 @@ def _windows_ipconfig_text() -> str:
         )
     except (OSError, subprocess.SubprocessError):
         return ""
-    return _decode_windows_output(reply.stdout)
+    return console_text(reply.stdout)
 
 
 def own_address(peer: str) -> str | None:
@@ -609,7 +602,7 @@ class Anywhere:
                     self._state = {"state": "error", "message": f"{BINARY} is not part of this installation."}
                     return
                 folder = state_dir()
-                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                folder.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
                 command = [str(binary), "--state-dir", str(folder), "--hostname", node_name(),
                            "--target", f"http://127.0.0.1:{int(port)}"]
                 options: dict[str, Any] = {}

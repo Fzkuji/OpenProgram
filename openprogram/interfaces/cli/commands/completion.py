@@ -264,12 +264,14 @@ def _emit_powershell(
 Register-ArgumentCompleter -Native -CommandName openprogram -ScriptBlock {{
     param($wordToComplete, $commandAst, $cursorPosition)
 
-    $tokens = $commandAst.CommandElements | ForEach-Object {{ $_.Extent.Text }}
-    $count = $tokens.Count
+    # The words before the one being completed. That one ends at the cursor, or
+    # is empty after a blank and then no element of the command.
+    $before = @($commandAst.CommandElements | Where-Object {{ $_.Extent.EndOffset -lt $cursorPosition }} |
+        ForEach-Object {{ $_.Extent.Text }})
     $current = $wordToComplete
 
     # First positional → top-level verb (or a top flag)
-    if ($count -le 2) {{
+    if ($before.Count -le 1) {{
         if ($current.StartsWith('-')) {{
             $candidates = @({flag_list})
         }} else {{
@@ -282,8 +284,8 @@ Register-ArgumentCompleter -Native -CommandName openprogram -ScriptBlock {{
 
     # Find the verb and optional subverb (first two non-flag positionals)
     $pos = @()
-    for ($i = 1; $i -lt $count; $i++) {{
-        if (-not $tokens[$i].StartsWith('-')) {{ $pos += $tokens[$i] }}
+    for ($i = 1; $i -lt $before.Count; $i++) {{
+        if (-not $before[$i].StartsWith('-')) {{ $pos += $before[$i] }}
     }}
     $verb = if ($pos.Count -ge 1) {{ $pos[0] }} else {{ $null }}
     $subverb = if ($pos.Count -ge 2) {{ $pos[1] }} else {{ $null }}

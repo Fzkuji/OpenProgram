@@ -6,7 +6,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram plugins list</code></th><td>Installed plugins</td></tr>
+<tr><th scope="row"><code translate="no">openprogram plugins list</code></th><td>Installed plugins, with the errors and warnings of a running worker</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins search &lt;query&gt;</code></th><td>Search the configured marketplaces</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins install git &lt;url&gt; --ref v1.2</code></th><td>Clone into <code translate="no">~/.openprogram/plugins/</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins install npm &lt;package&gt;</code></th><td>Into its <code translate="no">node_modules/</code></td></tr>
@@ -20,7 +20,8 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Trust</th><th scope="col">In <code translate="no">~/.openprogram/plugin-trust.json</code></th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">verified</code>, <code translate="no">community</code></th><td>Can be enabled. A local <code translate="no">path</code> install is <code translate="no">community</code>.</td></tr>
+<tr><th scope="row"><code translate="no">verified</code></th><td>Can be enabled. Its hook commands run in the OS sandbox, or in the host shell on a computer without one.</td></tr>
+<tr><th scope="row"><code translate="no">community</code></th><td>Can be enabled; a local <code translate="no">path</code> install is <code translate="no">community</code>. Its hook commands run only in the OS sandbox. On Windows without WSL2 they do not run, and one with <code translate="no">"shell": "powershell"</code> never does; tool calls go ahead, and the plugin's error says so. Elsewhere, or with <code translate="no">sandbox.unavailable_policy</code> set to <code translate="no">refuse</code>, a missing sandbox makes a gate hook deny.</td></tr>
 <tr><th scope="row"><code translate="no">untrusted</code></th><td>Default for unlisted plugins. Not enabled, because hooks and MCP servers run commands.</td></tr>
 </tbody></table>
 <p class="note">The Web UI uses the same management API through the plugin routes.</p>
@@ -60,7 +61,8 @@
 </tbody></table>
 <ul>
 <li><code translate="no">matcher</code> is a regular expression over the tool name.</li>
-<li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> becomes the plugin directory. Commands run in the worker's working directory and receive the event as JSON on stdin.</li>
+<li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> becomes the plugin directory. Commands receive the event as JSON on stdin and an environment without credentials.</li>
+<li><code translate="no">"shell": "powershell"</code> or <code translate="no">"args": [...]</code> (no shell) says how a command is run; the default is bash. <a href="../reference/design/distribution/windows-command-shell.html#hook-shell">Which shell runs a hook</a>.</li>
 <li>On a gate event (<code translate="no">tool.before</code>, <code translate="no">turn.stop</code>), exit code 2 denies with stderr as the reason; any other code allows.</li>
 </ul>
 <p>A hook can also post to a URL or ask the model, here and in <code translate="no">config.json</code>:</p>

@@ -22,7 +22,7 @@ from typing import Any, Optional, TypeVar
 
 from openprogram.host._platform import changes
 from openprogram.state.store.record import reading
-from openprogram.state.store.record.database import WAIT
+from openprogram.state.store.record.database import WAIT, database_path
 from openprogram.state.store.record.documents import DOCUMENT, NAMED, is_open
 from openprogram.state.store.record.packing import dumps
 from openprogram.state.store.record.record import Record
@@ -54,7 +54,7 @@ def _writes() -> dict[str, "Conversation"]:
 
 def being_written(path: str) -> Optional["Conversation"]:
     """The conversation this thread is writing, when its record is the one at ``path``."""
-    return _writes().get(path)
+    return _writes().get(database_path(path))
 
 
 def this_thread_writes() -> bool:
@@ -652,6 +652,7 @@ class Conversation:
             self.foreign = foreign = before is not None and self.stamp() > before
             try:
                 yield w
+                newest = w.newest()     # that of the write before when this one changed nothing
             except BaseException:
                 self._taken_back()
                 raise
@@ -659,7 +660,7 @@ class Conversation:
                 _writes().pop(self.record.path, None)
                 self._write = None
                 self.forget()
-        _known[self.record.path] = w.stamp
+        _known[self.record.path] = newest
         self._kept = None       # who opens it next lets go of what this changed
 
         def follow() -> None:

@@ -29,6 +29,7 @@ from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state import authority
 from openprogram.state.memory import chat_references, policy, waiting_turns, writing
 from openprogram.state.store.record import close_all, copy as copy_record
+from openprogram.state.store.record.database import close_below
 from openprogram.state.store.session import _message_adapter, branch_config, conversation, nodes, record_form
 from openprogram.state.store.session.reading import text_clip
 from openprogram.state.store.session.session_store import SessionStore, branches, facts, messages, preview, shared
@@ -92,6 +93,7 @@ def _file(root: Path, sid: str = SID) -> Path:
 def _from_the_files(root: Path, sid: str = SID) -> dict | None:
     """The facts of a copy of the record, in a store that never saw it."""
     where = root.parent / "copy"
+    close_below(where)      # Windows removes no folder with an open file
     shutil.rmtree(where, ignore_errors=True)
     there = SessionStore(where)
     target = there._session_dir(sid)
@@ -452,6 +454,7 @@ def test_a_thousand_stored_facts_are_read_at_once(root):
     for sid in ids[1:]:
         shutil.copytree(folder, folder.parent / sid)
         with closing(sqlite3.connect(folder.parent / sid / "record.sqlite")) as copied, copied:
+            copied.execute("PRAGMA synchronous=OFF")    # two flushes of the drive for each copy, which nothing here needs
             copied.execute("UPDATE item SET value=? WHERE space='field' AND key='id'", (json.dumps(sid),))
     store = SessionStore(root, read_only=True)
     store.facts_for(ids, wait=0)
@@ -593,7 +596,7 @@ TABLES = {"capabilities": {tier: sorted(names) for tier, names in authority.TIER
                     waiting_turns.IMPORTED_SOURCE, branches.LINE_FACTS]}
 
 #: ``FACTS_VERSION`` → the digest of what it was made by.
-RECORDED = {1: "84a91e45ede455cc", 2: "0a2621bcb0fd1d23", 3: "09027a091660bbf6"}
+RECORDED = {1: "84a91e45ede455cc", 2: "0a2621bcb0fd1d23", 3: "09027a091660bbf6", 4: "869fa2dc64d1af5b"}
 
 
 def _code(function) -> str:

@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from openprogram.host._platform.terminal import node_tool_cmd
+from openprogram.host._platform.terminal import is_terminal, node_tool_cmd
 from openprogram.host._platform.environment import (
     tui_child_requires_direct_stdio_inheritance,
     tui_worker_ready_timeout_seconds,
@@ -311,10 +311,7 @@ def _has_interactive_tui_stdio() -> bool:
     """
     from openprogram.interfaces.cli import application as _cli
 
-    try:
-        stdin_tty = bool(sys.stdin.isatty())
-    except (AttributeError, OSError, ValueError):
-        stdin_tty = False
+    stdin_tty = is_terminal(sys.stdin)
 
     try:
         stdout_tty = bool(sys.stdout.isatty())

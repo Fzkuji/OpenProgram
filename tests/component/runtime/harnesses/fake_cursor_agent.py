@@ -5,7 +5,7 @@ stream-json [--resume <id>] [--model <m>] [--force] <prompt>`` turns from a
 scenario (``FAKE_CURSOR_SCENARIO``: a list of turns, each a list of lines to
 write, ``{"sleep": s}`` to wait, ``{"exit": n, "stderr": "…"}`` to end there,
 ``{"signin": true}`` to show the screen a run without sign-in shows and
-wait). Each run is logged (``FAKE_CURSOR_LOG``: argv and folder), and each
+wait). Each run is logged (``FAKE_CURSOR_LOG``: argv, folder and PATH), and each
 chat is kept as ``cursor-agent`` keeps it, a ``store.db`` under
 ``$CURSOR_CONFIG_DIR/chats/<md5 of its folder>/<id>/``, so the app's reader
 reads it.
@@ -88,7 +88,7 @@ def _turn() -> list:
 
 def main(argv: list[str]) -> int:
     cwd = os.getcwd()
-    _log({"argv": argv, "cwd": cwd})
+    _log({"argv": argv, "cwd": cwd, "path": os.environ.get("PATH", "")})
     if argv[:1] in (["--version"], ["-v"]):
         print("2025.09.18-7ae6800")
         return 0

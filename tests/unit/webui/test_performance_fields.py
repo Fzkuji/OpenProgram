@@ -194,10 +194,10 @@ def test_the_report_names_the_owners_of_work_nobody_asked_for(tmp_path):
         {"owner": "mesh-sync", "count": 60, "ms": 900, "cpu_ms": 1200, "reasons": {"interval": 59, "signal": 1}},
         {"thread": "mesh-sync", "cpu_ms": 300}, {"thread": "visualizer", "cpu_ms": 600},
     ]
-    records = [{"t": 10, "kind": "background", **line} for line in lines]
-    records += [{"t": 10, "kind": "background_total", "ms": 600_000, "cpu_ms": 2400, "passes_cpu_ms": 1200, "rest_cpu_ms": 300}]
+    records = [{"t": 190_000, "kind": "background", **line} for line in lines]
+    records += [{"t": 190_000, "kind": "background_total", "ms": 600_000, "cpu_ms": 2400, "passes_cpu_ms": 1200, "rest_cpu_ms": 300}]
     (tmp_path / "performance.jsonl").write_text("".join(json.dumps(line) + "\n" for line in records), encoding="utf-8")
-    section = report(tmp_path, [], days=1, now=100).split("What the Worker did on its own, by owner\n")[1]
+    section = report(tmp_path, [], days=1, now=200_000).split("What the Worker did on its own, by owner\n")[1]
     rows = section.splitlines()
     assert rows[1].split() == ["0.25", "360", "25.00", "mesh-sync", "(interval", "59,", "signal", "1)"]
     assert rows[2].split() == ["0.10", "0", "-", "visualizer"]

@@ -46,6 +46,7 @@ METADATA = {
     "held_operations": lambda store: store.held_operations(SID),
     "invalidate_cache": lambda store: store.invalidate_cache(SID),
     "is_created": lambda store: store.is_created(SID),
+    "is_there": lambda store: store.is_there(SID),
     "list_sessions": lambda store: store.list_sessions(include_archived=True),
     "listed_session": lambda store: store.listed_session(SID),
     "merged_heads": lambda store: store.merged_heads(SID),

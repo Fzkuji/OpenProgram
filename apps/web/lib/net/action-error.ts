@@ -47,6 +47,19 @@ export function operationErrorNotice(
       retryable,
     };
   }
+  if (code === "conversation_not_converted" || code === "conversation_converting") {
+    const later = code === "conversation_converting";
+    return {
+      action,
+      code,
+      en: later ? "This conversation is still being converted. Try again in a moment."
+        : "This conversation is from an earlier version and could not be converted.",
+      zh: later ? "这条对话还在转换，请稍后再试。" : "这条对话来自早期版本，无法转换。",
+      requestId,
+      sessionId,
+      retryable,
+    };
+  }
   return {
     action,
     code,

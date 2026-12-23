@@ -454,11 +454,11 @@ def _rewire(agent_id: str) -> bool:
     """A connected agent written again, so the servers it is given now go in."""
     from openprogram.models.gateway import stash
     from openprogram.models.gateway.agents import engine
-    from openprogram.models.gateway.agents.lifecycle import options_for
+    from openprogram.models.gateway.agents.lifecycle import automatic_options
     record = stash.entry(agent_id)
     if record is None:
         return False
-    engine.connect(agent_id, dict(record.get("values") or {}), options=options_for(agent_id))
+    engine.connect(agent_id, dict(record.get("values") or {}), options=automatic_options(agent_id))
     return True
 
 

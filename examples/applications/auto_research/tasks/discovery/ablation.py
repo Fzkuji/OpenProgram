@@ -170,7 +170,7 @@ def budget_seconds(text: str) -> tuple[int, str]:
 
 
 def git(paper: Path, *args: str, check: bool = True) -> str:
-    done = subprocess.run(["git", "-C", str(paper), *args], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", str(paper), *args], capture_output=True, encoding="utf-8", errors="replace")
     if check and done.returncode != 0:
         raise ValueError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
     return done.stdout.strip()
@@ -192,8 +192,15 @@ def reference(paper: Path, lower: bool) -> dict:
 
 
 def show_file(paper: Path, commit: str, name: str) -> str | None:
-    done = subprocess.run(["git", "-C", str(paper), "show", f"{commit}:{name}"], capture_output=True, text=True)
-    return done.stdout if done.returncode == 0 else None
+    """The file as committed, line endings included, or None when the commit has none.
+    An ablation commits the whole file again, so text that is not UTF-8 is refused."""
+    done = subprocess.run(["git", "-C", str(paper), "show", f"{commit}:{name}"], capture_output=True)
+    if done.returncode != 0:
+        return None
+    try:
+        return done.stdout.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{name} is not UTF-8 text: {e}") from e
 
 
 def numbered(sources: dict[str, str]) -> str:
@@ -297,17 +304,19 @@ def check_split(reply, sources: dict[str, str]) -> tuple[list[dict], list[dict]]
 def apply_edit(text: str, p: dict, quote: str, replacement: str) -> tuple[str | None, str]:
     """The file with quote replaced, or the reason it cannot be: the quote must occur
     exactly once and lie within the component's lines, and the result must differ (and
-    parse, for Python)."""
+    parse, for Python). The edit takes the line endings of the component."""
     if not quote.strip():
         return None, "quote is empty"
+    lines = text.splitlines(keepends=True)
+    ending = "\r\n" if lines[p["start"] - 1].endswith("\r\n") else "\n"
+    quote, replacement = (s.replace("\r\n", "\n").replace("\n", ending) for s in (quote, replacement))
     count = text.count(quote)
     if count != 1:
         return None, f"quote occurs {count} times in {p['file']}; it must occur exactly once"
-    lines = text.splitlines(keepends=True)
     first = sum(len(x) for x in lines[:p["start"] - 1])
     last = sum(len(x) for x in lines[:p["end"]])
     at = text.index(quote)
-    if at < first or at + len(quote.rstrip("\n")) > last:
+    if at < first or at + len(quote.rstrip("\r\n")) > last:
         return None, f"quote is not inside lines {p['start']}-{p['end']} of {p['file']}"
     if quote == replacement:
         return None, "replacement is the same as the quote"
@@ -380,7 +389,7 @@ def ablate_one(paper: Path, p: dict, sources: dict[str, str], ref: dict, values:
     branch = branch_name(p["name"], taken)
     tree = work / p["name"]
     git(paper, "worktree", "add", "-q", "-b", branch, str(tree), ref["commit"])
-    (tree / p["file"]).write_text(edited, encoding="utf-8")
+    (tree / p["file"]).write_bytes(edited.encode("utf-8"))
     who = [] if git(tree, "config", "user.email", check=False) else IDENTITY
     git(tree, *who, "commit", "-q", "-m", f"ablation: {p['name']}", "--", p["file"])
     commit = git(tree, "rev-parse", "--short=12", "HEAD")

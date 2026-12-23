@@ -26,6 +26,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host import runtime_facts
+from openprogram.host._platform.filesystem import register_web_media_types
 
 
 class _HostModule:
@@ -44,8 +45,8 @@ loader = _HostModule("loader")
 state = _HostModule("state")
 
 
-# Application windows ship their own fonts (font-src 'self'); not every system maps the type.
-mimetypes.add_type("font/woff2", ".woff2")
+# Application windows ship their own scripts, styles and fonts.
+register_web_media_types()
 
 logger = logging.getLogger(__name__)
 
@@ -336,14 +337,12 @@ def register(app):
     async def open_export(body: dict):
         """Launch an export this worker wrote; no other path."""
         async def apply():
-            import subprocess
             from openprogram.host._platform import file_manager
             path = str(body.get("path") or "")
             if path not in exported:
                 raise FileNotFoundError("not an export of this session")
             try:
-                cmd = file_manager.open_command(path)
-                await asyncio.to_thread(subprocess.Popen, cmd)
+                await asyncio.to_thread(file_manager.open_application, path)
             except file_manager.NoFileManager as exc:
                 raise ValueError(str(exc)) from None
             except OSError as exc:

@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.host.backend import docker as _docker
 from openprogram.host.machines import here, kinds
 from openprogram.host.machines.kinds import Kind, KindError
@@ -318,7 +319,7 @@ def _write_secrets(machine_id: str, values: dict[str, str]) -> None:
         with contextlib.suppress(OSError):
             path.unlink()
         return
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     data = json.dumps(values).encode("utf-8")
     _private_atomic_write(path, lambda handle: handle.write(data), root=path.parent)
 

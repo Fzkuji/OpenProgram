@@ -9,14 +9,33 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from openprogram.host._platform.command_shell import host_shell, msys_path
 from scripts.benchmarks.harbor_agent import commands
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+def _find_bash() -> str | None:
+    """bash on the PATH; on Windows Git Bash, as a bash there can also be the one that starts WSL."""
+    if sys.platform != "win32":
+        return shutil.which("bash")
+    shell = host_shell()
+    return shell.path if shell.kind == "git-bash" else None
+
+
+BASH = _find_bash()
+pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
+
+
+def _in_shell(path: Path) -> str:
+    """``path`` as bash names it: a drive letter's colon marks a remote host for tar."""
+    return msys_path(str(path)) if sys.platform == "win32" else str(path)
+
 
 FAKE_CLI = """#!/bin/sh
 printf '%s\\n' "$@" > "$FAKE_RECORD/argv"
@@ -61,7 +80,7 @@ def _env(sandbox, **env: str) -> dict[str, str]:
 
 def _bash(command: str, *, cwd: Path, sandbox, **env: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", "-c", f"set -o pipefail; {command}"],
+        [BASH, "-c", f"set -o pipefail; {command}"],
         cwd=cwd, capture_output=True, text=True, timeout=30, env=_env(sandbox, **env),
     )
 
@@ -129,7 +148,7 @@ def test_stop_after_harbor_timeout_lets_openprogram_write_its_summary(sandbox):
     sends OpenProgram SIGTERM and waits for it."""
     usage = sandbox["logs"] / "openprogram-usage.json"
     running = subprocess.Popen(
-        ["bash", "-c", f"set -o pipefail; {_command(sandbox)}"], cwd=sandbox["work"],
+        [BASH, "-c", f"set -o pipefail; {_command(sandbox)}"], cwd=sandbox["work"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env=_env(sandbox, FAKE_SLOW=str(usage)),
     )
@@ -173,7 +192,7 @@ def test_a_missing_transcript_is_rebuilt_from_the_state(sandbox):
     transcript = sandbox["logs"] / commands.TRANSCRIPT_FILE_NAME
     assert '"rebuilt": true' in transcript.read_text()
     assert (sandbox["record"] / "argv").read_text().split() == [
-        "transcript", "--output", str(transcript)]
+        "transcript", "--output", f"{sandbox['logs']}/{commands.TRANSCRIPT_FILE_NAME}"]
 
 
 def test_a_transcript_the_run_wrote_is_kept(sandbox):
@@ -213,20 +232,21 @@ def test_a_bundle_installs_offline_and_replaces_an_earlier_install(sandbox, tmp_
     stale.write_text("from an earlier install")
     bundle = _bundle(tmp_path, "9.9.9")
 
-    result = _bash(commands.bundle_install_command(bundle, dest=dest),
+    result = _bash(commands.bundle_install_command(_in_shell(bundle), dest=_in_shell(dest)),
                    cwd=sandbox["work"], sandbox=sandbox)
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "openprogram 9.9.9"
     assert not stale.exists() and not bundle.exists()
     exe = dest / "installed-agent" / "openprogram" / "bin" / "openprogram"
-    assert exe.stat().st_mode & 0o055 == 0o055  # readable and runnable by the agent user
+    if sys.platform != "win32":  # no such permission bits there
+        assert exe.stat().st_mode & 0o055 == 0o055  # readable and runnable by the agent user
 
 
 def test_a_broken_bundle_fails_the_install(sandbox, tmp_path):
     bundle = tmp_path / "bundle.tar.gz"
     bundle.write_bytes(b"not a tarball")
-    result = _bash(commands.bundle_install_command(bundle, dest=tmp_path / "root"),
+    result = _bash(commands.bundle_install_command(_in_shell(bundle), dest=_in_shell(tmp_path / "root")),
                    cwd=sandbox["work"], sandbox=sandbox)
     assert result.returncode != 0
 
@@ -268,7 +288,7 @@ def test_finish_after_the_run_was_killed_outright(sandbox):
     transcript; its state is still copied out and the credential removed."""
     state = _state(sandbox)
     running = subprocess.Popen(
-        ["bash", "-c", f"set -o pipefail; {_command(sandbox)}"], cwd=sandbox["work"],
+        [BASH, "-c", f"set -o pipefail; {_command(sandbox)}"], cwd=sandbox["work"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env=_env(sandbox, FAKE_SLOW=str(sandbox["record"] / "never-written")),
     )
@@ -277,7 +297,8 @@ def test_finish_after_the_run_was_killed_outright(sandbox):
         deadline = time.monotonic() + 10
         while not pid_file.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        os.kill(int(pid_file.read_text().strip()), 9)
+        # By bash: the number is its own in Git Bash, not the one Windows gives the process.
+        subprocess.run([BASH, "-c", f"kill -KILL {pid_file.read_text().strip()}"], check=True, timeout=30)
         assert running.wait(timeout=10) == 137
 
         result = _bash(commands.finish_command(logs_dir=str(sandbox["logs"])),
@@ -313,10 +334,13 @@ def test_finish_finds_the_credential_of_a_named_profile(sandbox):
 
 def test_finish_fails_when_a_credential_is_left(sandbox):
     state = _state(sandbox)
-    (state / "auth").chmod(0o500)  # rm cannot empty it
+    # rm cannot empty it: no write permission, or on Windows a file another program has open.
+    held = open(state / "auth/deepseek/default.json") if sys.platform == "win32" else nullcontext()
+    (state / "auth").chmod(0o500)
     try:
-        result = _bash(commands.finish_command(logs_dir=str(sandbox["logs"])),
-                       cwd=sandbox["work"], sandbox=sandbox)
+        with held:
+            result = _bash(commands.finish_command(logs_dir=str(sandbox["logs"])),
+                           cwd=sandbox["work"], sandbox=sandbox)
     finally:
         (state / "auth").chmod(0o700)
 

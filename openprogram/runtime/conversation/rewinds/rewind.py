@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import logging
 import hashlib
+import os
 import uuid
 from collections.abc import Iterable
 from typing import Any
 
+from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.store.session.reading.parts import fact_of
 from openprogram.state.store.session.rewind_recovery import recover_session_rewinds
 from openprogram.state.store.snapshot.checkpoint.garbage_collection import (
@@ -14,14 +16,19 @@ from openprogram.state.store.snapshot.checkpoint.garbage_collection import (
     evicted_turns,
     turn_directories,
 )
-from openprogram.state.store.snapshot.checkpoint.paths import session_backup_root
+from openprogram.state.store.snapshot.checkpoint.paths import (
+    first_spelling,
+    names_one_file,
+    one_row_per_file,
+    session_backup_root,
+)
 from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import PromptCheckpoints
 from openprogram.state.store.snapshot.checkpoint.restore_plan import (
     build_restore_plan,
     first_writes,
     writes_by_other_prompts,
 )
-from openprogram.state.store.snapshot.checkpoint.store import with_provenance
+from openprogram.state.store.snapshot.checkpoint.store import content_key, folder_root, pair_moves, with_provenance
 
 from .history_ownership import unattributed_records
 from .rewind_marks import forget_read_baselines, rewind_meta_updates
@@ -273,7 +280,23 @@ def _build_plan(
     seen_changed = {
         path: target for path, target in (targets or {}).items() if target.pop("observed", False)
     }
+    moved = {path: target.pop("moved_from") for path, target in (targets or {}).items() if "moved_from" in target}
+    last_copies = {path for path, target in (targets or {}).items() if target.pop("only_copy", False)}
+    # An edit tool's copy of a file that a command then overwrote: that file is not put back
+    # unasked, so until then the copy is not taken away unasked either.
+    waiting: set[str] = set()
+    while more := {path for path, source in moved.items() if path not in seen_changed and source in seen_changed
+                   and (source in waiting or _stands_changed(journal, source, targets[source]))}:
+        waiting |= more
+        seen_changed |= {path: targets[path] for path in more}
     selected = set(restore_observed) & set(seen_changed)
+    # A file goes away under its new path only together with the return of the one it was,
+    # and that one may take the place of a third.
+    going = selected | (set(targets or {}) - set(seen_changed))
+    while more := ({source for path, source in moved.items() if path in going and source in seen_changed}
+                   | {path for path in waiting if moved[path] in going}) - selected:
+        selected |= more
+        going |= more
     left_alone = {path: target for path, target in seen_changed.items() if path not in selected}
     targets = targets if targets is None else {
         path: target for path, target in targets.items() if path not in left_alone
@@ -301,6 +324,22 @@ def _build_plan(
     gap_reasons, unsaved = PromptCheckpoints(session_dir).shell_gaps(
         [node.id for node in suffix if node.role == "user"],
     )
+    known = set(targets or {}) | set(seen_changed)
+    spelled = first_spelling(known)
+    unsaved = sorted({spelled(path) for path in unsaved})
+    for row in rows + observed:
+        if row["path"] in last_copies and row["action"] != "skip":
+            _keep_only_copy(row)
+    _link_moved(rows + observed, moved, journal, known=known)
+    # Records made before a command's record named the earlier path can hold the
+    # new names of a large renamed folder, and the old ones only as not saved.
+    lost = {os.path.basename(path) for path in unsaved
+            if path not in known and not os.path.lexists(filesystem_path(path))}
+    for row in rows + observed:
+        path = row["path"]
+        if (row["action"] == "delete" and path in seen_changed and path not in moved
+                and os.path.basename(path) in lost):
+            _keep_only_copy(row)
     observed += [
         {"path": path, "action": "skip", "reason": "no_backup",
          "additions": 0, "deletions": 0, "turn_ids": []}
@@ -357,6 +396,119 @@ def _build_plan(
     }
 
 
+def _stands_changed(journal, path: str, target: dict) -> bool:
+    """Whether a file is there and is not what a rewind brings back at its path."""
+    now = journal._inspect_state(path)
+    return now.get("kind") != "absent" and not journal._state_matches(now, target)
+
+
+def _one_file_now(first: str, second: str) -> bool:
+    try:
+        return os.path.samefile(filesystem_path(first), filesystem_path(second))
+    except OSError:
+        return False
+
+
+def _link_moved(rows: list[dict], moved: dict[str, str], journal, *, known: set[str]) -> None:
+    """Say on the row that deletes or overwrites a moved file which path it goes back to.
+
+    ``restores`` names that path. When the file cannot come back there, the row
+    becomes ``only_copy``: without it the content would be nowhere. Then a file
+    that was to go back to the path of that row cannot either, and so on.
+    """
+    by_path = {row["path"]: row for row in rows}
+    settled = False
+    while not settled:
+        settled = True
+        for path, source in moved.items():
+            row, back = by_path.get(path), by_path.get(source)
+            if row is None or row["action"] == "skip":
+                continue
+            if back is not None and back["action"] == "restore":
+                row["restores"] = source
+            elif back is not None or _one_file_now(source, path) or (
+                source not in known
+                and journal._inspect_state(source).get("digest") != journal._inspect_state(path).get("digest")
+            ):
+                _keep_only_copy(row)
+                settled = False
+
+
+def _keep_only_copy(row: dict) -> None:
+    row.pop("restores", None)
+    row.update(action="skip", reason="only_copy", additions=0, deletions=0)
+
+
+def _mark_moved(records: list[tuple[str, dict]], targets: dict[str, dict], spelled, *,
+                foreign: set[str], unsaved: set[str]) -> None:
+    """Note on each target that is a moved or copied earlier file, or may be one, what the plan has to know.
+
+    ``moved_from`` is the path the file has at the prompt. The record of a
+    command says which file it moved. Older records do not, and an edit tool
+    can write what a command deletes elsewhere, so equal contents count too. A
+    file that was made after the prompt and then moved is new.
+
+    What is known of a file's earlier paths holds for it too: somebody else
+    wrote there (``foreign``), or its content came from a place that is not
+    known (``moved_in``) or was not saved (``unsaved``).
+    """
+    recorded: dict[str, str] = {}
+    first_after: dict[str, dict] = {}
+    last: dict[str, dict] = {}
+    for _turn, row in records:
+        path = row.get("path")
+        if not path:
+            continue
+        if row.get("moved_from"):
+            recorded[path] = spelled(row["moved_from"])
+        first_after.setdefault(path, row.get("after") or {})
+        last[path] = row
+    absent = lambda path: (targets.get(path) or {}).get("kind") == "absent"
+    returns = {path: content_key(targets.get(path)) for path in last}
+    held = {path: content_key(row.get("after")) for path, row in last.items()}
+    leaving = [path for path, row in last.items()
+               if (row.get("after") or {}).get("kind") == "regular" and (absent(path) or held[path] != returns[path])]
+    gone = {path: content_key(row.get("before")) for path, row in last.items()
+            if (row.get("after") or {}).get("kind") == "absent" and not absent(path)}
+    # The path that gets this very content back is the right one; the one it left last may get another.
+    same = pair_moves({path: held[path] for path in leaving}, gone) | pair_moves(
+        {path: held[path] for path in leaving},
+        {path: key for path, key in returns.items() if held[path] != key},
+    )
+    moves = same | pair_moves({path: content_key(first_after[path]) for path in leaving}, gone) | recorded
+    left: dict[str, set[str]] = {}
+    for _turn, row in records:
+        for state in (row.get("before"), row.get("found")) if row.get("path") else ():
+            if (key := content_key(state)) and key != content_key(row.get("after")):
+                left.setdefault(key, set()).add(row["path"])
+    earlier: dict[str, set[str]] = {}
+    for _turn, row in records:
+        if row.get("path"):
+            earlier.setdefault(row["path"], set()).update(
+                left.get(content_key(row.get("after")), ()), [spelled(row["moved_from"])] if row.get("moved_from") else ())
+    nowhere_else = {path for path in unsaved if absent(path)} | {
+        row["path"] for _turn, row in records if row.get("path") and row.get("moved_in")}
+    for path in leaving:
+        origins, ahead = set(), {path}
+        while ahead:
+            origins |= ahead
+            ahead = {source for each in ahead for source in earlier.get(each, ())} - origins
+        if foreign.intersection(origins):
+            targets[path]["changed_since_edit"] = True
+        if nowhere_else.intersection(origins):
+            targets[path]["only_copy"] = True
+        source, passed = moves.get(path), {path}
+        while source is not None and absent(source) and source not in passed:
+            passed.add(source)
+            source = moves.get(source)
+        if source in passed:
+            source = None
+        if source is None or returns.get(source) != held[path]:
+            source = same.get(path, source)  # Another file has since passed through the recorded path.
+        if source is not None:
+            targets[path]["moved_from"] = source
+
+
 def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
     """Target states for a suffix: ``(states, turn ids by path, gap, kind)``."""
     user_ids = [node.id for node in reversed(suffix) if node.role == "user"]
@@ -367,16 +519,27 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
             return None, {}, "journal_gap", "prompt"
         origin = provenance.get("turn_mutations") or {}
         recorded = set(journal.with_history(turn_ids))
-        records = [(turn, with_provenance(row)) for turn in reversed(turn_ids)
-                   for row in ((journal.list_file_history(turn) if turn in recorded else None) or origin.get(turn, []))]
+        records = [(turn, row) for turn in reversed(turn_ids)
+                   for row in one_row_per_file([with_provenance(row) for row in (
+                       (journal.list_file_history(turn) if turn in recorded else None) or origin.get(turn, []))])]
         records.sort(key=lambda item: item[1].get("mutation_sequence") or 0)
+        # A file whose name changed only in case between turns has one path here.
+        spelled = first_spelling(row["path"] for _, row in records if row.get("path"))
+        records = [(turn, {**row, "path": spelled(row["path"])} if row.get("path") else row)
+                   for turn, row in records]
+        states = {spelled(path): state for path, state in states.items()}
         latest, by_path, changed, observed = {}, {}, set(), set()
+        folder_modes: dict[str, dict[str, str]] = {}
         first_before: dict[str, tuple[str, dict]] = {}
+        roots: dict[str, str] = {}
         for turn, row in records:
             path = row.get("path")
             if not path:
                 continue
             by_path.setdefault(path, []).append(turn)
+            if root := folder_root(row):
+                roots[path] = root
+            folder_modes[path] = {**(row.get("folder_modes") or {}), **folder_modes.get(path, {})}
             before, after = row.get("before") or {}, row.get("after") or {}
             first_before.setdefault(path, (turn, before))
             if row.get("recoverability") == "observed":
@@ -386,22 +549,27 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
             if after.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}:
                 changed.add(path)
             latest[path] = after
+        foreign = set(changed)
         for path, after in latest.items():
             if not journal._state_matches(journal._inspect_state(path), after):
                 changed.add(path)
         # Another branch's turns, or a scheduled run's, may have written the
         # same files: go back only as far as their work, and leave a file
         # alone when their write sits on top of this range's own edits.
-        others = writes_by_other_prompts(
+        others: dict[str, int] = {}
+        for path, sequence in writes_by_other_prompts(
             journal, user_ids, turn_ids, index.hidden,
-        )
-        others = {path: sequence for path, sequence in others.items() if path in latest}
+        ).items():
+            path = spelled(path)
+            if path in latest:
+                others[path] = max(others.get(path, 0), sequence)
         if others:
             beside, overwritten = PromptCheckpoints(session_dir).beside_other_prompts(
                 user_ids, first_writes([row for _, row in records]), others,
             )
             states.update(beside)
             changed |= overwritten
+            foreign |= overwritten
             # Between this range's own edits that write is a known conflict.
             observed -= overwritten & {row.get("path") for _, row in records if row.get("recorded_by") == "tool"}
         for path, (turn, before) in first_before.items():
@@ -420,8 +588,12 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         # recorded writes authorize restoring a path, including copied turns.
         targets = {path: {**states.get(path, {"kind": "unavailable"}),
                           "changed_since_edit": path in changed,
-                          "observed": path in observed}
+                          "observed": path in observed,
+                          "root": roots.get(path),
+                          "folder_modes": folder_modes[path]}
                    for path in latest}
+        _, unsaved = PromptCheckpoints(session_dir).shell_gaps(user_ids)
+        _mark_moved(records, targets, spelled, foreign=foreign, unsaved=set(map(spelled, unsaved)))
         if _write_tool_turns(index, turn_ids) - {turn for turn, _ in records}:
             return None, {}, "journal_gap", "prompt"
         return targets, by_path, None, "prompt"
@@ -439,6 +611,7 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
                 **action["target"],
                 "captured_sequence": _before_first_write(journal, action),
                 "changed_since_edit": action["path"] in changed,
+                "root": _recorded_root(journal, action),
             }
             for action in folded.get("actions", [])
         } | {
@@ -456,10 +629,18 @@ def _before_first_write(journal, action: dict) -> int:
         mutation["mutation_sequence"]
         for turn_id in action.get("turn_ids", [])
         for mutation in journal.list_mutations(turn_id)
-        if mutation.get("path") == action["path"]
+        if names_one_file(str(mutation.get("path") or ""), action["path"])
         and isinstance(mutation.get("mutation_sequence"), int)
     ]
     return min(sequences, default=1) - 1
+
+
+def _recorded_root(journal, action: dict) -> str | None:
+    """The folder below which the folders of a folded action's file may be made again."""
+    return next((
+        root for turn_id in reversed(action.get("turn_ids", [])) for mutation in journal.list_mutations(turn_id)
+        if names_one_file(str(mutation.get("path") or ""), action["path"]) and (root := folder_root(mutation))
+    ), None)
 
 
 def _operation_response(

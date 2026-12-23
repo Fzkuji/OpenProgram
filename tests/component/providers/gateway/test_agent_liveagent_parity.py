@@ -22,6 +22,7 @@ def quiet(home, monkeypatch):
 def _running(monkeypatch, on: bool) -> None:
     from openprogram.models.gateway.agents import running
     monkeypatch.setattr(running, "any_running", lambda *patterns: on)
+    monkeypatch.setattr(running, "win_pids", lambda *exes: [7] if on else [], raising=False)
 
 
 def test_refused_while_it_runs_but_synced(quiet, monkeypatch) -> None:

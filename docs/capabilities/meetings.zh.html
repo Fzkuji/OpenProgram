@@ -37,7 +37,7 @@
 <thead class="sr"><tr><th scope="col">需要</th><th scope="col">原因</th></tr></thead>
 <tbody>
 <tr><th scope="row">macOS 13 或更高版本上的 OpenProgram</th><td>通过 ScreenCaptureKit 录制电脑声音。其他系统只录麦克风。</td></tr>
-<tr><th scope="row"><code translate="no">ffmpeg</code></th><td>转换音频用于识别。<code translate="no">brew install ffmpeg</code> 或用包管理器，然后重启。缺失时窗口会提示。</td></tr>
+<tr><th scope="row"><code translate="no">ffmpeg</code></th><td>转换音频用于识别。macOS 用 <code translate="no">brew install ffmpeg</code>，Windows 用 <code translate="no">winget install Gyan.FFmpeg</code>，或用包管理器，然后重启。缺失时窗口会提示。</td></tr>
 <tr><th scope="row">语音引擎</th><td>在<strong>设置 → 语音</strong>中选择，与<a href="../interfaces/voice-input.zh.html">语音输入</a>共用：OpenAI 或 Groq（需 API key），或本地 whisper.cpp</td></tr>
 <tr><th scope="row">聊天模型</th><td>默认 Agent 写摘要，使用新对话的模型</td></tr>
 <tr><th scope="row">可选：<code translate="no">meetings</code> extra</th><td>区分其他说话人，见<a href="#who-said-what">谁说了什么</a></td></tr>

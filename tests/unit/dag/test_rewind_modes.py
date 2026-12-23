@@ -16,6 +16,7 @@ from openprogram.state.store.snapshot.checkpoint import (
     PromptCheckpoints,
     gc_evict_old,
 )
+from openprogram.state.store.snapshot.checkpoint import store as checkpoint_store
 from openprogram.state.store.snapshot.checkpoint.paths import session_backup_root
 
 
@@ -514,18 +515,18 @@ class _Crash(BaseException):
     """Stands in for the process dying: nothing after it runs."""
 
 
-def _crash_at_link(monkeypatch, *, after: int = 0):
-    real = os.link
+def _crash_at_publication(monkeypatch, *, after: int = 0):
+    real = checkpoint_store.publish_new_file
     calls = {"count": 0}
 
-    def link(*args, **kwargs):
+    def publish(*args, **kwargs):
         if calls["count"] >= after:
             raise _Crash()
         calls["count"] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(os, "link", link)
-    return lambda: monkeypatch.setattr(os, "link", real)
+    monkeypatch.setattr(checkpoint_store, "publish_new_file", publish)
+    return lambda: monkeypatch.setattr(checkpoint_store, "publish_new_file", real)
 
 
 def _hang_on_crash(sid, msg, mode):
@@ -537,7 +538,7 @@ def _hang_on_crash(sid, msg, mode):
 
 def test_recovery_puts_back_a_file_moved_aside_by_a_crash(seeded, store, monkeypatch):
     session, a = seeded
-    restore = _crash_at_link(monkeypatch)
+    restore = _crash_at_publication(monkeypatch)
     plan = _hang_on_crash("s", "u1", "code_and_conversation")
     restore()
     assert not a.exists()
@@ -552,7 +553,7 @@ def test_recovery_rolls_back_every_file_of_a_half_applied_rewind(store, tmp_path
     first.write_text("a0"), second.write_text("b0")
     session = Session(store, "s")
     session.turn_edits((first, "a1"), (second, "b1"))
-    restore = _crash_at_link(monkeypatch, after=1)
+    restore = _crash_at_publication(monkeypatch, after=1)
     _hang_on_crash("s", "u1", "code_and_conversation")
     restore()
     assert recover_session_rewinds("s", store=store)[0]["status"] == "rolled_back"
@@ -562,7 +563,7 @@ def test_recovery_rolls_back_every_file_of_a_half_applied_rewind(store, tmp_path
 
 def test_rolling_back_a_code_only_rewind_leaves_no_note(seeded, store, monkeypatch):
     session, a = seeded
-    restore = _crash_at_link(monkeypatch)
+    restore = _crash_at_publication(monkeypatch)
     _hang_on_crash("s", "u1", "code")
     restore()
     results = recover_session_rewinds("s", store=store)

@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import context_cap
-from .base import Agent, Field, Live, Wiring, find_tool
+from .base import Agent, Field, Live, Wiring, find_tool, tool_env
 
 #: Dim's own name for the provider it ships for a local gateway.
 PROVIDER = "magpie"
@@ -195,11 +195,12 @@ def _open_daemon(folder: Path, start: bool) -> socket.socket:
     binary = find_tool("dima")
     if not binary:
         raise DimAway("Dim's daemon isn't running: dima isn't installed")
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
         # any dima command starts the daemon; this one lists the provider's
         # models and changes nothing
-        subprocess.run([binary, "models", PROVIDER], env={**os.environ, "DIMCODE_HOME": str(folder)},
-                       capture_output=True, timeout=60, check=True)
+        run_with_deadline([binary, "models", PROVIDER], env=tool_env(DIMCODE_HOME=str(folder)),
+                          timeout=60, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         raise DimAway(f"Dim's daemon isn't running: dima models: {exc}") from exc
     end = time.monotonic() + 10
@@ -493,10 +494,10 @@ def run(args: list[str]) -> int:
     return run_launch(starting(), args)
 
 
-def env_lines() -> list[str]:
-    """``openprogram dim env``, for PowerShell's function."""
+def env_lines(escaped: bool = False) -> list[str]:
+    """``openprogram dim env [--escaped]``, for PowerShell's function."""
     from .shellfn import launch_env_lines
-    return launch_env_lines(starting())
+    return launch_env_lines(starting(), escaped)
 
 
 def function(kind: str, prog: list[str]) -> str:

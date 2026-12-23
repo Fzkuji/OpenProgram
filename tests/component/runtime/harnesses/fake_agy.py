@@ -23,7 +23,8 @@ def main(argv: list[str]) -> int:
     home = Path(os.environ["FAKE_AGY_HOME"])
     log = Path(os.environ["FAKE_AGY_LOG"])
     with open(log, "a") as fh:
-        fh.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "pid": os.getpid()}) + "\n")
+        fh.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "pid": os.getpid(),
+                             "path": os.environ.get("PATH", "")}) + "\n")
     if argv[:1] == ["models"]:
         print("Available models:\n* gemini-3-flash  Gemini 3 Flash (default)\n  gemini-3-flash-lite\n  gemini-3-pro")
         return 0

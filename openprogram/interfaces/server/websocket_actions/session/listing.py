@@ -107,6 +107,8 @@ def _format_session_row(
         "project": project_name(sid),
         # Being answered in its own app now (the Claude app, Codex): what it is doing.
         "app_activity": app_activity_fn(sid),
+        # One of an earlier version that could not be brought into the present form: why.
+        **({"not_converted": row.get("old_form_reason") or "unknown"} if row.get("old_form") == "refused" else {}),
     }
 
 

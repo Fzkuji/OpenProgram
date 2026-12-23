@@ -110,6 +110,8 @@ def _session_meta(db: Any, session_id: str) -> dict[str, Any] | None:
 
 def _fast_session_meta(db: Any, session_id: str, row: dict[str, Any]) -> dict[str, Any]:
     """Read lightweight session metadata without cold-opening ``nodes.jsonl``, falling back to ``row``."""
+    if row.get("old_form"):
+        return row      # it is not converted yet, and a list does not make it so
     loaded = _session_meta(db, session_id)
     return loaded if isinstance(loaded, dict) else row
 

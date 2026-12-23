@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 from urllib.parse import quote
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.processes import windows_listening_programs
 from openprogram.state import mesh_state as _mesh_state
 from openprogram.state.backend_adapter import (
     distributed_coordination_enabled,
@@ -1604,7 +1605,7 @@ def collect_local_runtime_snapshot() -> dict[str, Any]:
 def collect_listening_ports(store: MeshStateStore | None = None) -> list[dict[str, Any]]:
     """The ports developer servers listen on here now, tunnelled ones first.
 
-    Runs ``lsof``, so only for somebody who asked: a peer
+    Runs ``lsof``, or ``netstat`` on Windows, so only for somebody who asked: a peer
     (``/api/mesh/continuity/ports``) or a page of this computer.
     """
     ports: list[dict[str, Any]] = []
@@ -1620,7 +1621,11 @@ def collect_listening_ports(store: MeshStateStore | None = None) -> list[dict[st
         for tun in (store or get_mesh_state_store()).list_port_tunnels(active_only=True):
             add(tun.get("remote_port") or tun.get("local_port"), str(tun.get("label") or "tunnel"),
                 str(tun.get("protocol") or "http"))
-    if sys.platform != "win32" and shutil.which("lsof"):
+    if sys.platform == "win32":
+        with contextlib.suppress(OSError):
+            for port, program in windows_listening_programs():
+                add(port, program[:40], "http")
+    elif shutil.which("lsof"):
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             # Its exit status is 1 whenever one process may not be read; what it printed still holds.
             listing = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],

@@ -29,6 +29,7 @@ from . import pointer as pointers
 from . import store as sealed
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.host._platform import filesystem
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 NUMBERS_FILE = "version-numbers.json"
 SEEN_FILE = "notices-seen.json"
@@ -238,8 +239,8 @@ def _on_local_line(layout: Layout) -> set[str] | None:
         if cached is not None and cached[0] == stamp:
             return set(cached[1]) if cached[1] is not None else None
     try:
-        result = subprocess.run(["git", "-C", str(layout.repo), "rev-list", "refs/heads/local"],
-                                capture_output=True, text=True, timeout=30)
+        result = run_with_deadline(["git", "-C", str(layout.repo), "rev-list", "refs/heads/local"],
+                                   encoding="utf-8", errors="replace", text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
     commits = set(result.stdout.split()) if result.returncode == 0 else None

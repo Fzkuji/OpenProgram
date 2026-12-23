@@ -9,6 +9,8 @@ a patch is undone, the modules loaded or added to since get the original too.
 """
 from __future__ import annotations
 
+from itertools import zip_longest
+from operator import attrgetter
 import sys
 from typing import Any
 
@@ -22,10 +24,24 @@ _setattr = MonkeyPatch.setattr
 _delattr = MonkeyPatch.delattr
 
 
-def _loaded() -> dict[str, int]:
-    """The product's modules, each with how many names it has."""
-    return {name: len(getattr(module, "__dict__", ())) for name, module in list(sys.modules.items())
-            if name.startswith("openprogram")}
+#: Every name seen in ``sys.modules``, and the product's among them. Around each patch all modules
+#: are looked at, up to 5,000 of them, so only the new ones are looked at one by one.
+_seen: set[str] = set()
+_product: list[str] = []
+_names_of = attrgetter("__dict__")
+
+
+def _loaded() -> list[int]:
+    """How many names each of the product's modules has, in the order of ``_product``."""
+    new = sys.modules.keys() - _seen
+    if new:
+        _seen.update(new)
+        _product.extend(name for name in new if name.startswith("openprogram"))
+    modules = map(sys.modules.get, _product)
+    try:
+        return list(map(len, map(_names_of, modules)))
+    except AttributeError:  # one was taken out, or something else stands in for it
+        return [len(getattr(sys.modules.get(name), "__dict__", ())) for name in _product]
 
 
 def _setattr_noting(patch: MonkeyPatch, *args: Any, **kwargs: Any) -> None:
@@ -65,7 +81,9 @@ def _stand_ins(patch: MonkeyPatch) -> dict[int, tuple[Any, Any]]:
 
 def _undo_everywhere(patch: MonkeyPatch) -> None:
     # Without patches of attributes there is nothing to look for.
-    loaded = [name for name, size in _loaded().items() if patch._loaded_before.get(name) != size] if patch._setattr else []
+    loaded = []
+    if patch._setattr and (now := _loaded()) != patch._loaded_before:
+        loaded = [name for name, size, before in zip_longest(_product, now, patch._loaded_before) if size != before]
     found = _stand_ins(patch) if loaded else {}
     _undo(patch)
     if not found:

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..markdown.parser import read_topic_text
 from . import filing
 from .guidance import repair_guidance
 from .workspace import MemoryWorkspace
@@ -196,7 +197,7 @@ def management_tools(
             path, _ = _path(raw)
             if not path.is_file():
                 raise ValueError(f"file does not exist: {path}")
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = read_topic_text(path, lossy=True)
             return text[:200_000] + ("\n[truncated]" if len(text) > 200_000 else "")
 
         def operation() -> str:
@@ -269,7 +270,7 @@ def management_tools(
             if several is None:
                 path, relative = _path(arguments.get("file_path"), writable=True)
                 path.write_text(
-                    replaced(path.read_text(encoding="utf-8"), arguments, ""),
+                    replaced(read_topic_text(path), arguments, ""),
                     encoding="utf-8",
                 )
                 return _checked(relative, f"Edited {relative.as_posix()}")
@@ -288,7 +289,7 @@ def management_tools(
                 raw = edit.get("file_path") or arguments.get("file_path")
                 path, relative = _path(raw, writable=True)
                 if path not in texts:
-                    texts[path] = path.read_text(encoding="utf-8")
+                    texts[path] = read_topic_text(path)
                     names[path] = relative
                 texts[path] = replaced(texts[path], edit, f"edit {number} ({relative.as_posix()}): ")
             for path, text in texts.items():
@@ -454,9 +455,7 @@ def management_tools(
                     continue
                 try:
                     relative = path.resolve().relative_to(workspace.stage_dir.resolve())
-                    lines = path.read_text(
-                        encoding="utf-8", errors="replace",
-                    ).splitlines()
+                    lines = read_topic_text(path, lossy=True).splitlines()
                 except (OSError, ValueError):
                     continue
                 for number, line in enumerate(lines, 1):

@@ -319,6 +319,11 @@ jobs:
           tests/component/store/file_history/test_long_windows_paths.py
           tests/component/programs/tools/test_command_sessions_windows.py
           tests/component/agent/security/test_find_delete_windows.py
+          tests/component/agent/security/test_trash_long_paths.py
+          tests/component/agent/security/test_trash_entries.py
+          tests/component/operations/test_mesh_sync_refused_names.py
+          tests/unit/store/file_history/test_shadow_git.py
+          tests/component/store/file_history/test_shadow_git_stdin.py
           tests/component/providers/gateway/test_codex_without_a_shell_profile.py
           tests/unit/store/record
           tests/component/store/record/test_record_costs.py

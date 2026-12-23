@@ -23,6 +23,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { HoverTip } from "@/components/ui/tooltip";
 import { formatBytes } from "@/lib/files/archive";
+import { folderName } from "@/lib/files/prose-file-paths";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { harnessSessionUrl } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
@@ -79,10 +80,6 @@ export const ICON: Record<string, string> = { claude_code: "anthropic", codex: "
 const SHOWN = 20;
 
 export const sessionKey = (s: { agent: string; id: string }) => `${s.agent}:${s.id}`;
-
-export function folderName(path: string): string {
-  return path.split("/").filter(Boolean).pop() ?? "";
-}
 
 function cost(value: number, unpriced: number): string {
   return fmtCost(value) + (unpriced > 0 ? "+" : "");

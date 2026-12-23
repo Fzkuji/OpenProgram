@@ -1,7 +1,9 @@
 """What the status and an error say of a server: its address and the cause of a failure, never a credential."""
 from __future__ import annotations
 
+import errno
 import json
+import os
 import ssl
 from types import SimpleNamespace
 
@@ -78,8 +80,17 @@ def _http_error(code, url):
 def _refused():
     error = httpx.ConnectError("All connection attempts failed")
     error.__cause__ = OSError("All connection attempts failed")
-    error.__cause__.__cause__ = ConnectionRefusedError(61, "Connect call failed ('10.0.0.1', 443)")
+    error.__cause__.__cause__ = ConnectionRefusedError(errno.ECONNREFUSED, "Connect call failed ('10.0.0.1', 443)")
     return error
+
+
+def _refusal():
+    """The system's text for a refused connection; Windows has it in the user's language."""
+    if os.name != "nt":
+        return "onnection refused"
+    import ctypes
+
+    return ctypes.FormatError(errno.ECONNREFUSED).strip().rstrip(".")
 
 
 def _certificate():
@@ -92,7 +103,7 @@ def _certificate():
 @pytest.mark.parametrize(("make", "words"), [
     (lambda url: _http_error(503, url), "HTTP 503 Service Unavailable"),
     (lambda url: _http_error(599, url), "HTTP 599"),
-    (lambda url: _refused(), "onnection refused"),
+    (lambda url: _refused(), _refusal()),
     (lambda url: _certificate(), "TLS certificate refused: certificate has expired"),
     (lambda url: httpx.ConnectTimeout(""), "no connection in time"),
     (lambda url: McpError(ErrorData(code=-32602, message="Missing 'project'")), "MCP error -32602: Missing 'project'"),
@@ -105,6 +116,18 @@ def test_a_remote_failure_keeps_its_code_and_reason_and_nothing_else(make, words
     text = disclosure.failure_text(config, make(config.url))
     assert words in text and "https://mcp.example" in text
     assert TOKEN not in text and "PEER-WORDS" not in text and "?" not in text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="error numbers of Windows")
+@pytest.mark.parametrize("number", [1225, 1231, 1236, 10054, 10060, 10065])
+def test_an_error_number_of_windows_keeps_its_meaning(number):
+    """asyncio reports a refused connection as 1225, beside which the errno is EINVAL."""
+    import ctypes
+
+    error = httpx.ConnectError("All connection attempts failed")
+    error.__cause__ = OSError(None, "Connect call failed ('10.0.0.1', 443)", None, number)
+    text = disclosure.failure_text(MCPServerConfig(name="remote", type="http", url="https://mcp.example/mcp"), error)
+    assert text == f"{ctypes.FormatError(number).strip().rstrip('.')} (https://mcp.example)"
 
 
 def test_a_server_that_repeats_a_credential_does_not_get_it_shown():

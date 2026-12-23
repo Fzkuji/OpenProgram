@@ -1,11 +1,15 @@
 """The development instance builds from `dev`; the official App is only read."""
 import plistlib
+import os
 import re
 import subprocess
+import sys
 
 import pytest
 
 from openprogram.operations.worker import dev_instance as instances
+
+CAN_DEPLOY = instances.can_deploy
 
 
 def _git(repo, *args):
@@ -30,6 +34,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(instances.Path, "home", lambda: home)
     monkeypatch.setenv("OPENPROGRAM_SOURCE_REPO", str(repo))
     monkeypatch.setattr(instances, "healthy", lambda port: port == instances.DEV_PORT)
+    monkeypatch.setattr(instances, "can_deploy", lambda: True)  # nothing here runs the script
     runs, checked_out = [], []
     monkeypatch.setattr(instances, "_managed_worktree",
                         lambda repo, path, rev: checked_out.append((path, rev)) or path)
@@ -233,7 +238,7 @@ def test_open_dev_app_cold_and_warm_paths(tmp_path, monkeypatch):
 @pytest.mark.parametrize("arguments, is_the_app", [("", True), (" --open-session=a", True), (" /a/file", True), (" -e process", False)])
 def test_the_host_process_of_the_worker_is_not_the_open_app(monkeypatch, arguments, is_the_app):
     """The Worker's launchd job runs the App's executable as Node."""
-    line = f"{instances.DEV_APP_PATH}/Contents/MacOS/OpenProgram{arguments}"
+    line = f"{instances.DEV_APP_PATH.as_posix()}/Contents/MacOS/OpenProgram{arguments}"
     monkeypatch.setattr(instances.subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(
         command, 0 if re.search(command[-1], line) else 1))
     assert instances._dev_app_running() is is_the_app
@@ -294,7 +299,7 @@ def test_live_ui_start_status_stop_and_port_guards(world, tmp_path, monkeypatch)
     killed = []
     monkeypatch.setattr(instances, "_pid_alive", lambda pid: pid in alive)
     monkeypatch.setattr(instances, "_upstream_ready", lambda port: 54321 in alive and port == 18205)
-    monkeypatch.setattr(instances.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(instances.os, "getpgid", lambda pid: pid, raising=False)
     monkeypatch.setattr(
         instances,
         "_kill_process_tree",
@@ -329,6 +334,56 @@ def test_live_ui_start_status_stop_and_port_guards(world, tmp_path, monkeypatch)
     assert not instances.dev_live_upstream_path().exists()
     assert instances.stop_live_ui() == {"stopped": False, "pid": None}
     assert signal.SIGTERM  # keep signal ref explicit
+
+
+def test_the_live_server_starts_and_stops_with_real_processes(world, monkeypatch):
+    """Also where there are no process groups, with the server below the launcher that npx is."""
+    import json
+    import time
+
+    from openprogram.host._platform import terminal
+    from openprogram.host._platform.processes import process_alive
+
+    repo, _, _, _, _ = world
+    web_dir = repo / "apps" / "web"
+    web_dir.mkdir(parents=True)
+    (web_dir / "package.json").write_text("{}")
+    server = "import os, time; open('server.pid', 'w').write(str(os.getpid())); time.sleep(60)"
+    launcher = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {server!r}])"
+    monkeypatch.setattr(terminal, "node_tool_cmd",
+                        lambda argv: [sys.executable, "-c", launcher if argv[0] == "npx" else ""])
+    named = web_dir / "server.pid"
+    monkeypatch.setattr(instances, "_upstream_ready", lambda port: named.exists() and bool(named.read_text()))
+
+    started = instances.start_live_ui(port=18205, timeout=30.0)
+    server_pid = int(named.read_text())
+    try:
+        assert started["active"] and started["healthy"]
+        assert json.loads(instances.dev_live_upstream_path().read_text())["pid"] == started["pid"]
+    finally:
+        stopped = instances.stop_live_ui()
+    assert stopped == {"stopped": True, "pid": started["pid"]}
+    deadline = time.monotonic() + 10
+    while process_alive(server_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not process_alive(server_pid)
+
+
+def test_a_process_that_ended_is_not_alive():
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    ended.wait()
+    assert instances._pid_alive(ended.pid) is False
+    assert instances._pid_alive(os.getpid()) is True
+    assert instances._pid_alive(True) is False
+
+
+def test_a_deploy_is_refused_where_the_script_cannot_run(world, monkeypatch):
+    _, _, _, runs, checked_out = world
+    monkeypatch.setattr(instances, "can_deploy", CAN_DEPLOY)
+    monkeypatch.setattr(instances.sys, "platform", "win32")
+    with pytest.raises(instances.InstanceError, match="needs macOS or Linux"):
+        instances.deploy_dev()
+    assert runs == checked_out == []
 
 
 def _take_the_lock_over(world_path):
@@ -368,7 +423,7 @@ def test_a_lock_the_script_has_taken_over_is_not_removed_here(world, monkeypatch
 def test_a_lock_left_by_a_deploy_that_ended_does_not_block_the_next(world):
     lock = instances.dev_state_dir() / instances.DEPLOY_LOCK
     lock.mkdir(parents=True)
-    ended = subprocess.Popen(["true"])
+    ended = subprocess.Popen([sys.executable, "-c", ""])
     ended.wait()
     (lock / "pid").write_text(f"{ended.pid}\n")
     assert instances.deploy_dev() and not lock.exists()

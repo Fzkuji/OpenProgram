@@ -16,7 +16,6 @@ can override per-call with the ``output_dir`` arg.
 from __future__ import annotations
 
 import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -31,7 +30,7 @@ from openprogram.runtime.permissions import refusal
 from ..image_analyze._encode import detect_raster_mime
 from . import providers as _  # registers builtins  # noqa: F401
 from .registry import GeneratedImage, registry
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import drive_path, make_staging_directory, remove_tree, replace_file
 
 
 NAME = "image_generate"
@@ -81,7 +80,7 @@ SPEC: dict[str, Any] = {
 
 def _resolve_output_dir(override: str | None) -> Path:
     raw = override or os.environ.get("OPENPROGRAM_IMAGE_DIR") or "./generated_images"
-    p = Path(raw).expanduser().resolve()
+    p = Path(drive_path(raw)).expanduser().resolve()
     from openprogram.host.sandbox import validate_write_path
     violation = validate_write_path(p)
     if violation:
@@ -122,10 +121,11 @@ def _save(img: GeneratedImage, out_dir: Path, stem: str, idx: int) -> Path:
         from openprogram.host.security.safe_http import safe_client
 
         safe_error: RuntimeError | None = None
-        with tempfile.TemporaryDirectory(
-            prefix=f".{stem}_{idx}.", dir=out_dir
-        ) as temporary_dir:
-            staging = Path(temporary_dir) / "download"
+        # The image is moved out of this folder, so it is one whose files keep
+        # the access of ``out_dir`` on Windows.
+        staging_dir = make_staging_directory(out_dir, f".{stem}_{idx}.")
+        try:
+            staging = staging_dir / "download"
             try:
                 client_context = (safe_client("tool.image_result.download.owner") if owner_open()
                                   else safe_client("tool.image_result.download"))
@@ -157,6 +157,8 @@ def _save(img: GeneratedImage, out_dir: Path, stem: str, idx: int) -> Path:
             if violation:
                 raise refusal.sandbox("image_generate", violation)
             replace_file(staging, target)
+        finally:
+            remove_tree(staging_dir, ignore_errors=True)
     else:
         raise RuntimeError("GeneratedImage had neither bytes nor URL")
     return target

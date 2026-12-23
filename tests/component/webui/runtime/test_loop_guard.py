@@ -10,6 +10,7 @@ import threading
 
 import pytest
 
+from scripts.checks import async_blocking
 from tests.support import loop_guard
 
 _ROUTE = "openprogram/interfaces/server/routes/made_up.py"
@@ -174,3 +175,28 @@ def test_nested_watches_and_other_threads_do_not_disturb_each_other(tmp_path):
             thread.start()
             thread.join()
     assert loop_guard.waits(inner) and not loop_guard.waits(outer)
+
+
+def test_the_imports_kept_for_the_next_process_follow_the_files(tmp_path, monkeypatch):
+    package, kept = tmp_path / "openprogram", tmp_path / "cache" / "start.json"
+    server = package / "interfaces" / "server"
+    server.mkdir(parents=True)
+    for folder in (package, server.parent, server):
+        (folder / "__init__.py").write_text("", encoding="utf-8")
+    (server / "server.py").write_text("import openprogram.first\n", encoding="utf-8")
+    (package / "first.py").write_text("import httpx\n", encoding="utf-8")
+    parsed, parse, modules = [], async_blocking.ast.parse, async_blocking.startup_modules
+    monkeypatch.setattr(async_blocking.ast, "parse", lambda text: parsed.append(text) or parse(text))
+    monkeypatch.setattr(async_blocking, "startup_modules", lambda read: modules(tmp_path, read))
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+
+    assert "httpx" in loop_guard._start_loads(kept) and "import httpx\n" in parsed
+    parsed.clear()
+    assert "httpx" in loop_guard._start_loads(kept) and parsed == []
+    (package / "first.py").write_text("import openprogram.second\n", encoding="utf-8")
+    (package / "second.py").write_text("import anyio\n", encoding="utf-8")
+    loaded = loop_guard._start_loads(kept)
+    assert "anyio" in loaded and "httpx" not in loaded
+    assert parsed == ["import openprogram.second\n", "import anyio\n"]
+    kept.write_text("half a fi", encoding="utf-8")
+    assert loop_guard._start_loads(kept) == loaded

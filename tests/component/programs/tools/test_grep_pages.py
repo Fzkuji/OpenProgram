@@ -94,6 +94,33 @@ def test_separators_stand_only_between_groups_that_are_shown(tmp_path, monkeypat
 
 
 @needs_rg
+@pytest.mark.parametrize("mode", ["content", "files_with_matches", "count"])
+def test_a_file_that_cannot_be_opened_does_not_take_the_other_matches(tmp_path, mode):
+    """On Windows a running program's database is locked against reading."""
+    (tmp_path / "a.txt").write_text("hit\n")
+    held = tmp_path / "held.db"
+    held.write_text("hit\n")
+    if os.name == "nt":
+        import msvcrt
+
+        file = open(held, "rb")
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 4)
+    else:
+        file = None
+        held.chmod(0)
+        if os.access(held, os.R_OK):
+            pytest.skip("this account opens every file")
+    try:
+        found, note = _search(grep._run_rg, tmp_path, mode)
+        assert found.startswith(str(tmp_path / "a.txt"))
+        assert note.startswith("[Some files could not be searched, the first: ") and "held.db" in note
+        assert _search(grep._run_rg, tmp_path, mode, pattern="nowhere")[0].startswith("Error: rg exited 2: ")
+    finally:
+        if file is not None:
+            file.close()
+
+
+@needs_rg
 def test_a_failed_search_is_reported_and_a_slow_one_ends(tmp_path, monkeypatch):
     (tmp_path / "a").write_text("hit\n")
     assert _search(grep._run_rg, tmp_path, pattern="(")[0].startswith("Error: rg exited 2: ")

@@ -151,12 +151,8 @@ def port_line(line: bytes) -> tuple[bytes, bool]:
 
 @contextlib.contextmanager
 def _flock(path: Path, *, wait: bool, create: bool) -> Iterator[bool]:
-    """``path`` locked as a Codex writer locks it (``flock``); yields whether it was taken."""
-    try:
-        import fcntl
-    except ImportError:  # Windows: no telling whether a Codex holds it
-        yield False
-        return
+    """``path`` locked as a Codex writer locks it (Rust's ``File::lock``); yields whether it was taken."""
+    from openprogram.host._platform import locking
     flags = os.O_RDWR | (os.O_CREAT if create else 0)
     try:
         fd = os.open(path, flags, 0o600)
@@ -168,14 +164,14 @@ def _flock(path: Path, *, wait: bool, create: bool) -> Iterator[bool]:
         return
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            locking.whole_file_flock(fd, locking.LOCK_EX | (0 if wait else locking.LOCK_NB))
         except OSError:
             yield False
             return
         try:
             yield True
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            locking.whole_file_flock(fd, locking.LOCK_UN)
     finally:
         os.close(fd)
 
@@ -196,15 +192,18 @@ def take_thread(home: Path, thread: str, *, create: bool = False) -> Iterator[No
     with _flock(locks / ".coordination.lock", wait=True, create=True) as coordinated:
         if not coordinated:
             raise Held(thread)
-        with _flock(lock, wait=False, create=create) as free:
-            if not free:
-                raise Held(thread)
-            try:
+        free = False
+        try:
+            with _flock(lock, wait=False, create=create) as free:
+                if not free:
+                    raise Held(thread)
                 yield
-            finally:
-                if made:
-                    with contextlib.suppress(OSError):
-                        lock.unlink()
+        finally:
+            # Once it is closed, as Windows deletes no open file; the
+            # coordination lock still keeps every Codex from taking it.
+            if made and free:
+                with contextlib.suppress(OSError):
+                    lock.unlink()
 
 
 def rewrite(home: Path, path: Path, edit: Callable[[bytes, bool], tuple[bytes, bool]], *,

@@ -31,6 +31,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from openprogram.state.files.text_encoding import read_text
+
 from . import opencode
 from .base import Agent, Field, Wiring, Write
 from .opencode_format import cleared, discovers, is_two, opencode_writes, pick, read_doc, unreadable
@@ -58,7 +60,7 @@ def _has_prefs() -> bool:
     document OpenChamber doesn't write to either, so it is left alone."""
     path = prefs_path()
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_text(path)
     except FileNotFoundError:
         return False
     try:
@@ -78,7 +80,7 @@ def _profile(values: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
 
 def _read(path: Path) -> dict[str, Any]:
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(read_text(path))
     except (OSError, ValueError):
         return {}
     return doc if isinstance(doc, dict) else {}
@@ -144,7 +146,7 @@ def _wire(at: Wiring) -> list[Write]:
 def _project_models() -> dict[str, str]:
     """The projects that pick a default model of their own, name → model."""
     try:
-        projects = json.loads(settings_path().read_text(encoding="utf-8")).get("projects") or []
+        projects = json.loads(read_text(settings_path())).get("projects") or []
     except (OSError, ValueError, AttributeError):
         return {}
     out = {}

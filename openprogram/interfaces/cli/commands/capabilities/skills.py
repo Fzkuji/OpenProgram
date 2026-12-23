@@ -278,7 +278,9 @@ def _cmd_skills_doctor(override_dirs) -> int:
     source a name cannot repeat: it is the directory path."""
     from pathlib import Path as _Path
 
+    from openprogram.host._platform.filesystem import deep_directory, filesystem_path
     from openprogram.state.files.frontmatter import parse_frontmatter
+    from openprogram.state.files.text_encoding import read_text
     from openprogram.extensions.skills.loader import _source_dirs, walk_skill_files
 
     if override_dirs:
@@ -296,19 +298,21 @@ def _cmd_skills_doctor(override_dirs) -> int:
         if not root.is_dir():
             print(f"[warn] skill dir does not exist: {root}")
             continue
-        found = sorted(_Path(folder) / "SKILL.md" for folder, holds_skill in walk_skill_files(root) if holds_skill)
+        top = deep_directory(root)  # as the loader walks it, past MAX_PATH too
+        found = sorted(root / _Path(folder).relative_to(top) / "SKILL.md"
+                       for folder, holds_skill in walk_skill_files(top) if holds_skill)
         for entry in sorted(root.iterdir()):
             if entry.is_dir() and not any(
                 p.is_relative_to(entry) for p in found
             ):
                 issues.append(f"{entry}: missing SKILL.md")
         for skill_md in found:
-            if not skill_md.is_file():
+            if not os.path.isfile(filesystem_path(skill_md)):
                 continue
             count += 1
             try:
-                text = skill_md.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as e:
+                text = read_text(skill_md)
+            except (OSError, UnicodeError) as e:
                 issues.append(f"{skill_md}: cannot read ({e})")
                 continue
             fm, _body = parse_frontmatter(text)

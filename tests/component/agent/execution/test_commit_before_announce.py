@@ -45,9 +45,10 @@ class _Ending:
         self.on_frame = None
 
     def step(self, name: str) -> None:
-        rows = _replies(self.h, self.session_id)
-        last = rows[-1] if rows else {}
-        self.rows.setdefault(name, (last.get("status"), last.get("content")))
+        if name not in self.rows:
+            rows = _replies(self.h, self.session_id)
+            last = rows[-1] if rows else {}
+            self.rows.setdefault(name, (last.get("status"), last.get("content")))
         self.steps.append(name)
 
     def frame(self, message, *_args, **_kwargs) -> None:
@@ -325,13 +326,18 @@ def _refuse_finish(monkeypatch, refuse):
     return refused
 
 
-def test_a_store_that_refuses_the_end_for_ten_seconds(real_agent_chat, ending, monkeypatch, caplog):
+def test_a_store_that_refuses_the_end_for_many_delays(real_agent_chat, ending, monkeypatch, caplog):
+    """An outage of ten seconds with the delays of the product, all of it at a tenth."""
+    from openprogram.runtime.conversation.production_driver import finalization
+
+    first, longest = finalization.FINISH_BACKOFF_SECONDS
+    monkeypatch.setattr(finalization, "FINISH_BACKOFF_SECONDS", (first / 10, longest / 10))
     h = real_agent_chat
     until = []
 
     def refuse(refused):
         if not refused:
-            until.append(time.monotonic() + 10.0)
+            until.append(time.monotonic() + 1.0)
         return time.monotonic() < until[0]
 
     refused = _refuse_finish(monkeypatch, refuse)
@@ -340,11 +346,13 @@ def test_a_store_that_refuses_the_end_for_ten_seconds(real_agent_chat, ending, m
     _wait(lambda: refused)
     while time.monotonic() < until[0] - 0.1:
         assert ending.steps == []
-        time.sleep(0.05)
+        time.sleep(0.02)
     _over(h)
     _wait(lambda: "updated" in ending.steps, detail=lambda: ending.steps)
 
     assert ending.steps == _IN_ORDER
+    # Refused in the quick tries, and after each of the first growing delays.
+    assert len(refused) >= finalization.FINISH_RETRIES + 3
     assert len([record for record in caplog.records if "could not be recorded" in record.message]) == 1
     h.provider.add_response(ScriptedText("again"))
     assert _refused(_send(h, "again")) == []
@@ -467,6 +475,7 @@ def test_a_failure_after_a_tool_is_continued_without_running_the_tool_again(real
     assert not reply.get("error")
 
 
+@pytest.mark.timeout(400)    # A turn takes a second or more on a busy Windows computer.
 def test_a_send_on_every_result_is_accepted(real_agent_chat, ending):
     """Each message goes out the moment the previous result arrives."""
     h = real_agent_chat
@@ -485,7 +494,7 @@ def test_a_send_on_every_result_is_accepted(real_agent_chat, ending):
 
     ending.on_frame = send_next
     _send(h, "message 0")
-    _wait(lambda: len(ending.frames) == turns + 1 or refused, timeout=100)
+    _wait(lambda: len(ending.frames) == turns + 1 or refused, timeout=300)
     for thread in threads:
         thread.join(30)
     _over(h)

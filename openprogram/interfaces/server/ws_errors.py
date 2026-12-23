@@ -153,8 +153,11 @@ def operation_error_frame(
     scope: str | None = None,
     severity: str = "error",
     occurred_at_epoch: float | None = None,
+    message: str | None = None,
 ) -> dict[str, object]:
-    """Build an error frame without reflecting payloads or exception text."""
+    """Build an error frame without reflecting payloads or exception text.
+
+    ``message`` is for a sentence that names something the server itself wrote down."""
     if not isinstance(code, str) or _CODE_RE.fullmatch(code) is None:
         raise ValueError("operation error code is invalid")
     if not isinstance(retryable, bool):
@@ -179,7 +182,7 @@ def operation_error_frame(
             "request_id": safe_operation_metadata(cmd.get("request_id")),
             "scope": resolved_scope,
             "code": code,
-            "message": _MESSAGES.get(code, "Operation failed"),
+            "message": message or _MESSAGES.get(code, "Operation failed"),
             "action": action,
             "session_id": session_id,
             "operation_id": safe_operation_metadata(cmd.get("operation_id")),

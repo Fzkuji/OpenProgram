@@ -11,6 +11,7 @@ parse_rule / rule_to_string 互为对偶。
 """
 from __future__ import annotations
 
+import base64
 import fnmatch
 import json
 import logging
@@ -22,7 +23,9 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Optional
 
-from openprogram.runtime.permissions import tool_profiles
+from openprogram.host._platform.filesystem import drive_path
+from openprogram.runtime.permissions import powershell_words, tool_profiles
+from openprogram.runtime.permissions.heredocs import without_heredocs
 
 _log = logging.getLogger(__name__)
 
@@ -36,14 +39,19 @@ class PermissionRuleValue:
 _SHELL_TOOLS = {"bash", "exec", "shell"}
 _COMPLEX_SHELL_PREFIX = "\x1fcomplex-shell:"
 # A command for PowerShell that uses syntax the POSIX reading below does not
-# see (``{}`` script blocks and hash tables, ``,`` arrays). The value keeps the
-# command's own text: deny and ask rules read it as usual, and an allow rule
-# matches it only when the rule is that exact text ("Always allow").
+# see (``{}`` script blocks and hash tables, ``,`` arrays, typographic quotes
+# and dashes). The value keeps the command's own text: deny and ask rules read
+# it as usual, and an allow rule matches it only when the rule is that exact
+# text ("Always allow"). ``cmd.exe`` has its own such characters: the escape
+# ``^`` and the variable ``%``.
 _POWERSHELL_UNREAD_PREFIX = "\x1fpowershell-unread:"
-_POWERSHELL_UNREAD_CHARS = frozenset("{},")
-# Where commands run in PowerShell the value also carries the command lowered
-# to POSIX words (``powershell_words``), each after this separator. Deny and
-# ask rules read every reading; allow rules read only the command as written.
+_POWERSHELL_UNREAD_CHARS = frozenset("{},") | frozenset(map(chr, powershell_words.ASCII_PUNCTUATION))
+_CMD_UNREAD_CHARS = _POWERSHELL_UNREAD_CHARS | frozenset("^%")
+# On Windows the value also carries other readings of the command, each after
+# this separator: the program by the name a rule knows it by (``git`` for
+# ``C:\Git\cmd\git.exe``) and, where commands run in PowerShell, the command
+# lowered to POSIX words (``powershell_words``). Deny and ask rules read every
+# reading; allow rules read only the command as written.
 _POWERSHELL_READING = "\x1d"
 # The reading of a command ``powershell_words`` cannot read that may still
 # delete, move or copy files: a deny rule for those reads it as ask.
@@ -80,7 +88,44 @@ def _normalize_text(value: object) -> str:
     return unicodedata.normalize("NFKC", text)
 
 
-def _shell_tokens(command: str) -> tuple[list[str], bool]:
+# What Windows finds a program without: ``git`` starts ``git.exe``.
+_PROGRAM_SUFFIXES = (".exe", ".cmd", ".bat", ".com", ".ps1")
+
+
+def _program_name(word: str) -> str:
+    """The name a rule knows the program ``word`` by: no folder, and on Windows no suffix."""
+    name = os.path.basename(word)
+    if os.name == "nt":
+        stem, suffix = os.path.splitext(name)
+        if stem and suffix.lower() in _PROGRAM_SUFFIXES:
+            return stem
+    return name
+
+
+def _windows_program(word: str) -> str:
+    """``word`` without its suffix; a path in the one spelling Windows uses."""
+    folder = os.path.dirname(word)
+    if not folder:
+        return _program_name(word)
+    return os.path.join(os.path.normpath(drive_path(folder)), _program_name(word))
+
+
+# A rule may name a path with blanks without quotes; it ends at its suffix.
+_RULE_PROGRAM_RE = re.compile(
+    r"""(['"])(?P<quoted>.+?)\1(?=\s|$)|(?P<path>\S*[\\/].*?\.(?:exe|cmd|bat|com|ps1))(?=\s|$)|(?P<word>\S+)""",
+    re.IGNORECASE,
+)
+
+
+def _windows_rule_command(text: str) -> str:
+    """A rule's command with its program spelled as :func:`_windows_program` spells it."""
+    found = _RULE_PROGRAM_RE.match(text)
+    if found is None:
+        return text
+    return _windows_program(found["quoted"] or found["path"] or found["word"]) + text[found.end():]
+
+
+def _shell_tokens(command: str, *, quotes: str = "'\"", escape: str = "\\") -> tuple[list[str], bool]:
     """Return normalized shell tokens and whether shell interpretation is complex."""
     complex_syntax = "\n" in command or "\r" in command or "`" in command
     try:
@@ -89,6 +134,7 @@ def _shell_tokens(command: str) -> tuple[list[str], bool]:
         )
         lexer.whitespace_split = True
         lexer.commenters = ""
+        lexer.quotes, lexer.escape = quotes, escape
         tokens = list(lexer)
     except ValueError:
         return [], True
@@ -117,29 +163,83 @@ def _runs_in_powershell() -> bool:
     return profile.is_powershell or (profile.host is not None and profile.host.is_powershell)
 
 
-def _canonical_shell(command: object) -> str:
+def _canonical_shell(command: object, shell: str | None = None) -> str:
+    """The value rules compare for ``command``.
+
+    ``shell`` is ``"powershell"`` or ``"cmd"`` for a command another program
+    runs in that shell. Without it the command runs where OpenProgram's own
+    commands do.
+    """
     normalized = _normalize_text(command).strip()
     tokens, complex_syntax = _shell_tokens(normalized)
-    powershell = _runs_in_powershell()
+    powershell = shell is not None or _runs_in_powershell()
+    if powershell and not complex_syntax:
+        # A backslash quotes nothing in these shells: ``echo C:\\x\\; rm x`` is two commands.
+        complex_syntax = _shell_tokens(normalized, escape="")[1]
+    if shell == "cmd" and not complex_syntax:
+        complex_syntax = _shell_tokens(normalized, quotes='"', escape="")[1]
+    unread_chars = _CMD_UNREAD_CHARS if shell == "cmd" else _POWERSHELL_UNREAD_CHARS
     if complex_syntax or not tokens:
         base = _COMPLEX_SHELL_PREFIX + normalized
-    elif any(char in _POWERSHELL_UNREAD_CHARS for char in normalized) and powershell:
+    elif any(char in unread_chars for char in normalized) and powershell:
         base = _POWERSHELL_UNREAD_PREFIX + normalized
     else:
         base = shlex.join(tokens)
-    if not powershell or not normalized:
+    if not normalized:
         return base
-    from openprogram.runtime.permissions import powershell_words
-    readings = powershell_words.posix_readings(normalized)
-    if readings is None:
-        return base + _POWERSHELL_READING + _POWERSHELL_UNKNOWN if powershell_words.may_run(normalized) else base
-    lowered = [shlex.join(argv) for argv in readings]
-    extra = [text for text in lowered if text != base]
-    return base + "".join(_POWERSHELL_READING + text for text in extra)
+    extra: list[str] = []
+    nested: list[str] = []
+    unread = False
+    if os.name == "nt":
+        nested = _shell_deny_candidates(normalized)
+        if tokens and not complex_syntax:
+            extra.append(shlex.join([_program_name(tokens[0]), *tokens[1:]]))
+            if any(_names_windows_program(command) for command in nested):
+                # A complex command is taken apart while it is matched.
+                extra += nested
+    if shell == "cmd":
+        scripts = _windows_inline_scripts("cmd", ["/c", normalized])
+        unread = _POWERSHELL_UNKNOWN in scripts
+        extra += [_COMPLEX_SHELL_PREFIX + text for text in scripts if text != _POWERSHELL_UNKNOWN]
+    if powershell:
+        for text in _powershell_texts(normalized):
+            if text != normalized:
+                extra.append(_COMPLEX_SHELL_PREFIX + text)
+                if os.name == "nt":
+                    nested = [*nested, *_shell_deny_candidates(text)]
+        readings = powershell_words.posix_readings(normalized)
+        for argv in readings or ():
+            extra += [shlex.join(argv), shlex.join([_program_name(argv[0]), *argv[1:]])]
+        unread = unread or (readings is None and powershell_words.may_run(normalized))
+    extra = [text for text in extra if text != _POWERSHELL_UNKNOWN]
+    if unread or _POWERSHELL_UNKNOWN in nested:
+        extra.append(_POWERSHELL_UNKNOWN)
+    return base + "".join(_POWERSHELL_READING + text for text in dict.fromkeys(extra) if text != base)
+
+
+def _powershell_texts(script: str) -> list[str]:
+    """``script`` for the POSIX reading.
+
+    In PowerShell a backslash separates folders and quotes nothing, and a
+    brace opens or closes a block of commands. A quote after a backtick opens
+    no string, except where the backtick itself stands in single quotes; so
+    the script is read with such quotes and without them.
+    """
+    text = script.replace("\\", "/").replace("{", ";").replace("}", ";")
+    return list(dict.fromkeys((text, re.sub("`(.)", lambda found: "" if found[1] in "'\"" else found[0], text))))
+
+
+def _cmd_scripts(script: str) -> list[str]:
+    """``script`` for ``cmd.exe`` without its escape ``^``; a quote after one opens no string."""
+    script = re.sub(r"\^\r?\n", " ", script)
+    unescaped = re.sub(r'"[^"\n]*"?|\^.', lambda found: "" if found[0] == '^"' else found[0], script)
+    # ``@`` before a command only turns its echo off.
+    return list(dict.fromkeys(
+        re.sub(r"(^|[&|(])\s*@+", r"\1", text.replace("^", "")) for text in (script, unescaped)))
 
 
 def _split_readings(value: str) -> tuple[str, list[str]]:
-    """The command as written, and its PowerShell readings for deny and ask."""
+    """The command as written, and its other readings for deny and ask."""
     if _POWERSHELL_READING not in value:
         return value, []
     base, *readings = value.split(_POWERSHELL_READING)
@@ -147,7 +247,7 @@ def _split_readings(value: str) -> tuple[str, list[str]]:
 
 
 def unread_powershell_targets(pattern: str, value: str) -> bool:
-    """Whether a deny rule ``pattern`` must ask about a PowerShell command it cannot read.
+    """Whether a deny or ask rule ``pattern`` must ask about a PowerShell command it cannot read.
 
     True when the command could not be lowered yet may delete, move or copy
     (``powershell_words.may_run``), and the rule names one of those programs.
@@ -156,7 +256,6 @@ def unread_powershell_targets(pattern: str, value: str) -> bool:
     """
     if not value.endswith(_POWERSHELL_READING + _POWERSHELL_UNKNOWN):
         return False
-    from openprogram.runtime.permissions import powershell_words
     words = _normalize_text(pattern).replace(":*", " ").split()
     return bool(words) and powershell_words.targets(words[0])
 
@@ -345,8 +444,8 @@ def _windows_identity(path: str, *, literal: bool = False) -> str:
 def _is_absolute(path: str) -> bool:
     # Python 3.13 deliberately stopped treating a single leading slash as
     # absolute on Windows. Model/tool calls still commonly use POSIX-style
-    # ``/tmp/x`` paths there (Git Bash accepts them), so preserve the prior
-    # drive-root interpretation instead of turning them into ``\tmp\x``.
+    # paths there; what ``drive_path`` leaves of them (``/etc/x``) starts at
+    # the root of the current drive.
     return os.path.isabs(path) or (
         os.name == "nt" and path.startswith(("/", "\\"))
     )
@@ -362,17 +461,12 @@ def _canon_path(path: object) -> str:
     normalized = _normalize_text(path)
     if not normalized:
         return normalized
-    normalized = _expand_tilde(normalized)
+    normalized = drive_path(_expand_tilde(normalized))
     # Only absolute paths resolve here. Relative paths must stay relative:
     # callers (_path_is_safe, _targets_agentics) anchor them to the session
     # worktree, not the process cwd that realpath would use.
     if _is_absolute(normalized):
-        resolved = os.path.realpath(normalized)
-        if os.name == "nt":
-            resolved = _windows_identity(
-                resolved, literal=normalized.startswith("\\\\?\\"),
-            )
-        return resolved
+        return _resolved(normalized)
     return os.path.normpath(normalized)
 
 
@@ -392,7 +486,7 @@ def _patch_paths(args: dict) -> list[str]:
 
 
 def _realpath_glob_pattern(pattern: str) -> str:
-    pattern = _expand_tilde(pattern)
+    pattern = drive_path(_expand_tilde(pattern))
     idx = next((i for i, ch in enumerate(pattern) if ch in "*?["), None)
     if idx is None:
         return _resolved(pattern) if pattern else pattern
@@ -412,6 +506,10 @@ def _realpath_glob_pattern(pattern: str) -> str:
 
 def _resolved(path: str) -> str:
     resolved = os.path.realpath(path)
+    # A network drive can stand for a share of this computer.
+    local = drive_path(resolved)
+    if local != resolved:
+        resolved = os.path.realpath(local)
     if os.name == "nt":
         resolved = _windows_identity(resolved, literal=path.startswith("\\\\?\\"))
     return resolved
@@ -448,18 +546,20 @@ def _rule_keyed(tool_name: str):
     return found if found is not None and found.rule_key is not None else None
 
 
-def parse_command(tool_name: str, args: dict) -> Optional[str]:
+def parse_command(tool_name: str, args: dict, *, shell: str | None = None) -> Optional[str]:
     """把工具参数归约成一个可比字符串（per-pattern 匹配用）。
     - bash / exec / shell → normalized args["command"]
     - 路径工具 → realpath(args["path"] 或 file_path)
     - apply_patch → patch 文本里每个目标文件的 realpath
-    - 其余工具 → canonical JSON，避免精确批准退化成整工具批准。"""
+    - 其余工具 → canonical JSON，避免精确批准退化成整工具批准。
+
+    ``shell`` 是外部 Agent 的命令实际运行的 shell（见 ``_canonical_shell``）。"""
     if not isinstance(args, dict):
         return None
     low = tool_name.lower()
-    if low in _SHELL_TOOLS:
+    if low in _SHELL_TOOLS or (shell and args.get("command") is not None):
         cmd = args.get("command")
-        return _canonical_shell(cmd) if cmd is not None else None
+        return _canonical_shell(cmd, shell) if cmd is not None else None
     if low == "apply_patch":
         paths = _patch_paths(args)
         if paths:
@@ -487,6 +587,14 @@ def parse_command(tool_name: str, args: dict) -> Optional[str]:
         )
     except (TypeError, ValueError):
         return _normalize_text(args)
+
+
+def rule_aliases(tool_name: str, args: dict) -> tuple[str, ...]:
+    """The other values of a call that deny and ask rules hold for, as its tool gives them."""
+    keyed = _rule_keyed(tool_name.lower())
+    if keyed is None or keyed.rule_aliases is None or not isinstance(args, dict):
+        return ()
+    return keyed.rule_aliases(args)
 
 
 def exact_rule_for_call(tool_name: str, args: dict) -> PermissionRuleValue | None:
@@ -621,9 +729,9 @@ def rule_origin(session_id: str, raw: str | None, behavior: str) -> str:
 
 
 def _pattern_spellings(pattern: str) -> list[str]:
-    """The pattern as written, plus tilde-expanded and native-separator forms."""
+    """The pattern as written, plus tilde-expanded and native Windows forms."""
     spellings = [pattern]
-    expanded = _expand_tilde(pattern)
+    expanded = drive_path(_expand_tilde(pattern))
     if expanded != pattern:
         spellings.append(expanded)
     if os.name == "nt":
@@ -635,8 +743,82 @@ def _pattern_spellings(pattern: str) -> list[str]:
     return spellings
 
 
+def _marks_in_comments(text: str) -> frozenset[int]:
+    """Where a quote or a backslash stands in a comment of ``text`` and so quotes nothing.
+
+    A ``#`` begins a comment only at the start of a word. An escaped blank or
+    separator (``a\\;#``) and the end of a substitution (``$(b)#``) are part
+    of a word; an escaped line break is nothing at all.
+    """
+    if "#" not in text:
+        return frozenset()
+    marks: set[int] = set()
+    quote = ""
+    in_comment = in_backticks = False
+    word_starts = True
+    parens: list[bool] = []  # For each open one, whether what it encloses is part of a word.
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_comment:
+            if ch in "'\"\\":
+                marks.add(i)
+            elif ch == "\n" or (ch == "`" and in_backticks):
+                in_comment = False
+                word_starts = ch == "\n"
+                in_backticks = in_backticks and ch != "`"
+        elif ch == "\\" and quote != "'":
+            word_starts = word_starts and text[i + 1:i + 2] == "\n"
+            i += 1
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote, word_starts = ch, False
+        elif ch == "#" and word_starts:
+            in_comment = True
+        elif ch == "(":
+            parens.append(text[max(0, i - 1):i] in ("$", "<", ">"))
+            word_starts = True
+        elif ch == ")":
+            word_starts = not (parens and parens.pop())
+        elif ch == "`":
+            in_backticks = word_starts = not in_backticks
+        else:
+            word_starts = ch in " \t\n;|&"
+        i += 1
+    return frozenset(marks)
+
+
+def _quote_readings(text: str) -> list[frozenset[int]]:
+    """The marks to pass over in each reading of ``text`` for a deny or ask rule.
+
+    Another shell can see a comment elsewhere than :func:`_marks_in_comments`
+    does: a lone carriage return ends a line in PowerShell and is part of a
+    word in bash. The text is therefore also read so, and as if it had no
+    comment, so that a misjudged ``#`` hides no command.
+    """
+    return list(dict.fromkeys(
+        (_marks_in_comments(text), _marks_in_comments(text.replace("\r", "\n")), frozenset())))
+
+
 def _extract_substitutions(text: str) -> list[str]:
     """Return inner strings of ``$(...)`` and `` `...` `` outside single quotes."""
+    found: dict[str, None] = {}
+
+    def visit(part: str) -> None:
+        for marks in _quote_readings(part):
+            for inner in _substitutions(part, marks):
+                if inner not in found:
+                    found[inner] = None
+                    visit(inner)
+
+    visit(text)
+    return list(found)
+
+
+def _substitutions(text: str, marks: frozenset[int]) -> list[str]:
+    """The outermost substitutions of ``text``; the characters at ``marks`` quote nothing."""
     found: list[str] = []
     i = 0
     n = len(text)
@@ -644,6 +826,9 @@ def _extract_substitutions(text: str) -> list[str]:
     in_double = False
     while i < n:
         ch = text[i]
+        if i in marks and not in_single and not in_double:
+            i += 1
+            continue
         if ch == "\\" and not in_single and i + 1 < n:
             i += 2
             continue
@@ -680,7 +865,6 @@ def _extract_substitutions(text: str) -> list[str]:
                     inner = text[i + 2:j - 1]
                     if inner.strip():
                         found.append(inner)
-                        found.extend(_extract_substitutions(inner))
                     i = j
                     continue
             if ch == "`":
@@ -696,7 +880,6 @@ def _extract_substitutions(text: str) -> list[str]:
                     inner = text[i + 1:j]
                     if inner.strip():
                         found.append(inner)
-                        found.extend(_extract_substitutions(inner))
                     i = j + 1
                     continue
         i += 1
@@ -705,6 +888,12 @@ def _extract_substitutions(text: str) -> list[str]:
 
 def _split_shell_statements(command: str) -> list[str]:
     """Quote-aware statement splitter for deny/ask matching across ``&& || ; | & \\n ( )``."""
+    return list(dict.fromkeys(
+        statement for marks in _quote_readings(command) for statement in _statements(command, marks)))
+
+
+def _statements(command: str, marks: frozenset[int]) -> list[str]:
+    """The statements of ``command``; the characters at ``marks`` quote nothing."""
     out: list[str] = []
     buf: list[str] = []
     in_single = False
@@ -720,6 +909,10 @@ def _split_shell_statements(command: str) -> list[str]:
 
     while i < n:
         ch = command[i]
+        if i in marks and not in_single and not in_double:
+            buf.append(ch)
+            i += 1
+            continue
         if ch == "\\" and not in_single and i + 1 < n:
             buf.append(command[i:i + 2])
             i += 2
@@ -762,6 +955,40 @@ _WRAPPER_COMMANDS = frozenset({
     "env", "command", "exec", "nohup", "time", "nice", "ionice",
     "timeout", "sudo", "xargs",
 })
+# Programs that run the command after them and that only Windows has.
+_WINDOWS_WRAPPER_COMMANDS = frozenset({"start", "winpty", "call"})
+
+
+def _names_windows_program(command: str) -> bool:
+    """Whether ``command`` starts a program by its file name or folder, or starts another command."""
+    word = command.split(" ", 1)[0]
+    name = _program_name(word)
+    return name != word or name.lower() in {"cmd", *_POWERSHELL_PROGRAMS, *_WINDOWS_WRAPPER_COMMANDS}
+
+
+_START_SWITCHES_WITH_ARG = frozenset({"d", "node", "affinity"})
+# Words of the shell language that stand before a command.
+_SHELL_KEYWORDS = frozenset({"{", "!", "if", "then", "elif", "else", "while", "until", "do"})
+
+
+def _without_start_switches(words: list[str]) -> list[str]:
+    """``words`` after the empty title and the switches ``start`` reads before a program."""
+    while words:
+        switch = re.fullmatch(r"//?(\w+)", words[0])
+        if switch:
+            words = words[2 if switch[1].lower() in _START_SWITCHES_WITH_ARG else 1:]
+        elif not words[0] or words[0].startswith("-") or re.match(r"//?d(?:[a-z]:|[.%])", words[0], re.IGNORECASE):
+            words = words[1:]
+        else:
+            break
+    return words
+
+
+def _after_start_title(tokens: list[str]) -> list[str]:
+    """The command of ``start "Title" program``, which reads like ``start program argument`` without its quotes."""
+    if os.name != "nt" or not tokens or _program_name(tokens[0]).lower() != "start":
+        return []
+    return _without_start_switches(_without_start_switches(tokens[1:])[1:])
 
 
 def _strip_single_wrapper(tokens: list[str]) -> list[str] | None:
@@ -773,10 +1000,14 @@ def _strip_single_wrapper(tokens: list[str]) -> list[str] | None:
         while rest and _assignment_name(rest[0]) is not None:
             rest.pop(0)
         return rest or None
-    cmd_name = os.path.basename(tokens[0]).lower()
+    cmd_name = _program_name(tokens[0]).lower()
+    rest = tokens[1:]
+    if tokens[0] in _SHELL_KEYWORDS:
+        return rest or None
+    if os.name == "nt" and cmd_name in _WINDOWS_WRAPPER_COMMANDS:
+        return _without_start_switches(rest) or None
     if cmd_name not in _WRAPPER_COMMANDS:
         return None
-    rest = tokens[1:]
     with_arg = _WRAPPER_FLAGS_WITH_ARG.get(cmd_name, set())
     if cmd_name == "env":
         if rest and rest[0] == "-S":
@@ -806,13 +1037,75 @@ def _strip_single_wrapper(tokens: list[str]) -> list[str] | None:
 
 
 _SHELL_EVALUATORS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+_POWERSHELL_PROGRAMS = frozenset({"powershell", "pwsh"})
+# PowerShell's own parameters that take a value; a parameter may be abbreviated.
+_POWERSHELL_VALUED = (
+    "configurationname", "custompipename", "executionpolicy", "ep", "inputformat", "outputformat",
+    "psconsolefile", "settingsfile", "version", "windowstyle", "workingdirectory", "wd",
+)
+
+
+def _windows_inline_scripts(cmd_name: str, rest: list[str]) -> list[str]:
+    """The commands ``cmd /c`` or ``powershell -Command`` runs, with ``/`` between folders.
+
+    Neither reads a backslash as quoting, as the POSIX reading of the result does.
+    ``_POWERSHELL_UNKNOWN`` stands among them for a script that cannot be read
+    and may delete, move or copy files.
+    """
+    script = ""
+    if cmd_name == "cmd":
+        scripts: list[str] = []
+        for index, word in enumerate(rest):
+            # Git Bash passes ``//c`` on as ``/c``. Switches may be joined
+            # (``/d/c``), and ``/r`` is another name of ``/c``.
+            found = re.fullmatch(r"(?://?\w(?::\w+)?)*?//?[ckr](.*)", word, re.IGNORECASE | re.DOTALL)
+            if found:
+                scripts = _cmd_scripts(" ".join([found[1], *rest[index + 1:]]))
+                break
+        texts: list[str] = []
+        unread = False
+        for script in filter(str.strip, scripts):
+            lowered, unknown = powershell_words.cmd_readings(script)
+            texts += [script.replace("\\", "/"), *(shlex.join(argv) for argv in lowered)]
+            unread = unread or unknown
+        return [*dict.fromkeys(texts), *([_POWERSHELL_UNKNOWN] if unread else [])]
+    index = 0
+    while index < len(rest):
+        word = rest[index].lower()
+        name = word.lstrip("-/")
+        if name == word:
+            script = " ".join(rest[index:])
+            break
+        index += 1
+        if name and "command".startswith(name):
+            script = " ".join(rest[index:])
+            break
+        if name == "ec" or (name and "encodedcommand".startswith(name)):
+            try:
+                script = base64.b64decode(" ".join(rest[index:index + 1])).decode("utf-16-le")
+            except ValueError:
+                pass
+            break
+        if name and "file".startswith(name):
+            break
+        if any(valued.startswith(name) for valued in _POWERSHELL_VALUED):
+            index += 1
+    if not script.strip():
+        return []
+    script_texts = _powershell_texts(script)
+    readings = powershell_words.posix_readings(script)
+    if readings is None:
+        return [*script_texts, _POWERSHELL_UNKNOWN] if powershell_words.may_run(script) else script_texts
+    return [*script_texts, *(shlex.join(argv) for argv in readings)]
 
 
 def _extract_inline_shell_scripts(tokens: list[str]) -> list[str]:
     """Return inner command strings from ``eval`` or ``sh/bash -c`` invocations."""
     if not tokens:
         return []
-    cmd_name = os.path.basename(tokens[0]).lower()
+    cmd_name = _program_name(tokens[0]).lower()
+    if os.name == "nt" and (cmd_name == "cmd" or cmd_name in _POWERSHELL_PROGRAMS):
+        return _windows_inline_scripts(cmd_name, tokens[1:])
     if cmd_name == "eval":
         rest = tokens[1:]
         if rest and rest[0] == "--":
@@ -854,17 +1147,14 @@ def _unwrap_segment_candidates(segment: str) -> tuple[list[str], list[str]]:
     seen: set[str] = set()
 
     def _add(parts: list[str]) -> None:
-        joined = " ".join(parts).strip()
-        if joined and joined not in seen:
-            seen.add(joined)
-            candidates.append(joined)
-        if parts and ("/" in parts[0] or (os.name == "nt" and "\\" in parts[0])):
-            base = os.path.basename(parts[0])
-            if base:
-                base_joined = " ".join([base, *parts[1:]]).strip()
-                if base_joined and base_joined not in seen:
-                    seen.add(base_joined)
-                    candidates.append(base_joined)
+        names = [os.path.basename(parts[0])]
+        if os.name == "nt":
+            names += [_program_name(parts[0]), _windows_program(parts[0])]
+        for name in [parts[0], *filter(None, names)]:
+            joined = " ".join([name, *parts[1:]]).strip()
+            if joined and joined not in seen:
+                seen.add(joined)
+                candidates.append(joined)
 
     try:
         tokens = shlex.split(segment, posix=True)
@@ -873,13 +1163,14 @@ def _unwrap_segment_candidates(segment: str) -> tuple[list[str], list[str]]:
     if not tokens:
         return candidates, nested_scripts
 
-    cur: list[str] | None = tokens
-    for _ in range(8):
-        if not cur:
+    pending = [tokens]
+    for _ in range(16):
+        if not pending:
             break
+        cur = pending.pop(0)
         _add(cur)
         nested_scripts.extend(_extract_inline_shell_scripts(cur))
-        cur = _strip_single_wrapper(cur)
+        pending += filter(None, (_strip_single_wrapper(cur), _after_start_title(cur)))
     return candidates, nested_scripts
 
 
@@ -897,6 +1188,10 @@ def _shell_deny_candidates(value: str) -> list[str]:
         if item in processed:
             continue
         processed.add(item)
+        if item == _POWERSHELL_UNKNOWN:
+            candidates.append(item)
+            continue
+        queue.append(without_heredocs(item)[0])
         for stmt in _split_shell_statements(item):
             seg_cands, nested = _unwrap_segment_candidates(stmt)
             for cand in seg_cands:
@@ -910,6 +1205,13 @@ def _shell_deny_candidates(value: str) -> list[str]:
                         if sub not in processed:
                             queue.append(sub)
     return candidates
+
+
+def nested_commands(command: str) -> list[str]:
+    """Each command ``command`` runs, without the wrappers and shells around it."""
+    normalized = _normalize_text(command).strip()
+    texts = dict.fromkeys((normalized, *_powershell_texts(normalized)))
+    return [found for text in texts for found in _shell_deny_candidates(text) if found != _POWERSHELL_UNKNOWN]
 
 
 def _domain_matches(pattern: str, value: str) -> bool:
@@ -945,14 +1247,16 @@ def _match_one(pattern: str, value: str, *, allow: bool) -> bool:
         if allow:
             return False
         wanted = prefix.casefold()
+        named = _windows_rule_command(prefix).casefold() if os.name == "nt" else wanted
         for seg in _shell_deny_candidates(value):
             low_seg = seg.casefold()
-            if (
-                low_seg == wanted
-                or low_seg.startswith(wanted + " ")
-                or (attached and low_seg.startswith(wanted))
-            ):
-                return True
+            for start in {wanted, named}:
+                if (
+                    low_seg == start
+                    or low_seg.startswith(start + " ")
+                    or (attached and low_seg.startswith(start))
+                ):
+                    return True
         # A value that is not a command (``app grandma's notes``, ``app notes & co``)
         # may not survive shell parsing or come back quoted; deny and ask also
         # read it as words. This only widens them: a parsed command that failed
@@ -985,6 +1289,8 @@ def _match_one(pattern: str, value: str, *, allow: bool) -> bool:
 
     seen: set[tuple[str, str]] = set()
     spellings = _pattern_spellings(pattern)
+    if os.name == "nt" and re.match(r"[^\\/\s]+\.(?:exe|cmd|bat|com|ps1)\s", pattern, re.IGNORECASE):
+        spellings.append(_windows_rule_command(pattern))
     if os.name == "nt" and re.match(r"\\[^\\/]", pattern):
         # ``\\srv/share/**`` reaches here with one leading backslash: the
         # rule grammar reads a doubled backslash as an escaped one unless
@@ -1018,10 +1324,14 @@ def pattern_matches(pattern: str, value: str, *, allow: bool = False) -> bool:
     deny 对路径做 realpath + casefold（宽松命中）；allow 保持原样匹配。"""
     pattern = _normalize_text(pattern)
     value, readings = _split_readings(value)
-    if not allow and any(
-        pattern_matches(pattern, reading) for reading in readings if reading != _POWERSHELL_UNKNOWN
-    ):
-        return True
+    if not allow and readings:
+        # Only a command has readings, so the rule names a program first.
+        named = {pattern, _windows_rule_command(pattern)} if os.name == "nt" else {pattern}
+        if any(
+            pattern_matches(spelled, reading)
+            for reading in readings if reading != _POWERSHELL_UNKNOWN for spelled in named
+        ):
+            return True
     if value.startswith(_POWERSHELL_UNREAD_PREFIX):
         text = value[len(_POWERSHELL_UNREAD_PREFIX):]
         if allow:

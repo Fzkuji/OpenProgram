@@ -250,28 +250,52 @@ def _redacted_stderr(stderr: bytes) -> str:
 
 async def _run_helper(cfg: CredentialProcessConfig) -> str:
     from openprogram.host._platform.terminal import executable_cmd
-    from openprogram.host._platform.process_ownership import no_window_creation_flags
+    from openprogram.host._platform.process_ownership import ProcessTreeOwner
+    from openprogram.host._platform.processes import console_text
 
     env = os.environ.copy()
     env.update(cfg.env)
-    proc = await asyncio.create_subprocess_exec(
+    # On Windows a helper is often a .cmd file, whose program is a child
+    # process. The tree ends with the time limit or the caller's cancellation.
+    tree = ProcessTreeOwner() if os.name == "nt" else None
+    start = tree.create_subprocess_exec if tree is not None else asyncio.create_subprocess_exec
+    proc = await start(
         *executable_cmd(cfg.command),
+        stdin=asyncio.subprocess.DEVNULL if tree is not None else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
         cwd=cfg.cwd,
-        creationflags=no_window_creation_flags(),
     )
+
+    async def end() -> None:
+        if tree is None or not tree.terminate():
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await proc.wait()
+
     try:
         stdout, stderr = await asyncio.wait_for(
             proc.communicate(), timeout=cfg.timeout_seconds,
         )
     except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
+        await end()
         raise RuntimeError(f"helper timed out after {cfg.timeout_seconds}s")
+    except asyncio.CancelledError:
+        await end()
+        raise
+    if tree is not None:
+        tree.release()
     if proc.returncode != 0:
         raise RuntimeError(
             f"helper exited {proc.returncode}: {_redacted_stderr(stderr)}"
         )
-    return stdout.decode("utf-8")
+    try:
+        return stdout.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if os.name != "nt":
+            raise
+        # A PowerShell helper writes in the code page of its console.
+        return console_text(stdout)

@@ -49,6 +49,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from openprogram.state.files.text_encoding import read_text
+
 from .base import Agent, App, Members, Wiring, Write
 
 ID = "openprogram"
@@ -78,7 +80,7 @@ def _wire(at: Wiring) -> list[Write]:
     from .engine import AgentConfigError
     path, v1 = config_path(), at.base("openai-chat")
     try:
-        doc = json.loads(path.read_text(encoding="utf-8") or "{}")
+        doc = json.loads(read_text(path) or "{}")
     except (OSError, ValueError):
         doc = {}
     if not isinstance(doc, dict):
@@ -176,7 +178,7 @@ def check(v1: str, key: str) -> str:
     (magpie ``Check``): nothing while the provider with OpenProgram's id isn't
     OpenProgram's; else its model gone, or its address or key off."""
     try:
-        doc = json.loads(config_path().read_text(encoding="utf-8") or "{}")
+        doc = json.loads(read_text(config_path()) or "{}")
     except (OSError, ValueError):
         doc = {}
     doc = doc if isinstance(doc, dict) else {}

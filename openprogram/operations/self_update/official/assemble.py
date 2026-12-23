@@ -38,7 +38,7 @@ import shutil
 import threading
 
 from openprogram.host._platform import runtime_layout as paths
-from openprogram.host._platform.filesystem import filesystem_path, replace_file, retry_sharing_violation
+from openprogram.host._platform.filesystem import filesystem_path, move_folder, retry_sharing_violation
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.operations.self_update.versions import pointer as pointers
 from openprogram.operations.self_update.versions import store as sealed
@@ -500,7 +500,9 @@ def assemble_base(layout: Layout, update: Plan) -> bool:
         python = paths.base_python(staging)
         if not (python.is_file() or python.is_symlink()):
             raise ReleaseError("the runtime layer holds no Python")
-        replace_file(staging, target)
+        if os.name == "nt":
+            sealed.flush_files(staging)  # A base that is here is taken as whole from now on.
+        move_folder(staging, target)
     finally:
         remove_tree(staging)
     return True
@@ -629,7 +631,9 @@ def stage_shell(layout: Layout, update: Plan, transport: Transport) -> Path | No
         if remaining:
             raise PermissionError(f"cannot remove previously staged App at {final}: {remaining[0]}")
         final.parent.mkdir(parents=True, exist_ok=True)
-        replace_file(target, final)
+        if os.name == "nt":
+            sealed.flush_files(target)  # The recorded App has to be whole after a power cut too.
+        move_folder(target, final)
         shells.record(layout, manifest=update.shell_manifest, meta=layer.meta, path=final, app=app)
     finally:
         remove_tree(work)

@@ -13,6 +13,9 @@ those names its project itself (field ``project`` of its record), so moving one
 changes no file here. ``changing`` is one lock for all of them, across
 processes, because a folder and an identity belong to one project only. A
 reader needs no lock: a file is replaced as a whole.
+
+While the one list of an earlier version is still there (``former_list``), a
+project without a file is read from it, and a change makes the files first.
 """
 from __future__ import annotations
 
@@ -27,12 +30,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform.filesystem import replace_file, sync_directory, write_json_atomic
+from openprogram.host._platform.filesystem import (
+    remove_file, replace_file, retry_sharing_violation, sync_directory, write_json_atomic,
+)
+from openprogram.state.store.record.old_form import project_lists
 from openprogram.state.store.session.files.session_lock import registry_file_lock
+
+from .former_list import FILE, finish, former_rows
 
 _log = logging.getLogger(__name__)
 
-FILE = "project.json"
 Row = dict[str, Any]
 
 #: A file changed again within this long of being read can keep its size and
@@ -64,11 +71,24 @@ def _path(project_id: str) -> Path | None:
 @contextmanager
 def changing() -> Iterator[None]:
     """Hold the projects for one read and write. Inside another one of this thread it is part of that one."""
+    root = folder()
+    with locked(root):
+        old, kept = project_lists(root.parent)
+        if old.exists():
+            try:
+                finish(old, kept)
+            except OSError as error:
+                raise ProjectStoreError(f"cannot take over the projects in {old}: {error}") from error
+        yield
+
+
+@contextmanager
+def locked(root: Path) -> Iterator[None]:
+    """The lock of :func:`changing` alone, for the projects in ``root``."""
     with _lock:
         if getattr(_held, "on", False):
             yield
             return
-        root = folder()
         root.mkdir(parents=True, exist_ok=True)
         with registry_file_lock(root, "projects-registry"):
             _held.on = True
@@ -80,6 +100,7 @@ def changing() -> Iterator[None]:
 
 def rows() -> dict[str, Row]:
     """Every project by its id, the home project first and then by age. The rows are shared: change a copy."""
+    former = _former()      # first: the list goes when every project has its file
     try:
         with os.scandir(folder()) as entries:
             names = [entry.name for entry in entries if entry.name[0] != "."]
@@ -87,9 +108,16 @@ def rows() -> dict[str, Row]:
         return {}
     except OSError as error:
         raise ProjectStoreError(f"cannot read the projects in {folder()}: {error}") from error
-    found = [(name, value) for name in names if (value := row(name)) is not None]
+    found = [(name, value) for name in dict.fromkeys((*names, *former)) if (value := row(name)) is not None]
     found.sort(key=lambda pair: (not pair[1].get("is_default"), pair[1].get("created_at") or 0, pair[0]))
     return dict(found)
+
+
+def _former() -> dict[str, Row]:
+    try:
+        return former_rows(folder())
+    except OSError as error:
+        raise ProjectStoreError(f"cannot read the former list of projects in {folder()}: {error}") from error
 
 
 def row(project_id: str) -> Row | None:
@@ -98,11 +126,12 @@ def row(project_id: str) -> Row | None:
     if path is None:
         return None
     key = str(path)
+    former = None if key in _read else _former().get(project_id)        # first, as in :func:`rows`
     try:
         info = os.stat(path)
     except (FileNotFoundError, NotADirectoryError):
         _read.pop(key, None)
-        return None
+        return former
     except OSError as error:
         raise ProjectStoreError(f"cannot read {path}: {error}") from error
     identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
@@ -123,7 +152,7 @@ def row(project_id: str) -> Row | None:
 
 def _load(path: Path) -> Row | None:
     try:
-        value = json.loads(path.read_bytes())
+        value = json.loads(retry_sharing_violation(path.read_bytes))    # Windows refuses it while the file is replaced
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as error:
@@ -167,7 +196,7 @@ def remove(project_id: str) -> None:
     """Take a project out of the list, inside :func:`changing`. Its settings and its memory stay."""
     path = _path(project_id)
     if path is not None and path.exists():
-        path.unlink()
+        remove_file(path)
         sync_directory(path.parent)
         _read.pop(str(path), None)
         _tell(project_id, None)
@@ -185,4 +214,4 @@ def _tell(project_id: str, value: Row | None) -> None:
             _log.warning("project %s is not in the catalog yet", project_id, exc_info=True)
 
 
-__all__ = ["FILE", "ProjectStoreError", "changing", "folder", "remove", "row", "rows", "save"]
+__all__ = ["FILE", "ProjectStoreError", "changing", "folder", "locked", "remove", "row", "rows", "save"]

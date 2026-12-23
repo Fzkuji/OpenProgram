@@ -125,6 +125,46 @@ test("a file changed while a command ran goes back only when selected, with the 
   ]);
 });
 
+test("a moved file leaves its new path only together with the return to its old one", async () => {
+  const rows = selected => [
+    { path: "/w/src/a.py", action: "restore", ...(selected ? { selected } : {}) },
+    { path: "/w/lib/a.py", action: "delete", restores: "/w/src/a.py", ...(selected ? { selected } : {}) },
+  ];
+  answers["/api/chat/rewind_plan"] = plan({ has_changes: false, observed: rows(false) });
+  await actions.requestRewind("S", "u1", "hello");
+  assert.deepEqual(useRewindStore.getState().flow.observed, []);
+  answers["/api/chat/rewind_plan"] = plan({ has_changes: true, observed: rows(true) });
+  await actions.setObservedSelected("/w/lib/a.py", true);
+  assert.deepEqual(useRewindStore.getState().flow.observed, ["/w/lib/a.py", "/w/src/a.py"]);
+  answers["/api/chat/rewind_plan"] = plan({ has_changes: false, observed: rows(false) });
+  await actions.setObservedSelected("/w/src/a.py", false);
+  assert.deepEqual(useRewindStore.getState().flow.observed, []);
+  actions.cancelRewind();
+});
+
+test("unselecting one of the files moved in a chain unselects those that need it", async () => {
+  const rows = [
+    { path: "/w/old/a.py", action: "delete", restores: "/w/lib/a.py", selected: true },
+    { path: "/w/lib/a.py", action: "restore", restores: "/w/src/a.py", selected: true },
+    { path: "/w/src/a.py", action: "restore", selected: true },
+  ];
+  answers["/api/chat/rewind_plan"] = plan({ has_changes: true, observed: rows });
+  await actions.requestRewind("S", "u1", "hello");
+  answers["/api/chat/rewind_plan"] = plan({ has_changes: false, observed: rows.map(({ selected, ...row }) => row) });
+  await actions.setObservedSelected("/w/src/a.py", false);
+  assert.deepEqual(useRewindStore.getState().flow.observed, []);
+  actions.cancelRewind();
+});
+
+test("a file the plan puts back by itself is shown as selected", async () => {
+  answers["/api/chat/rewind_plan"] = plan({
+    has_changes: true, observed: [{ path: "/w/a.py", action: "restore", selected: true }],
+  });
+  await actions.requestRewind("S", "u1", "hello");
+  assert.deepEqual(useRewindStore.getState().flow.observed, ["/w/a.py"]);
+  actions.cancelRewind();
+});
+
 test("a stale plan stays open, says why and refreshes the hash", async () => {
   answers["/api/chat/rewind_plan"] = plan({ has_changes: true, summary: { files: 1 } });
   answers["/api/chat/rewind"] = { status: 409, data: { error: "Files changed since you asked to rewind. Rewind again." } };

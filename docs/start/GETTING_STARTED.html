@@ -10,7 +10,7 @@ irm https://openprogram.io/install.ps1 | iex          # Windows x64, PowerShell<
 <tbody>
 <tr><th scope="row">Included</th><td>Python, Node.js, Git and the Web UI; nothing else to install</td></tr>
 <tr><th scope="row">Apps</th><td>macOS is a DMG, Linux a deb or AppImage, Windows an installer: <a href="../install/install.html#choose">Install</a></td></tr>
-<tr><th scope="row">Windows sandbox</th><td>Execution is separate</td></tr>
+<tr><th scope="row">Windows sandbox</th><td>Optional; needs WSL2 with bubblewrap: <a href="../capabilities/permissions.html#sandbox">Sandbox</a></td></tr>
 </tbody>
 </table>
 <p class="note">Platforms, Apps and development checkouts: <a href="../install/install.html">Install</a>.</p>
@@ -26,7 +26,8 @@ irm https://openprogram.io/install.ps1 | iex          # Windows x64, PowerShell<
 </table>
 <details id="env-key">
 <summary>Key already in your environment</summary>
-<pre translate="no"><code>printf %s "$OPENAI_API_KEY" | openprogram providers login openai --api-key-stdin</code></pre>
+<pre translate="no"><code>printf %s "$OPENAI_API_KEY" | openprogram providers login openai --api-key-stdin    # macOS, Linux
+$env:OPENAI_API_KEY | openprogram providers login openai --api-key-stdin           # PowerShell</code></pre>
 <p>Start OpenProgram with your provider’s variable set to import its key on first use of the profile. If the profile already exists and you want to add another key, use the command above. You can manage both in <strong>Settings → Model Services</strong>.</p>
 </details>
 

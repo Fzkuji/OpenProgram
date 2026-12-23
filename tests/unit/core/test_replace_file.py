@@ -67,7 +67,22 @@ def test_replace_gives_up_after_its_bound(tmp_path, windows, monkeypatch):
         filesystem.replace_file(source, tmp_path / "state.json")
 
 
-def test_posix_reports_a_refusal_at_once(tmp_path, held_destination):
+def test_a_folder_in_the_files_place_is_refused_at_once(tmp_path, monkeypatch):
+    """Windows gives the refusal of a held file, which is not waited for here."""
+    replaced = []
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda *names: (replaced.append(names), real(*names)))
+    source, target = tmp_path / "new", tmp_path / "state.json"
+    source.write_bytes(b"new")
+    target.mkdir()
+
+    with pytest.raises(IsADirectoryError):
+        filesystem.replace_file(source, target)
+    assert len(replaced) == 1 and source.read_bytes() == b"new" and target.is_dir()
+
+
+def test_posix_reports_a_refusal_at_once(tmp_path, held_destination, monkeypatch):
+    monkeypatch.setattr(filesystem, "_sys", SimpleNamespace(platform="linux"))
     source = tmp_path / "new"
     source.write_bytes(b"new")
 

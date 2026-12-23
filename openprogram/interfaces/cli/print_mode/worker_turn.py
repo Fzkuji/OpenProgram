@@ -168,7 +168,9 @@ def _terminal_ask(question: str, function: str) -> str | None:
     goes unanswered: the turn continues as if the user had not replied,
     which is what the Web UI does when the page is gone.
     """
-    if not sys.stdin.isatty():
+    from openprogram.interfaces.cli.terminal import is_tty
+
+    if not is_tty(sys.stdin):
         return None
     label = f" ({function})" if function else ""
     sys.stderr.write(f"\n? {question}{label}\n> ")

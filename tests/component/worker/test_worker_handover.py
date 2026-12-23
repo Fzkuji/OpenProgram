@@ -25,17 +25,18 @@ def state(tmp_path, monkeypatch):
 def predecessor(state):
     """A process that holds the lock as the running worker does, until it is told to stop."""
     process = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
-        import pathlib, signal, sys, time
+        import os, pathlib, signal, sys, time
         from openprogram.host.worker import paths
         paths.state_dir = lambda: pathlib.Path({str(state)!r})
         from openprogram.host.worker.lock import WorkerLock
         lock = WorkerLock()
         assert lock.try_acquire()
-        print("held", flush=True)
+        print(os.getpid(), flush=True)
         sys.stdin.read()
         lock.release()
     """)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    assert process.stdout.readline().strip() == "held"
+    # The python.exe of a Windows virtual environment is a launcher; its child holds the lock.
+    process.pid = int(process.stdout.readline())
     yield process
     process.kill()
     process.wait()

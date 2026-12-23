@@ -24,7 +24,9 @@ from threading import RLock
 from typing import Any
 
 from . import hooks as _hooks, paths, registry, trust as _trust
+from openprogram.host._platform.filesystem import is_directory_link
 from openprogram.runtime import program_host
+from openprogram.state.files.text_encoding import read_text, text_or_none
 from .manifest import (
     PluginContainsCode,
     PluginManifest,
@@ -115,7 +117,7 @@ def _scan_local() -> list[PluginManifest]:
             continue
         mf = parse_manifest_dir(child)
         if mf:
-            mf.source_kind = "link" if child.is_symlink() else "path"
+            mf.source_kind = "link" if is_directory_link(child) else "path"
             out.append(mf)
     return out
 
@@ -214,9 +216,8 @@ def _rel(plugin: Plugin, value: str) -> Path:
 def _md_commands(directory: Path) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for md_file in sorted(directory.rglob("*.md")) if directory.is_dir() else []:
-        try:
-            text = md_file.read_text(encoding="utf-8")
-        except OSError:
+        text = text_or_none(md_file)
+        if text is None:
             continue
         fm, body = _split_frontmatter(text)
         out.append({"name": fm.get("name", md_file.stem),
@@ -233,7 +234,10 @@ def _agent_definitions(plugin: Plugin, value: Any) -> list[dict[str, Any]]:
     rows = []
     directory = _rel(plugin, value)
     for md_file in sorted(directory.glob("*.md")) if directory.is_dir() else []:
-        fm, body = _split_frontmatter(md_file.read_text(encoding="utf-8"))
+        text = text_or_none(md_file)
+        if text is None:
+            continue
+        fm, body = _split_frontmatter(text)
         rows.append({"name": fm.get("name", md_file.stem), "description": fm.get("description", ""),
                      "prompt": body.strip(), "tools": fm.get("tools", "")})
     return rows
@@ -271,7 +275,7 @@ def _install_agents(ctx: Any, plugin: Plugin, value: Any) -> None:
 def _mcp_entries(plugin: Plugin, value: Any) -> dict[str, dict[str, Any]]:
     """``mcpServers`` inline or as a ``.mcp.json``-style file."""
     if isinstance(value, str):
-        value = json.loads(_rel(plugin, value).read_text(encoding="utf-8"))
+        value = json.loads(read_text(_rel(plugin, value)))
     if isinstance(value, dict) and isinstance(value.get("mcpServers"), dict):
         value = value["mcpServers"]
     if not isinstance(value, dict):
@@ -282,7 +286,7 @@ def _mcp_entries(plugin: Plugin, value: Any) -> dict[str, dict[str, Any]]:
 def _lsp_entries(plugin: Plugin, value: Any) -> dict[str, dict[str, Any]]:
     """``lspServers`` inline or as a plugin-relative JSON file."""
     if isinstance(value, str):
-        value = json.loads(_rel(plugin, value).read_text(encoding="utf-8"))
+        value = json.loads(read_text(_rel(plugin, value)))
     if isinstance(value, dict) and isinstance(value.get("lspServers"), dict):
         value = value["lspServers"]
     if not isinstance(value, dict):
@@ -290,8 +294,11 @@ def _lsp_entries(plugin: Plugin, value: Any) -> dict[str, dict[str, Any]]:
     return {str(k): dict(v) for k, v in value.items() if isinstance(v, dict)}
 
 
-def _activate(plugin: Plugin) -> None:
+def _activate(plugin: Plugin) -> str:
     """Mount the plugin's manifest contents through its context.
+
+    Returns what the owner has to know about a hook this computer cannot run
+    (``hooks.mount``), ``""`` when everything is mounted.
 
     Everything goes through one :class:`ProgramContext`; a failure part way
     undoes what already registered, so a broken plugin leaves no trace.
@@ -304,6 +311,7 @@ def _activate(plugin: Plugin) -> None:
     plugin.ctx = ctx
     ep = dict(mf.entrypoints)
     contrib: dict[str, Any] = {}
+    notice = ""
     try:
         if isinstance(ep.get("skills"), str):
             ctx.skills(ep["skills"])
@@ -318,9 +326,9 @@ def _activate(plugin: Plugin) -> None:
                 ctx.command(c["name"], c["prompt"], c["description"])
         hooks_ep = ep.get("hooks")
         if isinstance(hooks_ep, str):
-            hooks_ep = json.loads(_rel(plugin, hooks_ep).read_text(encoding="utf-8"))
+            hooks_ep = json.loads(read_text(_rel(plugin, hooks_ep)))
         for hook in _hooks.command_hooks(hooks_ep, mf.root):
-            _hooks.mount(ctx, hook)
+            notice = _hooks.mount(ctx, hook) or notice
         for server, entry in _mcp_entries(plugin, ep.get("mcpServers")).items():
             ctx.mcp_server(server, entry)
         for lang_id, entry in _lsp_entries(plugin, ep.get("lspServers")).items():
@@ -337,6 +345,7 @@ def _activate(plugin: Plugin) -> None:
         contrib["_commands"] = ctx.commands
     plugin.contrib = contrib
     registry.set_plugin_contrib(mf.name, contrib)
+    return notice
 
 
 def _deactivate(plugin: Plugin) -> list[str]:
@@ -461,7 +470,7 @@ def load_plugin(name: str) -> Plugin:
         p.error = ""
         try:
             _check(p)
-            _activate(p)
+            notice = _activate(p)
         except Exception as e:
             p.enabled = False
             p.loaded = False
@@ -471,7 +480,7 @@ def load_plugin(name: str) -> Plugin:
             raise
         p.loaded = True
         p.enabled = True
-        p.error = "deprecated" if p.manifest.deprecated else ""
+        p.error = "; ".join(filter(None, ("deprecated" if p.manifest.deprecated else "", notice)))
         _errors.pop(name, None)
         s = _load_enabled()
         s.add(name)

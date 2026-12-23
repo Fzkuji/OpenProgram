@@ -26,7 +26,7 @@
 <tbody>
 <tr><th scope="row">Document publication</th><td>Binds file identity by device and inode at open and compares metadata stability separately within descriptor and pathname stat APIs, since Windows may represent their timestamps differently. A change within either API, or a content revision mismatch, rejects publication and keeps the original bytes.</td></tr>
 <tr><th scope="row">Document route fixtures</th><td>Isolate <code translate="no">HOME</code> and <code translate="no">USERPROFILE</code> and resolve state with the original path function, so lazy imports follow the current environment</td></tr>
-<tr><th scope="row">History ownership fixtures</th><td>Register <code translate="no">SessionStore.close</code> right after construction; closing cancels and joins deferred index writers before the production-thread teardown guard runs</td></tr>
+<tr><th scope="row">History ownership fixtures</th><td>Register <code translate="no">SessionStore.close</code> right after construction; on Windows it closes the open records, so the temporary folder can be removed</td></tr>
 <tr><th scope="row">Tracked-dispatch fixtures</th><td>Keep their <code translate="no">JobRunner</code> and register cleanup on acquiring it; request the non-waiting singleton shutdown, then join dispatcher, reconciler and budget threads before closing the <code translate="no">SessionStore</code></td></tr>
 <tr><th scope="row">Subprocess event cleanup</th><td>Assert the result returns while a callback is blocked, then release and join it; setup and host scheduling time do not count as latency</td></tr>
 </tbody>
@@ -35,4 +35,4 @@
 
 <h2 id="status">Implementation status</h2>
 
-<p>Native confirmation of the final x64 and ARM64 regression runs is outstanding. The <code translate="no">PYTHONUTF8=0</code> leg and, in the install smoke workflow, the App steps (<code translate="no">scripts/release/smoke-windows-desktop.ps1</code>), the x64 files on the Arm runner and the tool call through the worker (<code translate="no">scripts/release/smoke-tool-call.py</code>) have not run.</p>
+<p>Native confirmation of the final x64 and ARM64 regression runs is outstanding, and the <code translate="no">PYTHONUTF8=0</code> leg has not run. In the install smoke workflow, the App steps (<code translate="no">scripts/release/smoke-windows-desktop.ps1</code>), the x64 files on the Arm runner and the tool call through the worker (<code translate="no">scripts/release/smoke-tool-call.py</code>) have passed.</p>

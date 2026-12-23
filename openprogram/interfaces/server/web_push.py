@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import urlsplit
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file
 
 _log = logging.getLogger(__name__)
 
@@ -74,7 +74,7 @@ def _dir() -> Path:
     from openprogram.state.paths import get_state_dir
 
     path = get_state_dir() / "web_push"
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     return path
 
 

@@ -29,7 +29,7 @@ from typing import Any
 
 from .clipboard import Clipboard
 from .menus import Menus
-from .win32 import WindowState
+from .win32 import App, WindowState
 from .automation import Automation
 from .apps import Apps
 from .app_windows import AppWindows
@@ -40,17 +40,17 @@ from .actions import Actions
 
 
 class WindowsComputer(Clipboard, Menus, Automation, Apps, AppWindows, WindowReading, Pointer, Keyboard, Actions):
-    """One backend per worker; state is kept per (session, pid)."""
+    """One backend per worker; state is kept per (session, *App.state_key)."""
 
     STATELESS = frozenset({"menu", "show_window", "wait"})
 
     AT_FOCUS = frozenset({"copy", "press_key", "type_text", "paste"})
 
     def __init__(self) -> None:
-        self._states: dict[tuple[str, int], WindowState] = {}
+        self._states: dict[tuple, WindowState] = {}
+        self._shown_by: dict[str, App] = {}
         self._lock = threading.RLock()
         self._recordings: dict[str, Any] = {}
-        self._start_apps: tuple[float, list[dict[str, str]]] | None = None
 
 
 _BACKEND: WindowsComputer | None = None

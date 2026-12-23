@@ -158,7 +158,7 @@ def _preferred_default_model(provider: str) -> str | None:
         from openprogram.state.paths import get_config_path
         import json
         try:
-            with open(get_config_path(), "r", encoding="utf-8") as f:
+            with open(get_config_path(), "rb") as f:
                 root_cfg = json.load(f)
         except (FileNotFoundError, json.JSONDecodeError):
             root_cfg = {}

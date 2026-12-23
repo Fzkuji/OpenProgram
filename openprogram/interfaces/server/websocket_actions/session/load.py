@@ -144,13 +144,17 @@ def _branched_from(session_row: dict) -> dict | None:
     title, exists, point = "", False, None
     try:
         from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.record.old_form import is_old
         db = default_db()
-        source = db.get_session(source_id)
-        exists = source is not None
+        # From the list: to open the source would convert one that waits, however long it is.
+        source = db.listed_session(source_id)
+        exists = source is not None or db.is_there(source_id)
         title = str((source or {}).get("title") or "")
-        if exists and forked:
+        if exists and forked and not is_old(db.conversations_path, source_id):
             from openprogram.runtime.context.session_dag.branch_session import fork_point
             point = fork_point(source_id, str(lineage["msg_id"]), store=db)
+    except OSError:
+        exists = True       # nobody could look: that does not mean it was deleted
     except Exception:  # noqa: BLE001 — the banner falls back to a generic name
         title, exists, point = "", False, None
     return {"session_id": lineage["session_id"],
@@ -202,14 +206,6 @@ def _create_session_for_load(_s, session_id, *, hydrate_messages: bool):
         return _s._get_or_create_session(session_id)
 
 
-def _is_there(db, session_id: str) -> bool:
-    """Whether the conversation is there; one of an older form is converted first."""
-    from openprogram.operations.utility_host import conversations
-
-    return db.get_session(session_id) is not None or (
-        conversations.convert_now(session_id) and db.get_session(session_id) is not None)
-
-
 async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = True):
     """The in-memory session, hydrated from SessionDB on a cold load; None when it does not exist."""
     with _s._sessions_lock:
@@ -226,8 +222,13 @@ async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = T
         if trace is not None:
             trace.cold = True
         from openprogram.runtime.context.session_database import default_db as _db_probe
+        from openprogram.state.store.record.old_form import StillOld
         try:
-            _exists = await _session_io(_is_there, _db_probe(), session_id)
+            _exists = await _session_io(_db_probe().get_session, session_id) is not None
+        except StillOld:
+            raise       # it is there: the answer says why it cannot be shown
+        except OSError as exc:
+            raise _read_failed(session_id, exc) from exc     # nobody could see whether it is there: it is not shown as a new one
         except Exception:
             _exists = False
         if _exists:

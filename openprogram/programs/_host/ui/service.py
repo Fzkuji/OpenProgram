@@ -262,7 +262,9 @@ class ApplicationService:
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         if warm:
             env["OPENPROGRAM_APPLICATION_WARM"] = json.dumps({"root": app["path"], "entry": app["backend"]["entry"]})
-        return {"args": [str(executable), "-m", "openprogram.programs._host.ui.runner"],
+        # UTF-8 mode: the messages, and the files a backend opens, are not in
+        # the Windows ANSI code page.
+        return {"args": [str(executable), "-X", "utf8", "-m", "openprogram.programs._host.ui.runner"],
                 "stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL,
                 "cwd": app["path"], "env": env}
 

@@ -16,6 +16,19 @@ CREDENTIAL_BUNDLES = frozenset({
     "com.apple.passwords",
 })
 
+# The same on Windows, by program name: the password, PIN and Windows Hello prompt,
+# the User Account Control prompt, the sign-in and lock screens, and the two
+# windows that show stored passwords (keymgr.dll runs in rundll32). The Windows
+# drivers add them, so a program of the same name elsewhere is not refused.
+WINDOWS_CREDENTIAL_PROGRAMS = frozenset({
+    "credentialuibroker",
+    "consent",
+    "logonui",
+    "lockapp",
+    "credwiz",
+    "keymgr",
+})
+
 # All applications excluded from workflow recording and Live Control captures
 # and targets: OpenProgram itself, CREDENTIAL_BUNDLES, and password managers.
 SENSITIVE_BUNDLES = CREDENTIAL_BUNDLES | frozenset({
@@ -39,4 +52,5 @@ def hidden_from_capture(bundle: str, name: str = "", *, refused: frozenset[str] 
     return key.startswith(OWN_PREFIX) or key in SENSITIVE_BUNDLES or bool(names & refused)
 
 
-__all__ = ["CREDENTIAL_BUNDLES", "OWN_PREFIX", "SENSITIVE_BUNDLES", "hidden_from_capture"]
+__all__ = ["CREDENTIAL_BUNDLES", "OWN_PREFIX", "SENSITIVE_BUNDLES", "WINDOWS_CREDENTIAL_PROGRAMS",
+           "hidden_from_capture"]

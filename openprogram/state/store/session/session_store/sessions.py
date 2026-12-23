@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from openprogram.state.facts import execution as execution_facts
+from openprogram.state.facts import old_conversations
 from openprogram.state.store.catalog import removal
+from openprogram.state.store.record import old_form
 
 from . import shared
 from .index import row_of
@@ -410,6 +412,8 @@ class SessionsOperations:
         most: the one HEAD names, since a HEAD on a call is its reply."""
         pair = self._open(session_id)
         if pair is None:
+            if is_session_id(session_id) and not self.read_only and (self.listed_session(session_id) or {}).get("old_form"):
+                self.catalog.note_old()     # its old folder went since: the list has it no more
             return None
         return self._meta_to_session(session_id, dict(pair[1].meta), head_id=pair[1].head_id)
 
@@ -419,13 +423,16 @@ class SessionsOperations:
         if not is_session_id(session_id):
             return
         root = self.root_path if self._explicit_root else None
+        was_old = old_form.is_old(self.conversations_path, session_id)
+        if was_old:
+            old_conversations.remove(self.conversations_path, session_id)   # nobody waits for its record any more
         with self._conversation_write_lock(session_id):
             folder = self._session_dir(session_id)
             pair = self._open(session_id)
             if pair is not None:
                 removal.delete(pair[0].record)
                 self._mark_search_deleted(session_id)       # for the case that the index was locked
-            elif shared.is_deleted(self.root_path, session_id):
+            elif not was_old and shared.is_deleted(self.root_path, session_id):
                 # What a request already under way stored in the folder after the deletion.
                 shared.remove_tree(folder, ignore_errors=True)
                 return
@@ -453,6 +460,7 @@ class SessionsOperations:
         offset: int = 0,
         source: shared.Optional[str] = None,
         include_archived: bool = False,
+        with_record: bool = False,
         **filters: shared.Any,
     ) -> list[dict[str, shared.Any]]:
         """The rows of the catalog, newest activity first. None requests all matching rows.
@@ -463,14 +471,18 @@ class SessionsOperations:
         session (memory scan, run-state repair, commit lookup) pass
         ``include_archived=True``; an explicit ``archived=`` filter
         selects one side on its own.
+
+        A conversation of the old form is listed like the others, and is
+        converted by whoever opens it. A pass that opens each one asks for
+        those ``with_record`` and meets the others once they are converted.
         """
         self._look_for_other_writers()
         asked = {key: value for key, value in filters.items() if value is not None}
         archived = asked.pop("archived", None if include_archived else False)
         if not asked:
-            return self._rows(agent_id=agent_id, source=source, archived=archived,
+            return self._rows(agent_id=agent_id, source=source, archived=archived, with_record=with_record,
                               limit=None if limit is None else max(0, limit), offset=max(0, offset))
-        rows = [row for row in self._rows(agent_id=agent_id, source=source, archived=archived)
+        rows = [row for row in self._rows(agent_id=agent_id, source=source, archived=archived, with_record=with_record)
                 if all(row.get(key) == value for key, value in asked.items())]
         return rows[offset:] if limit is None else rows[offset:offset + limit]
 
@@ -485,6 +497,10 @@ class SessionsOperations:
             running = session_id in self._running_here
         return row_of(found, running)
 
+
+    def is_there(self, session_id: str) -> bool:
+        """Whether there is such a conversation, also one of the old form, which stays as it is."""
+        return old_form.is_old(self.conversations_path, session_id) or self._open(session_id) is not None
 
     def set_archived(self, session_id: str, archived: bool) -> bool:
         """Flip a session's archive flag. Returns False if unknown.

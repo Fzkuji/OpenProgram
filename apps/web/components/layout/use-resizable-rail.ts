@@ -555,6 +555,8 @@ export function useResizableRail({
 
   return {
     style,
+    /** The open rail's width, in both states. */
+    openWidth: shownWidth,
     /** The duration and curve of the move, for what is animated by script with it. */
     pace,
     /** Closed and at rest: true once a close has arrived, false from the

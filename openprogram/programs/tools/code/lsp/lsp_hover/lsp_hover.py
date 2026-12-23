@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.lsp.shared import mesh_lsp_query, position, prepare
 
@@ -23,6 +24,7 @@ def _hover_impl(file: str, line: int, column: int) -> str:
     mesh_res = mesh_lsp_query("hover", file, line=line, column=column)
     if mesh_res is not None:
         return mesh_res
+    file = drive_path(file)
     server, uri, error = prepare(file)
     if error:
         return error

@@ -36,6 +36,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+
 from .types import (
     AuthCorruptCredentialError,
     AuthEvent,
@@ -176,7 +178,7 @@ class AuthStore:
         """``carry_over=False`` opens another instance's store only to read
         it, leaving its old layout for that instance to carry over."""
         self._root = root or default_root()
-        self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._root.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         self._pools: OrderedDict[str, CredentialPool] = OrderedDict()
         self._revisions: OrderedDict[str, str] = OrderedDict()
         self._usage_revisions: OrderedDict[str, str] = OrderedDict()

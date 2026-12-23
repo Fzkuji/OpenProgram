@@ -51,7 +51,7 @@
 <li>No conversation is read. The list is in <code translate="no">catalog.sqlite</code>; a missing or damaged file is made again from the records by the first list.</li>
 <li>A <code translate="no">running</code> row is shown as <code translate="no">idle</code> and not written back; another process may be running it. Execution recovery is separate, and reads only conversations in which something is unfinished.</li>
 <li>After the first list is served, <a href="storage-consistency.html#registry-sweep">reconciliation</a> looks at what a killed process left.</li>
-<li>Conversations of older versions are <a href="conversation-record.html#conversion">converted</a> in the background.</li>
+<li>Conversations of older versions are <a href="conversation-conversion.html">converted</a> in the background and listed meanwhile. The start does not wait for it.</li>
 </ol>
 <p class="note">A folder without <code translate="no">record.sqlite</code> is no conversation; nothing is moved or removed because of it. There is no expiry and no limit on the number of conversations.</p>
 
@@ -61,8 +61,8 @@
 <thead><tr><th scope="col">Left by the conversation</th><th scope="col">After the delete</th></tr></thead>
 <tbody>
 <tr><th scope="row">Delete mark, <code translate="no">.deleted/&lt;id&gt;</code></th><td>Kept for good: about 80 bytes, read by name, never listed. It is what refuses a late writer, an import, a conversion, a channel route or a backup that would bring the id back</td></tr>
-<tr><th scope="row">Lock files in <code translate="no">projects/</code>: <code translate="no">.locks/&lt;id&gt;.lock</code>, <code translate="no">.goal-locks/&lt;hash&gt;.lock</code></th><td>Removed by the delete, under the conversation's lock, after the mark is written</td></tr>
-<tr><th scope="row">File history, <code translate="no">shadow-git/&lt;hash&gt;/</code></th><td>The repository belongs to a directory. It lists the conversations that committed into it in <code translate="no">.git/openprogram-sessions/</code> and is removed when the last one listed is deleted. Removing the emptied list is the claim: it fails while a conversation is listed, so one that lists itself at that moment keeps the repository</td></tr>
+<tr><th scope="row">Lock files in <code translate="no">projects/</code>: <code translate="no">.locks/&lt;id&gt;.lock</code>, <code translate="no">.goal-locks/&lt;hash&gt;.lock</code></th><td>Removed by the delete, under the conversation's lock, after the mark is written. Windows removes no open file: there <code translate="no">.locks/&lt;id&gt;.lock</code>, which is empty, stays until the next start</td></tr>
+<tr><th scope="row">File history, <code translate="no">shadow-git/&lt;hash&gt;/</code></th><td>The repository belongs to a directory. It lists the conversations that committed into it in <code translate="no">.git/openprogram-sessions/</code> and is removed when the last one listed is deleted. Removing the emptied list is the claim: it fails while a conversation is listed, so one that lists itself at that moment keeps the repository. One that cannot be removed because a program has a file in it open (Windows) is listed again, and the next start removes it</td></tr>
 <tr><th scope="row">REST reads of the id</th><td><code translate="no">404 session_not_found</code> on <code translate="no">/context</code>, <code translate="no">/tokens</code>, <code translate="no">/branches/tokens</code>, <code translate="no">/context-range</code> and <code translate="no">/dag</code>, as for an id nobody created. A conversation the server holds in memory is known, so a draft's first Send is answered</td></tr>
 </tbody>
 </table>

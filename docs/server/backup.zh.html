@@ -42,7 +42,7 @@
 <ul>
 <li><code translate="no">cache/</code>、<code translate="no">tool_results/</code>、<code translate="no">browser-states/</code>、<code translate="no">chrome-profile/</code>、<code translate="no">trash/</code>、<code translate="no">shadow-git/</code>、<code translate="no">logs/</code>、<code translate="no">references/</code>（仓库克隆，用 <code translate="no">openprogram references refresh</code> 重新克隆）</li>
 <li><code translate="no">catalog.sqlite</code>、<code translate="no">search.sqlite</code>：对话列表和搜索索引，由 <code translate="no">conversations/</code> 重新生成</li>
-<li><code translate="no">conversations-before/</code>：<a href="../reference/design/runtime/session/conversation-record.zh.html#conversion">已转换</a>对话的旧文件</li>
+<li><code translate="no">conversations-before/</code>：<a href="../reference/design/runtime/session/conversation-conversion.zh.html">已转换</a>对话的旧文件</li>
 <li><code translate="no">*.log</code>、<code translate="no">*.lock</code>、<code translate="no">*.pid</code>、<code translate="no">*.port</code>、<code translate="no">*.sock</code>、状态文件的恢复副本、Web token</li>
 <li>凭据写入的临时文件，如 <code translate="no">.env.tmp</code> 和 <code translate="no">*.json.tmp</code></li>
 <li><code translate="no">profiles/</code>：旧的按账户登录用过的文件夹，现在没有地方读它</li>
@@ -72,7 +72,7 @@
 <details>
 <summary>归档与恢复的安全性</summary>
 <ul>
-<li>POSIX 使用 <code translate="no">0600</code>。Windows 源码 checkout 保留状态目录继承的 NTFS ACL。</li>
+<li>POSIX 使用 <code translate="no">0600</code>。Windows 保留状态目录继承的 NTFS ACL。</li>
 <li>归档写入唯一临时文件，刷盘后原子发布；POSIX 还会刷新目录。</li>
 <li>整个归档在任何内容可见之前校验：包含关系、成员类型、每个登记密钥文件的 JSON 结构。符号链接、硬链接和路径穿越成员被拒绝，被拒绝的归档不改变任何东西。</li>
 <li>文件经 owner 专用原子写入器发布，每次发布都记日志。崩溃或磁盘满中断的恢复，在下一次恢复开始时自动回退。</li>

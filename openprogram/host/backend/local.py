@@ -126,7 +126,7 @@ def host_shell_invocation(command: str, env: dict | None = None, *,
                 f' || printf %s {shlex.quote(fallback)})/shims/bin:$PATH"; export PATH; '
                 + command
             )
-        args, child_env = git_bash_invocation(profile.path, command, env)
+        args, child_env = git_bash_invocation(profile.path, command, env, utf8_console=True)
         return (args, False, child_env)
     if profile.is_powershell:
         args, child_env = powershell_invocation(profile.path, command, env)
@@ -157,7 +157,7 @@ class LocalBackend(Backend):
                 shell=use_shell,
                 timeout=timeout,
                 cwd=cwd,
-                env=env,
+                env=command_shell.environment_without_terminal(env),
             )
             sandbox_error = (
                 "denied" if _sandbox.is_sandbox_denial(

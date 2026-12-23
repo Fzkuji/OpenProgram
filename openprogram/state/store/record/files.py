@@ -25,7 +25,9 @@ from typing import Any, NamedTuple
 
 import zstandard
 
-from openprogram.host._platform.filesystem import O_BINARY, replace_file, restrict_directory_to_user, sync_directory
+from openprogram.host._platform.filesystem import (
+    O_BINARY, filesystem_path, plain_path, replace_file, restrict_directory_to_user, sync_directory,
+)
 
 from .database import flush_file
 from .packing import dumps, frame, loads, pack, unpack
@@ -101,9 +103,11 @@ def _extension(name: str | None, type: str | None) -> str:
 class Files:
     """The folder ``files/`` of one record."""
 
-    def __init__(self, folder: str) -> None:
-        self.home = folder
-        self.folder = os.path.join(folder, "files")
+    def __init__(self, folder: str, *, scratch: bool = False) -> None:
+        self.home = plain_path(folder)
+        # In a record nobody can see yet, the flush of the whole of it also empties the cache of the drive.
+        self._scratch = scratch
+        self.folder = os.path.join(self.home, "files")
         self._entries_changed = False
         self._spelled: list[tuple[str, str]] | None = None
         self._elsewhere: tuple[str, re.Pattern[str]] | None = None
@@ -111,16 +115,13 @@ class Files:
     def path(self, stored: str) -> Path:
         if not is_stored_name(stored):
             raise ValueError(f"not the name of a stored file: {stored!r}")
-        return Path(self.folder, stored)
+        return Path(filesystem_path(os.path.join(self.folder, stored)))
 
     def keep(self, content: bytes | str | os.PathLike[str], *, name: str | None = None,
              type: str | None = None) -> Kept:
         """Bring ``content``, bytes or the path of a file, to the disk. Done outside the write."""
-        if not os.path.isdir(self.folder):
-            os.makedirs(self.folder, exist_ok=True)
-            restrict_directory_to_user(self.folder)
-            sync_directory(os.path.dirname(self.folder))
-        temporary = os.path.join(self.folder, f".{uuid.uuid4().hex}.tmp")
+        self._make_folder()
+        temporary = filesystem_path(os.path.join(self.folder, f".{uuid.uuid4().hex}.tmp"))
         digest, size = hashlib.sha256(), 0
         try:
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_BINARY, 0o600)
@@ -129,7 +130,7 @@ class Files:
                     blocks = iter((content,))
                     source = None
                 else:
-                    source = open(content, "rb")
+                    source = open(filesystem_path(content), "rb")
                     blocks = iter(lambda: source.read(_BLOCK), b"")
                 try:
                     for block in blocks:
@@ -140,11 +141,18 @@ class Files:
                     if source is not None:
                         source.close()
                 target.flush()
-                flush_file(target.fileno())
+                (os.fsync if self._scratch else flush_file)(target.fileno())
         except BaseException:
             self.discard(temporary)
             raise
         return Kept(stored_name(digest.hexdigest(), name, type), size, name, type, temporary)
+
+    def _make_folder(self) -> None:
+        folder = filesystem_path(self.folder)
+        if not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=True)
+            restrict_directory_to_user(folder)
+            sync_directory(self.home)
 
     def publish(self, kept: Kept) -> None:
         """Give a kept file its name, inside the write that adds its row: a purge of the same content cannot run now."""
@@ -165,8 +173,7 @@ class Files:
         if not source.exists():
             _log.warning("%s is missing", source)
             return
-        target.parent.mkdir(exist_ok=True)
-        restrict_directory_to_user(target.parent)
+        self._make_folder()
         if not target.exists():
             try:
                 os.link(source, target)
@@ -195,7 +202,7 @@ class Files:
     def discard(path: str) -> bool:
         """Remove a file. ``False`` when Windows refuses because somebody has it open."""
         try:
-            os.unlink(path)
+            os.unlink(filesystem_path(path))
         except FileNotFoundError:
             pass
         except OSError:

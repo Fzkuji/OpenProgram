@@ -14,6 +14,11 @@ from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, name_kept_by_windows,
+)
+from openprogram.state.files.text_encoding import read_text
+
 from .project_scope import refuse_limited, requested_project
 
 _log = logging.getLogger(__name__)
@@ -152,20 +157,23 @@ def _create(body: dict) -> JSONResponse:
     raw = str(body.get("name") or "").strip().strip("/")
     # Allow hierarchical names like "research/literature/survey".
     segments = [seg for seg in raw.split("/") if seg]
-    if not segments or any(seg.startswith(".") or "\\" in seg for seg in segments):
+    if not segments or any(
+            seg.startswith(".") or "\\" in seg or name_kept_by_windows(seg) != seg for seg in segments):
         return JSONResponse(content={"error": "invalid name"}, status_code=400)
     name = "/".join(segments)
     # A skill made in the UI belongs to this instance, not to whatever
     # folder the server process happens to run in.
     skill_md = user_dir() / Path(*segments) / "SKILL.md"
-    if skill_md.exists() or _named(name, None) is not None:
+    folder = deep_directory(skill_md.parent)
+    if (folder / "SKILL.md").exists() or _named(name, None) is not None:
         return JSONResponse(content={"error": "skill already exists"}, status_code=409)
-    skill_md.parent.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     fm_lines = ["---", f"name: {name}", f'description: "{body.get("description", "")}"']
     if category := body.get("category", ""):
         fm_lines.append(f"category: {category}")
     fm_lines.append("---")
-    skill_md.write_text("\n".join(fm_lines) + "\n\n" + (body.get("body") or ""), encoding="utf-8")
+    text = "\n".join(fm_lines) + "\n\n" + (body.get("body") or "")
+    (folder / "SKILL.md").write_text(text, encoding="utf-8", newline="")
     _emit("skills:changed", {"name": name})
     return JSONResponse(content={"ok": True, "path": str(skill_md)})
 
@@ -189,7 +197,8 @@ def _rewrite(request: Request, name: str, project_id: str, source: str, body: di
     if not isinstance(new_text, str):
         return JSONResponse(content={"error": "'content' (string) required"}, status_code=400)
     try:
-        Path(s.path).write_text(new_text, encoding="utf-8")
+        # Line ends as given: Windows would write ``\r\n`` as ``\r\r\n``.
+        Path(filesystem_path(s.path)).write_text(new_text, encoding="utf-8", newline="")
     except OSError as e:
         return JSONResponse(content={"error": f"write failed: {e}"}, status_code=500)
     if s.trusted:
@@ -398,18 +407,22 @@ def register(app):
         _emit("skills:changed", {"installed": installed})
         return JSONResponse(content={"installed": installed})
 
-    # Before the route of the skill itself, whose ``{name:path}`` takes the rest.
+    # Before the route of the skill itself, whose name takes slashes and would match this path too.
     @app.get("/api/skills/{name:path}/file")
-    def get_skill_file(name: str, request: Request, path: str = "", project_id: str = "", source: str = ""):
+    def get_skill_file(name: str, request: Request, path: str | None = None,
+                       project_id: str = "", source: str = ""):
         """Read a single companion file under a skill's directory (e.g.
-        ``references/foo.md``). Path is sandboxed to the skill dir."""
+        ``references/foo.md``). Path is sandboxed to the skill dir. Without
+        ``path`` the address is that of a skill whose last folder is ``file``."""
+        if path is None:
+            return get_skill_endpoint(f"{name}/file", request, project_id, source)
         project, error = requested_project(request, project_id)
         if error is not None:
             return error
         s = _named(name, project, source)
         if s is None:
             return JSONResponse(content={"error": "not found"}, status_code=404)
-        root = Path(s.path).parent.resolve()
+        root = deep_directory(Path(s.path).parent).resolve()
         target = (root / path).resolve()
         try:
             target.relative_to(root)
@@ -418,8 +431,8 @@ def register(app):
         if not target.is_file():
             return JSONResponse(content={"error": "file not found"}, status_code=404)
         try:
-            text = target.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as e:
+            text = read_text(target)
+        except (OSError, UnicodeError) as e:
             return JSONResponse(content={"error": str(e)}, status_code=500)
         return JSONResponse(content={"path": path, "content": text})
 

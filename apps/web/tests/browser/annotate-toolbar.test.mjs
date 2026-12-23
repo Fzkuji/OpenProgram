@@ -16,24 +16,16 @@ installLoader({
     `,
     "/components/solar-icons/index.tsx": "export const SolarIcon = () => null;",
   },
-  stubs: {
-    "@/lib/shortcut-keys": `
-      export const isMacPlatform = () => Boolean(globalThis.__testMac);
-      export const useIsMacPlatform = () => Boolean(globalThis.__testMac);
-      export const platformKeys = (keys, mac = Boolean(globalThis.__testMac)) =>
-        mac ? keys : keys.replace(/[⌘⌥⌃]/g, (g) => ({ "⌘": "Ctrl+", "⌥": "Alt+", "⌃": "Ctrl+" })[g]);
-    `,
-  },
 });
 
 const win = installDom();
+Object.defineProperty(globalThis.navigator, "platform", { value: "Win32", configurable: true });
 const { createElement: h } = await import("react");
 const { AnnotateToolbar } = await import("../../components/annotate/annotate-toolbar.tsx");
 const { clampTextOrigin, isDarkInk } = await import("../../components/chat/composer/attach/image/image-annotator.tsx");
 const { COLORS, WIDTHS } = await import("../../lib/annotate/marks.ts");
 
 test("BROW-14 & OVLY-15: AnnotateToolbar uses localized swatch labels, platformKeys without Ctrl+⇧Z, and radiogroup arrow-key roving", async () => {
-  globalThis.__testMac = false;
   let color = COLORS[0];
   let width = WIDTHS[1];
 
@@ -94,7 +86,6 @@ test("BROW-14 & OVLY-15: AnnotateToolbar uses localized swatch labels, platformK
   assert.ok(!tipDetails.some((d) => d?.includes("Ctrl+⇧")), "must never mix Ctrl+ with macOS ⇧ symbol");
 
   await view.unmount();
-  delete globalThis.__testMac;
 });
 
 test("BROW-14: ImageAnnotator contrast-tone detection, frame coordinate clamping, and fullscreen z-index token", () => {

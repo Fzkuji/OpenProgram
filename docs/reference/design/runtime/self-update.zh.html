@@ -135,7 +135,7 @@
 <tr><th scope="row">队列</th><td>发现名额被占的请求校验后按序写入 <code translate="no">queue.json</code>，不建更新目录。结束的控制器或 worker 启动巡检取队首。</td></tr>
 <tr><th scope="row">验收者</th><td><code translate="no">store.claim_verifier</code>、<code translate="no">_validate_event</code>、<code translate="no">verification_channel.load_grant</code> 和 <code translate="no">control/recovery.py</code> 接受 <code translate="no">VERIFIER_PHASES = {TRIAL, VERIFYING}</code>。</td></tr>
 <tr><th scope="row"><code translate="no">self-updates/</code></th><td>有版本的协议，旧控制器和候选 worker 都读。<code translate="no">activating</code>、<code translate="no">verifying</code> 期间只有控制器写。带协议标记的文件中，读者忽略未知键。</td></tr>
-<tr><th scope="row">控制器</th><td>从 <code translate="no">versions/&lt;controller_version&gt;/venv</code> 运行 <code translate="no">python -I -B -m openprogram.operations.self_update.control.supervisor &lt;update_id&gt;</code>，到终态前钉住。异常退出时由 launchd <code translate="no">KeepAlive={SuccessfulExit=false}</code>、计划任务、<code translate="no">systemd-run --user</code> 重启，兜底用 <code translate="no">setsid</code>。</td></tr>
+<tr><th scope="row">控制器</th><td>从 <code translate="no">versions/&lt;controller_version&gt;/venv</code> 运行 <code translate="no">python -I -B -m openprogram.operations.self_update.control.supervisor &lt;update_id&gt;</code>，到终态前钉住。异常退出时由 launchd <code translate="no">KeepAlive={SuccessfulExit=false}</code>、计划任务、<code translate="no">systemd-run --user</code> 重启，兜底用 <code translate="no">setsid</code>。Windows 上的兜底进程由一个随即退出的父进程启动，所以结束 worker 的进程树不会结束控制器。</td></tr>
 <tr><th scope="row">存活</th><td>控制器把自己的 pid 和启动时间写进 <code translate="no">controller.json</code> 一次，之后什么也不写；Worker 的 watchdog（<code translate="no">control/watchdog.py</code>）在那个进程结束的一刻由操作系统得知并重启控制器，刚启动的给 30 秒出现。<code translate="no">maintenance.json</code> 带期限，过期标记被忽略。<code translate="no">probation_deadline</code> 过期在 launcher 处算失败。</td></tr>
 <tr><th scope="row">启动巡检</th><td><code translate="no">recover_pending_updates</code> 重启任何未结束更新的控制器。若 <code translate="no">activating</code>、<code translate="no">verifying</code> 时 <code translate="no">current</code> 已不指向候选，它记录 <code translate="no">rolled_back</code>、离开维护、交付结果并启动诊断。</td></tr>
 </tbody>
@@ -240,7 +240,7 @@ writer=controller</pre>
 <ol start="10">
 <li><code translate="no">compileall --invalidation-mode unchecked-hash</code>，源文件一律记作 <code translate="no">openprogram/…</code>。</li>
 <li>和早先版本<a href="#sharing">共用存储</a>。</li>
-<li><code translate="no">version.json</code>、<code translate="no">files.tsv</code>、<code translate="no">pristine.zip</code>；全部 fsync；改名为 <code translate="no">versions/&lt;id&gt;</code>。</li>
+<li><code translate="no">version.json</code>、<code translate="no">files.tsv</code>、<code translate="no">pristine.zip</code>；全部 fsync；改名为 <code translate="no">versions/&lt;id&gt;</code>。在 Windows 上，扫描程序或正在退出的进程打开着其中的文件时，对完成的版本、base 或 App 的改名会重试，最长 30 秒。</li>
 <li>在将要运行它的电脑上：把 base 的库编译并加载一次（<a href="operations/startup-latency.zh.html#prewarm">新基础层的库</a>），这样切换之后没有 worker 再为此等待。这一步失败不算构建失败。</li>
 </ol>
 
@@ -397,7 +397,7 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row"><code translate="no">versions list</code></th><td>提交、日期、摘要；current、last good、previous good</td></tr>
 <tr><th scope="row"><code translate="no">versions use &lt;id&gt;</code></th><td>请响应中的 worker 做检查点（60 秒，失败忽略），停止它，以 <code translate="no">writer=bootstrap</code> 移动指针，重启</td></tr>
-<tr><th scope="row"><code translate="no">versions restore-data &lt;backup&gt;</code></th><td>worker 停止时恢复 <code translate="no">pre-switch-*</code> 快照</td></tr>
+<tr><th scope="row"><code translate="no">versions restore-data &lt;backup&gt;</code></th><td>worker 停止时恢复 <code translate="no">pre-switch-*</code> 快照。被替换的数据保存在 <code translate="no">backups/before-restore-*</code>；有文件无法恢复时，把它们放回原处并重新启动 worker</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">bin/openprogram versions</code> 在任何版本启动前用 base 的 Python 运行 <code translate="no">bootstrap/versions.py</code>。<code translate="no">writer</code> 为 launcher、shell 或 bootstrap 的指针移动在下次健康启动时对账：旧 tip 存入 <code translate="no">undone</code>，<code translate="no">local</code> 和 <code translate="no">last_good</code> 指向运行中的版本。</p>
@@ -410,6 +410,7 @@ writer=controller</pre>
 <dt>没删掉的</dt><dd>运行中的进程占用的目录树，或一直被锁的文件。本次清理把它们列在 <code translate="no">Plan.remaining</code> 并写日志，下次再试。</dd>
 <dt>失败之后</dt><dd>删掉候选版本后，说明它为何失败的材料仍在：报告在 <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/</code>，启动记录在 <code translate="no">boot/</code>，试运行日志在 <code translate="no">trials/</code> 留 7 天。中止更新的 <code translate="no">work/&lt;task&gt;</code> 14 天后删。</dd>
 <dt>工具链</dt><dd><code translate="no">node_modules</code> 在最后一次用到它的构建 3 天后删，npm 和 uv 的缓存 30 天后删。<code translate="no">build-home</code> 在建立 30 天后删。之后的构建需要什么再取什么：<code translate="no">node_modules</code>（1.2 GB）从 npm 缓存装回来约 8 秒。</dd>
+<dt>中断的更新</dt><dd>崩溃或断电会留下更新正在使用的文件夹：<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 下的 <code translate="no">.staging-*</code>，<code translate="no">work/</code> 下的 <code translate="no">.build-*</code> 和 <code translate="no">.frontend-*</code>，以及 <code translate="no">.fetch-*</code>。一天后删除。</dd>
 <dt>时机</dt><dd>更新结束后，以及 worker 启动时在后台进行。名额被占时不运行。</dd>
 </dl>
 
@@ -519,7 +520,8 @@ writer=controller</pre>
 <tr><th scope="row">签名</th><td>Electron、<code translate="no">app.asar</code>（loader、恢复页、node-pty）、launcher、macOS 助手。没有 Developer ID 时 <code translate="no">local_signing.py</code> 给助手稳定身份。<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 的文件不签名、不隔离。</td></tr>
 <tr><th scope="row">种子</th><td><code translate="no">Resources/seed/</code>：<code translate="no">base.tar.zst</code>、<code translate="no">version.tar.zst</code>（不带封存副本，安装时生成）、<code translate="no">repo.bundle</code>（只带发布提交）、launcher、助手。<code translate="no">.seeding</code> 最先写、最后删；中断的播种重新开始。非空 <code translate="no">repo/</code> 绝不覆盖。</td></tr>
 <tr><th scope="row">Git</th><td>macOS、Windows 用钉住的 dugite-native；<code translate="no">&lt;base&gt;/git/bin</code> 排在 <code translate="no">PATH</code> 最前，Windows 上是 <code translate="no">&lt;base&gt;\git\cmd</code></td></tr>
-<tr><th scope="row">Windows</th><td>每用户 NSIS 只装 shell。全新安装在安装前不运行 PowerShell。升级时，<code translate="no">OpenProgram.exe</code> 和 <code translate="no">resources\app.asar</code> 都在，<code translate="no">prepare-upgrade.ps1</code> 才运行，只停 shell 根目录下的进程。每个钩子都把脚本文本交给 <code translate="no">powershell.exe -Command</code>，不用 <code translate="no">-File</code>，所以只允许签名脚本的组策略拦不住它。卸载时 <code translate="no">remove-background.ps1</code> 还会停止 Worker 并移除它的登录任务；<code translate="no">&lt;root&gt;</code> 和用户数据保留。</td></tr>
+<tr><th scope="row">Windows</th><td>每用户 NSIS 只装 shell。全新安装在安装前不运行 PowerShell。升级时，<code translate="no">OpenProgram.exe</code> 和 <code translate="no">resources\app.asar</code> 都在，<code translate="no">prepare-upgrade.ps1</code> 才运行，只停 shell 根目录下的进程。每个钩子都把脚本文本交给 <code translate="no">powershell.exe -Command</code>，不用 <code translate="no">-File</code>，所以只允许签名脚本的组策略拦不住它。</td></tr>
+<tr><th scope="row">Windows 卸载</th><td><code translate="no">remove-background.ps1</code> 停止 Worker，运行 <code translate="no">gateway disconnect-all</code>，把已接入应用的原有设置和登录还给它们，并移除登录任务；<code translate="no">&lt;root&gt;</code> 和用户数据保留。</td></tr>
 <tr><th scope="row">CLI</th><td><code translate="no">install-release.sh</code>/<code translate="no">.ps1</code> 采用 <code translate="no">&lt;root&gt;</code> 和 <code translate="no">current</code>，迁移 <code translate="no">runtime/cli/releases</code></td></tr>
 <tr><th scope="row">模式判断</th><td><code translate="no">layout.managed()</code> 取代 <code translate="no">OPENPROGRAM_IMMUTABLE_RUNTIME</code>；内嵌模式保留该变量</td></tr>
 </tbody>
@@ -531,8 +533,8 @@ writer=controller</pre>
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">项</th></tr></thead>
 <tbody>
 <tr><th scope="row">已实现</th><td>状态机和 schema 2、队列、各平台切换控制器和 launcher、控制器退出监视、watchdog、保存的对话、subsystems、巡检、全部 <code translate="no">self_update</code> 动作、版本存储、共用存储、指针、launcher、保留、试运行引擎、通过 <code translate="no">openprogram upgrade</code> 的发行版获取和重放、thin shell 加载器、种子、种子并入、外壳的 App 更新、恢复页、握手、重启、CLI 种子安装器</td></tr>
-<tr><th scope="row">未验证</th><td>Windows：版本存储的任何部分都没在那里运行过。它的分支通过替身和交叉编译的 launcher 测试。<code translate="no">windows-desktop</code> 在 Windows 上跑 shell 检查；<code translate="no">windows-core</code> 只跑 launcher 测试。Linux：共用存储用克隆调用的替身测试，没在真实的 Btrfs 或 XFS 上运行过。</td></tr>
-<tr><th scope="row">未完成</th><td>没有发布过 Windows App 和 Windows 更新文件：唯一一次构建它们的 Release 运行在这一步失败。Linux 的 thin App 和已签名更新文件已发布；还没有在已安装的副本上观察到切换。发行版已签名且有更新密钥时 macOS App 就是薄壳；<code translate="no">OPENPROGRAM_RELEASE_MAC_THIN=false</code> 让它保持完整。macOS 隐私授权门需要人工点击。</td></tr>
+<tr><th scope="row">未验证</th><td>Windows：有一个测试在那里从本地文件夹取得更新、切换到它，并从失败的更新回退，试运行和 worker 用替身（<code translate="no">test_windows_update.py</code>）。试运行、控制器的计划任务、launcher 和 App 的替换还没有在那里作为一次完整更新运行过。<code translate="no">windows-desktop</code> 在 Windows 上跑 shell 检查；<code translate="no">windows-core</code> 只跑 launcher 测试。Linux：共用存储用克隆调用的替身测试，没在真实的 Btrfs 或 XFS 上运行过。</td></tr>
+<tr><th scope="row">未完成</th><td>Linux 的 thin App 和已签名更新文件已发布；还没有在已安装的副本上观察到切换。发行版已签名且有更新密钥时 macOS App 就是薄壳；<code translate="no">OPENPROGRAM_RELEASE_MAC_THIN=false</code> 让它保持完整。macOS 隐私授权门需要人工点击。</td></tr>
 <tr><th scope="row">暂时保留</th><td><code translate="no">legacy_app</code>、<code translate="no">delivery/bootstrap.py</code>、<code translate="no">control/supervisor.py</code> 的 App 路径、<code translate="no">repair/owner_repair.py</code>、<code translate="no">owner_terminal.py</code>，直到已发布的 App 都是 thin。<code translate="no">package_protocol.py</code> 留到 <code translate="no">native_checks.py</code> 和 <code translate="no">ui_checks.py</code> 不再读取。</td></tr>
 </tbody>
 </table>

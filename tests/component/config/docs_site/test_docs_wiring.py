@@ -14,6 +14,7 @@ from openprogram.operations.self_update.versions import build as version_build
 from scripts.docs_site.hook_status import stale_hooks
 from scripts.testing import affected_tests
 from scripts.testing.affected_tests import commands, prepare_web, run_planned, select, web_test_count
+from tests.support.copies import copy_checkouts, prepared
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -62,7 +63,12 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("CHECK_EXIT", raising=False)
     # It would put this checkout's own check before the stand-in.
     monkeypatch.delenv("PYTHONPATH", raising=False)
-    repository = tmp_path / "repository"
+    copy_checkouts(prepared(_build_repository)[0], tmp_path)
+    return tmp_path / "repository"
+
+
+def _build_repository(folder: Path) -> None:
+    repository = folder / "repository"
     subprocess.run(["git", "init", "--quiet", "-b", "dev", str(repository)], check=True)
     for relative in ("scripts/git-hooks/pre-commit", "scripts/git-hooks/pre-push", "scripts/git-hooks/post-merge", "scripts/git-hooks/install.sh"):
         target = repository / relative
@@ -77,7 +83,6 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (repository / ".venv/bin").mkdir(parents=True)
     (repository / ".venv/bin/python").symlink_to(sys.executable)
     subprocess.run(["sh", str(repository / "scripts/git-hooks/install.sh")], check=True)
-    return repository
 
 
 def _log(repository: Path) -> str:
@@ -273,7 +278,7 @@ def test_web_summary_is_read(lines: list[str], expected: int | None) -> None:
 
 
 WEB_PLAN = [("apps/web", ["node", "--test", "tests/a.test.mjs", "tests/b.test.mjs"]),
-            ("apps/web", ["npx", "tsc", "--noEmit", "-p", "."])]
+            ("apps/web", affected_tests.WEB_TYPECHECK)]
 
 
 def test_a_web_run_of_zero_tests_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -28,7 +28,12 @@ class Policy:
 
     def refused_app(self, owner) -> bool:
         bundle = owner.bundle.lower()
-        return bundle in ALWAYS_REFUSED_BUNDLES or bool({bundle, owner.name.lower()} & self.refused)
+        # On Windows an owner also has its Start menu id and the DLL rundll32 shows, and names the system's
+        # credential windows itself.
+        names = {bundle, owner.name.lower(),
+                 *(str(getattr(owner, field, "") or "").lower() for field in ("app_id", "dll"))} - {""}
+        return (bundle in ALWAYS_REFUSED_BUNDLES or bool(getattr(owner, "credential", False))
+                or bool(names & self.refused))
 
 
 def _read_policy() -> Policy:

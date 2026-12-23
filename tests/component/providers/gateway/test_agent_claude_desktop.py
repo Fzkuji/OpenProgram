@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,10 @@ ROWS = [
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    user = tmp_path / "home"
+    for name, folder in {"HOME": user, "USERPROFILE": user, "APPDATA": user / "AppData" / "Roaming",
+                         "LOCALAPPDATA": user / "AppData" / "Local"}.items():
+        monkeypatch.setenv(name, str(folder))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home" / ".config"))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -45,17 +49,17 @@ def home(tmp_path, monkeypatch):
 
 
 def _json(path: Path) -> dict:
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8", newline="")
 
 
 def _tree(paths) -> dict[str, str]:
     out = {}
-    for root in {paths.dir, paths.dir3p}:
+    for root in {paths.dir, paths.dir3p, paths.mcp_from.parent}:
         if not root.exists():
             continue
         out[str(root)] = "dir"
@@ -82,6 +86,8 @@ def test_fresh_desktop_is_wired_and_put_back(home) -> None:
     agent = find("claude-desktop")
     assert agent is not None and agent.id == "claude_desktop" and not agent.installed()
     home.dir.mkdir(parents=True)
+    if sys.platform == "win32":  # its folders alone are what an uninstall leaves there
+        _write(home.dir.parent / "AnthropicClaude" / "claude.exe", "")
     assert agent.installed()
     before = _tree(home)
 
@@ -91,11 +97,12 @@ def test_fresh_desktop_is_wired_and_put_back(home) -> None:
     assert _json(home.prof) == {
         "inferenceProvider": "gateway", "inferenceGatewayBaseUrl": "http://127.0.0.1:18100/gateway/anthropic",
         "inferenceGatewayApiKey": token_for("claude_desktop"), "inferenceGatewayAuthScheme": "bearer",
-        "disableDeploymentModeChooser": True, "coworkEgressAllowedHosts": ["*"],
+        "coworkEgressAllowedHosts": ["*"],
         "claudeAiImport": {"enabled": True, "bannerBehavior": "detect"},
         "toolSearchEnabled": True, "modelPrefer1mContext": True,
     }
-    assert os.stat(home.prof).st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert os.stat(home.prof).st_mode & 0o777 == 0o600
     meta = _json(home.meta)
     assert meta == {"entries": [{"id": PROFILE_ID, "name": "OpenProgram"}], "appliedId": PROFILE_ID}
     assert row["config"]["applied"] and not row["config"]["drift"] and not row["config"]["error"]
@@ -111,8 +118,10 @@ def test_fresh_desktop_is_wired_and_put_back(home) -> None:
 
 def test_the_users_own_files_are_kept_byte_for_byte(home) -> None:
     from openprogram.models.gateway.agents.claude_desktop import PROFILE_ID
-    _write(home.config, '{\n  "globalShortcut": "Alt+Space",\n  "deploymentMode": "1p",\n'
-                        '  "mcpServers": {\n    "fs": {\n      "command": "npx"\n    }\n  }\n}\n')
+    own = ('{\n  "globalShortcut": "Alt+Space",\n  "deploymentMode": "1p",\n'
+           '  "mcpServers": {\n    "fs": {\n      "command": "npx"\n    }\n  }\n}\n')
+    _write(home.config, own)
+    _write(home.mcp_from, own)  # the same file but on Windows
     _write(home.config3p, '{\n  "preferences": {\n    "theme": "dark"\n  }\n}\n')
     _write(home.meta, '{\n  "appliedId": "mine-2",\n  "entries": [\n    {\n      "id": "mine-1",\n'
                       '      "name": "Bedrock"\n    },\n    {\n      "id": "mine-2",\n'
@@ -154,10 +163,10 @@ def test_mode_is_checked_as_desktop_reads_it(home) -> None:
     quiet()
     _write(home.config, "{}")
     quiet()
-    _write(home.config3p, '{"deploymentMode":"1p"}')  # the chooser is off: still 3p
-    quiet()
-    home.prof.write_text(edit("json", home.prof.read_text(), sets={"disableDeploymentModeChooser": False}))
+    _write(home.config3p, '{"deploymentMode":"1p"}')  # the user went back to Claude.ai in Desktop
     assert "is 1p now" in engine.status("claude_desktop")["config"]["error"]
+    home.prof.write_text(edit("json", home.prof.read_text(), sets={"disableDeploymentModeChooser": True}))
+    quiet()  # a profile that turns the chooser off is 3p whatever the mode says
     _write(home.config3p, "{}")
     quiet()
     meta = _json(home.meta)
@@ -195,7 +204,7 @@ def test_the_users_settings_in_the_profile_outlive_off(home) -> None:
 
 def test_language_and_servers_go_back_as_they_were(home) -> None:
     _write(home.app, '{"locale":"zh-CN"}')
-    _write(home.config, '{"mcpServers":{"fs":{"command":"npx"},"git.v2":{"command":"git"}}}')
+    _write(home.mcp_from, '{"mcpServers":{"fs":{"command":"npx"},"git.v2":{"command":"git"}}}')
     _write(home.config3p, '{"mcpServers":{"fs":{"command":"own"}}}')
     before = _tree(home)
     _on()
@@ -327,7 +336,7 @@ def test_desktop_requests_on_the_gateway(home, client, provider, monkeypatch) ->
 
 # The isolated Desktop (claudedesktop_isolated_test.go, desktopiso_test.go)
 
-@pytest.mark.skipif(os.uname().sysname != "Darwin", reason="Desktop runs in a folder of its own on macOS only")
+@pytest.mark.skipif(sys.platform != "darwin", reason="Desktop runs in a folder of its own on macOS only")
 def test_isolated_desktop_runs_beside_the_users_own(home, tmp_path, monkeypatch) -> None:
     import plistlib
 
@@ -366,7 +375,8 @@ def test_isolated_desktop_runs_beside_the_users_own(home, tmp_path, monkeypatch)
     assert cd.code_settings() == code / "settings.json"
     assert _json(code / "settings.json")["env"][claude_code.EXPLORE_ENV] == "1"
     assert _json(shared) == {"theme": "dark"}
-    assert _on(runs_in="isolated")["notice"] == cd.NOTICE_ISOLATED
+    row = _on(runs_in="isolated")
+    assert row["notice"] == cd.NOTICE_ISOLATED and row["signIn"] == ""  # the user's own stays signed in
     # only the copy's process is OpenProgram's to restart
     assert cd.desktop_instance(f"/A/Claude --user-data-dir={iso.dir3p}")
     assert not cd.desktop_instance(f"/A/Claude --user-data-dir={iso.dir3p}-x")
@@ -485,7 +495,7 @@ def test_seeds_are_written_once(home) -> None:
     _on()
     prof = _json(home.prof)
     assert "coworkEgressAllowedHosts" not in prof and "toolSearchEnabled" not in prof
-    assert prof["disableDeploymentModeChooser"] is True
+    assert prof["modelPrefer1mContext"] is True
 
 
 def test_largest_window_lists_a_1m_model_once(home) -> None:

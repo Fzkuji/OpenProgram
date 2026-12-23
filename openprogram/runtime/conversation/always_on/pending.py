@@ -139,7 +139,7 @@ def items(now: float | None = None) -> list[dict[str, Any]]:
         if not (spec.always_on or {}).get("enabled") and not store.load_agent_state(spec.id):
             continue
         try:
-            sessions = _db().list_sessions(agent_id=spec.id, limit=SESSIONS_PER_AGENT)
+            sessions = _db().list_sessions(agent_id=spec.id, limit=SESSIONS_PER_AGENT, with_record=True)
         except Exception:
             continue
         for session in sessions:

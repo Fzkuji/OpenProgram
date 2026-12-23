@@ -5,6 +5,9 @@
  * one has no zustand / store coupling.
  */
 
+import { fileUrlFromPath } from "../files/local-file-url.ts";
+import { isWindowsPath } from "../files/prose-file-paths.ts";
+
 /** Built-in pages that live in the center as their own tab. Files, bookmarks,
  *  history, terminal and the ONLYOFFICE, Workflow Recording and Meetings windows are
  *  singletons; Browser home is pane-local. */
@@ -63,6 +66,10 @@ export function reviewTabId(sessionId: string, assistantMsgId?: string): string 
 export function normalizeWebUrl(input: string): string | null {
   const raw = input.trim();
   if (!raw) return null;
+  // `C:\…`, `C:/…` 或 `\\server\share\…`（资源管理器“复制文件地址”会加引号）
+  // → file://；盘符不是 URL scheme，路径也不能发给搜索引擎。
+  const path = raw.replace(/^"(.*)"$/, "$1");
+  if (isWindowsPath(path)) return fileUrlFromPath(path);
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
     try {
       const u = new URL(raw);

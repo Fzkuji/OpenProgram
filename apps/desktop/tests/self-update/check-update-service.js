@@ -672,6 +672,7 @@ function checkAssetNames() {
  * second rename puts the old App back and leaves no marker.
  */
 function checkPosixSwap(directory) {
+  if (process.platform === "win32") return; // The script is for /bin/sh.
   const root = path.join(directory, "swap");
   const app = path.join(root, "OpenProgram.app");
   const staged = path.join(stagingRoot(app), "staged", "OpenProgram.app");
@@ -790,26 +791,28 @@ function checkShellSwap(directory) {
   assert.deepEqual(started[0].slice(5, 8), [image, stagedImage, ""], "no opener: the AppImage runs itself");
 
   // Linux APPIMAGE symlink resolves to the real AppImage path matching shell.py's staged.json.
-  const realImage = fs.realpathSync(image);
-  const linkImage = path.join(directory, "OpenProgram-symlink.AppImage");
-  fs.symlinkSync(image, linkImage);
-  const realStagedImage = path.join(stagingRoot(realImage), "staged", path.basename(realImage));
-  fs.mkdirSync(path.dirname(realStagedImage), { recursive: true });
-  fs.writeFileSync(realStagedImage, "new-via-symlink");
-  fs.writeFileSync(path.join(runtime, "shell", "staged.json"), JSON.stringify({
-    path: realStagedImage, version: "1.1.0", app: realImage, executable: "",
-  }));
-  const symlinkLinux = shellSwap({
-    runtimeRoot: runtime, execPath: "/tmp/.mount_x/openprogram", platform: "linux", appImage: linkImage,
-    isNewer: (version) => compareVersions(version, "1.0.0") > 0, quit() {},
-    start: (command, args) => { started.push([command, ...args]); return { unref() {} }; },
-  });
-  assert.ok(symlinkLinux);
-  assert.deepEqual(symlinkLinux.staged(), { path: realStagedImage, version: "1.1.0", executable: "" });
+  if (process.platform !== "win32") { // Not every Windows account may link a file, and no AppImage runs there.
+    const realImage = fs.realpathSync(image);
+    const linkImage = path.join(directory, "OpenProgram-symlink.AppImage");
+    fs.symlinkSync(image, linkImage);
+    const realStagedImage = path.join(stagingRoot(realImage), "staged", path.basename(realImage));
+    fs.mkdirSync(path.dirname(realStagedImage), { recursive: true });
+    fs.writeFileSync(realStagedImage, "new-via-symlink");
+    fs.writeFileSync(path.join(runtime, "shell", "staged.json"), JSON.stringify({
+      path: realStagedImage, version: "1.1.0", app: realImage, executable: "",
+    }));
+    const symlinkLinux = shellSwap({
+      runtimeRoot: runtime, execPath: "/tmp/.mount_x/openprogram", platform: "linux", appImage: linkImage,
+      isNewer: (version) => compareVersions(version, "1.0.0") > 0, quit() {},
+      start: (command, args) => { started.push([command, ...args]); return { unref() {} }; },
+    });
+    assert.ok(symlinkLinux);
+    assert.deepEqual(symlinkLinux.staged(), { path: realStagedImage, version: "1.1.0", executable: "" });
+  }
 
   // macOS symlinked .app bundle is refused cleanly.
   const linkBundle = path.join(directory, "LinkOpenProgram.app");
-  fs.symlinkSync(bundle, linkBundle);
+  fs.symlinkSync(bundle, linkBundle, "junction"); // On Windows a junction, which any account may make.
   assert.equal(shellSwap({
     runtimeRoot: runtime, execPath: path.join(linkBundle, "Contents", "MacOS", "OpenProgram"),
     platform: "darwin", isNewer: () => true, quit() {},

@@ -478,7 +478,7 @@ def _resolve_branch_by_name(name: str, *, allow_archived: bool = False) -> tuple
             seen_sids.add(extra_sid)
             other_sids.append(extra_sid)
     try:
-        for row in db.list_sessions(limit=200, include_archived=allow_archived) or []:
+        for row in db.list_sessions(limit=200, include_archived=allow_archived, with_record=True) or []:
             sid = row.get("id")
             if sid and sid not in seen_sids:
                 seen_sids.add(str(sid))
@@ -650,7 +650,7 @@ def _conversation_of_agents(sender_id: str, agents: list, everyone: list[dict]) 
         for row in db.list_sessions(limit=_TITLE_SCAN, agent_id=spec.id):
             if row["id"] == sender_id or not addressable_conversation(row):
                 continue
-            meta = _session_meta(db, row["id"]) or row
+            meta = row if row.get("old_form") else _session_meta(db, row["id"]) or row
             if addressable_conversation(meta):
                 rows.append(meta)
     if len(rows) == 1:

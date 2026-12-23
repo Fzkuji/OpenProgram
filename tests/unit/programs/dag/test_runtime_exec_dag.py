@@ -533,7 +533,7 @@ def test_llm_transport_retry_is_not_an_agent_iteration(store, monkeypatch):
         return "done"
 
     monkeypatch.setattr(
-        "openprogram.runtime.agent.runtime._retry_sleep_seconds",
+        "openprogram.runtime.agent.runtime.execution._retry_sleep_seconds",
         lambda *_args: 0,
     )
     runtime = Runtime(call=call, model="session-model", max_retries=2)

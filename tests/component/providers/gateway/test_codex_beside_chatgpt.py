@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 import tomllib
 from pathlib import Path
@@ -244,18 +245,23 @@ def test_api_and_gateway_sign_ins_and_back(homes, backend, monkeypatch) -> None:
     assert "model_provider" not in _toml(config)
 
 
-KEYRING = 'cli_auth_credentials_store = "keyring"\n'
+KEYRING = 'cli_auth_credentials_store = "keyring"\n[features]\nsecret_auth_storage = false\n'
+ENCRYPTED = 'cli_auth_credentials_store = "keyring"\n[features]\nsecret_auth_storage = true\n'
+#: Where a Codex keeps a sign-in that isn't read, and what a message calls the place.
+ELSEWHERE = pytest.mark.parametrize(("kept", "place"), [(KEYRING, "keychain"), (ENCRYPTED, "encrypted auth storage")])
 
 
-def test_a_codex_that_uses_the_keychain_stays_beside_and_is_put_there_by_always_chatgpt(homes, backend) -> None:
+@ELSEWHERE
+def test_a_codex_whose_sign_in_is_not_read_stays_beside_and_is_put_there_by_always_chatgpt(
+        homes, backend, kept, place) -> None:
     """Its sign-in isn't read, so not known: a new connect by default makes OpenProgram its provider and
     says why; the user's own word puts it beside the sign-in, and a re-apply leaves it there."""
     from openprogram.models.gateway.agents import engine
     config = homes / ".codex" / "config.toml"
-    config.write_text(KEYRING)
+    config.write_text(kept)
     row = engine.connect("codex", {"model": "deepseek/deepseek-chat"})
     assert _toml(config)["model_provider"] == "openprogram"
-    assert "keychain, which OpenProgram doesn't read" in row["notice"]
+    assert place in row["notice"].partition(", which OpenProgram doesn't read")[0]
     engine.connect("codex", {"model": "deepseek/deepseek-chat", "login": "chatgpt"})
     assert codex_beside.is_join_url(_toml(config)["openai_base_url"])
     engine.connect("codex", {"model": "deepseek/deepseek-chat"})
@@ -267,10 +273,10 @@ def test_only_a_file_is_read_and_a_keychain_is_said_as_it_is(homes) -> None:
     (codex / "config.toml").write_text('cli_auth_credentials_store = "auto"\n')
     _signed_in(codex)
     # auto with a file: Codex takes it away when it saves to the keychain
-    assert json.loads(codex_store.read(codex))["tokens"] and not codex_store.in_keychain(codex)
+    assert json.loads(codex_store.read(codex))["tokens"] and not codex_store.kept_elsewhere(codex)
     (codex / "auth.json").unlink()
-    assert codex_store.in_keychain(codex) and codex_store.known(codex) == (None, False)
-    for config, said in ((KEYRING, "keychain"), (KEYRING + "[features]\nsecret_auth_storage = true\n", "encrypted"),
+    assert codex_store.kept_elsewhere(codex) and codex_store.known(codex) == (None, False)
+    for config, said in ((KEYRING, "keychain"), (ENCRYPTED, "encrypted"),
                          ('cli_auth_credentials_store = "ephemeral"\n', "memory")):
         (codex / "config.toml").write_text(config)
         with pytest.raises(codex_store.StoreError, match=said):
@@ -280,16 +286,17 @@ def test_only_a_file_is_read_and_a_keychain_is_said_as_it_is(homes) -> None:
     assert not (codex / "auth.json").exists()
 
 
-def test_a_saved_account_is_not_renewed_while_codex_may_be_on_it(homes, backend, monkeypatch) -> None:
-    """Two holders of a refresh token sign each other out: a copy Codex may hold in the keychain is left."""
+@ELSEWHERE
+def test_a_saved_account_is_not_renewed_while_codex_may_be_on_it(homes, backend, monkeypatch, kept, place) -> None:
+    """Two holders of a refresh token sign each other out: a copy Codex may hold elsewhere is left."""
     _signed_in(homes / ".codex")
     codex_logins.remember(force=True)
     (homes / ".codex" / "auth.json").unlink()
-    (homes / ".codex" / "config.toml").write_text(KEYRING)
+    (homes / ".codex" / "config.toml").write_text(kept)
     monkeypatch.setattr(codex_logins, "refreshed", lambda *_a: pytest.fail("renewed"))
     [login] = codex_logins.logins()
     token, _ = codex_logins.sign(login.key)
-    with pytest.raises(RuntimeError, match="keychain"):
+    with pytest.raises(RuntimeError, match=place):
         codex_logins.sign(login.key, token)
     assert not codex_logins.saved(login.key).lapsed
 
@@ -344,13 +351,15 @@ def test_chatgpt_turn_goes_to_openai_on_codex_signin(beside_client, backend) -> 
     assert q.credits is False
 
 
-def test_a_turn_of_a_codex_that_uses_the_keychain_goes_on_as_it_sent_it(beside_client, homes, backend) -> None:
+@ELSEWHERE
+def test_a_turn_of_a_codex_whose_sign_in_is_not_read_goes_on_as_it_sent_it(
+        beside_client, homes, backend, kept, place) -> None:
     """On the account Codex is on alone, whose sign-in it sends itself; no other bearer goes to OpenAI."""
     from openprogram.models.gateway.keys import token_for
     _remembered(homes)
     codex_logins.set_turn([WORK])
     (homes / ".codex" / "auth.json").unlink()
-    (homes / ".codex" / "config.toml").write_text(KEYRING)
+    (homes / ".codex" / "config.toml").write_text(kept)
     token = _jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-1"}})
     url = _base() + "/responses"
     assert beside_client.post(url, json=_turn("gpt-5.5"), headers={"Authorization": f"Bearer {token}"}).status_code == 200
@@ -461,7 +470,7 @@ def test_a_saved_token_about_to_expire_is_renewed_at_openai(homes, backend) -> N
     assert backend.refreshed[0]["refresh_token"] == "r-tok-work"
     # the rotated sign-in is kept, readable by the user alone, its refresh token the new one
     path = Path(homes.parent / "state" / "gateway" / "codex-logins.json")
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert os.name == "nt" or oct(path.stat().st_mode & 0o777) == "0o600"
     kept = codex_logins.saved(WORK).auth["tokens"]
     assert kept["access_token"] == "fresh-r-tok-work" and kept["refresh_token"] == "r-tok-work-2"
     # Codex's own sign-in is left to Codex while it is good
@@ -495,7 +504,7 @@ def test_switch_signs_codex_in_to_a_remembered_account(homes, monkeypatch) -> No
     engine.set_kept("codex", {"account": WORK})
     auth = json.loads((homes / ".codex" / "auth.json").read_text())
     assert auth["tokens"]["access_token"] == "tok-work"
-    assert oct((homes / ".codex" / "auth.json").stat().st_mode & 0o777) == "0o600"
+    assert os.name == "nt" or oct((homes / ".codex" / "auth.json").stat().st_mode & 0o777) == "0o600"
     assert switched == [homes / ".codex"]
     status = engine.status("codex")
     # the one it replaced is saved, and in turn in its place

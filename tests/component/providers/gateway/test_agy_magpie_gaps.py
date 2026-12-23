@@ -77,8 +77,8 @@ def test_powershell_functions_pipe_the_env_call() -> None:
     prog = ["C:\\Program Files\\op\\python.exe", "-I", "-m", "openprogram"]
     for text, sub in ((agy.function("powershell", prog), "agy"), (dim.function("powershell", prog), "dim")):
         assert "foreach ($l in" not in text
-        assert (f"& 'C:\\Program Files\\op\\python.exe' '-I' '-m' 'openprogram' {sub} env | ForEach-Object "
-                "{ $k, $v = \"$_\" -split '=', 2; if ($v) { $start[$k] = $v } }") in text
+        assert (f"& 'C:\\Program Files\\op\\python.exe' '-I' '-m' 'openprogram' {sub} env --escaped | ForEach-Object "
+                "{ $k, $v = \"$_\" -split '=', 2; if ($v) { $start[$k] = [uri]::UnescapeDataString($v) } }") in text
 
 
 # A subagent model OpenProgram doesn't serve keeps the request and says why

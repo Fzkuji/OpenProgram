@@ -25,6 +25,7 @@ from openprogram.models.providers.streaming import credential_failover
 from openprogram.models.providers.types import (
     AssistantMessage, EventDone, EventStart, Model, ServerToolUse, SimpleStreamOptions, TextContent,
 )
+from tests.support.provider_waits import no_provider_waits
 
 P = "testprov"
 
@@ -40,10 +41,7 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.store.session.session_store.shared._default_store",
                         sessions, raising=False)
     value.sessions = sessions
-
-    async def no_sleep(_s):
-        return None
-    monkeypatch.setattr(credential_failover.asyncio, "sleep", no_sleep)
+    no_provider_waits(monkeypatch)
     selection.forget_bindings()
     held_accounts.forget_effort_refusals()
     yield value

@@ -63,7 +63,7 @@ def _config_web_port(state_dir: Path) -> Optional[int]:
     if not cfg_path.is_file():
         return None
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        data = json.loads(cfg_path.read_bytes())
         ui = data.get("ui") if isinstance(data, dict) else None
         raw = ui.get("web_port") if isinstance(ui, dict) else None
         if raw is None:

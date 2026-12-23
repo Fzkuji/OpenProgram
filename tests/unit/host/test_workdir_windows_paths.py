@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ntpath
 import stat
+import sys
 import types
 
 import pytest
@@ -45,12 +46,21 @@ def test_workspace_relative_and_full_paths_are_one_directory(windows, given, exp
     assert (command, cwd, reported) == ("dir", expected, expected)
 
 
-@pytest.mark.parametrize("given", ["C:", "C:sub", r"\Users\me", "/tmp", "D:data"])
+@pytest.mark.parametrize("given", ["C:", "C:sub", r"\Users\me", "/srv", "D:data"])
 def test_paths_whose_base_is_the_drives_own_state_are_refused(windows, given):
     # C:sub resolves against that drive's current directory and \x against the
     # current drive: neither is anchored to the conversation's folder.
     with pytest.raises(ValueError, match="workspace-relative or a full absolute path"):
         workdir.prepare_command("dir", given, backend_id="local", worktree=r"C:\Users\me\proj")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash paths")
+def test_tmp_is_the_folder_git_bash_calls_so(windows, monkeypatch):
+    from openprogram.host._platform import host_facts
+
+    monkeypatch.setattr(host_facts, "git_bash_temp_folder", lambda: r"C:\Users\me\Temp")
+    _command, _cwd, reported = workdir.prepare_command("ls", "/tmp/build", backend_id="local", worktree=r"C:\Users\me\proj")
+    assert reported == r"C:\Users\me\Temp\build"
 
 
 @pytest.mark.parametrize("given", [r"C:\remote", r"sub\dir"])

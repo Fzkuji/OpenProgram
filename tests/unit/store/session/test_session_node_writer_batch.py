@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 import json
 import random
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,8 +46,11 @@ def _stored(store: SessionStore, session_id: str = SID) -> dict:
         "head": log.head_id,
         "row": {key: value for key, value in row.items() if key not in ("created_at", "updated_at")},
     }
+    text = json.dumps(state, sort_keys=True, default=str)
     root = json.dumps(str(store.root_path))[1:-1]  # as a path stands inside JSON, on Windows too
-    return json.loads(json.dumps(state, sort_keys=True, default=str).replace(root, "<root>"))
+    for written in (json.dumps(root)[1:-1], root):  # an attachment's path is in JSON inside JSON
+        text = text.replace(written, "<root>")
+    return json.loads(text)
 
 
 def _random_nodes(rng: random.Random) -> list[Call]:
@@ -182,8 +187,9 @@ def test_no_write_takes_more_than_the_limits_and_others_get_between(make_store, 
     writes.clear()
     between: list[bool] = []
     other = SessionStore(store.root_path)
-    monkeypatch.setattr(session_node_writer.time, "sleep",
-                        lambda _seconds: between.append(other.update_session(SID, title=f"t{len(between)}") or True))
+    # The writer's own ``time``: another thread of this process that sleeps writes nothing here.
+    monkeypatch.setattr(session_node_writer, "time", SimpleNamespace(
+        time=time.time, sleep=lambda _seconds: between.append(other.update_session(SID, title=f"t{len(between)}") or True)))
     # Text outside ASCII and quotes are longer in the record than in memory.
     texts = ["o"] * 450 + ["长" * 20_000] * 30 + ['"' * 30_000] * 30 + ["big" * 300_000]
     SessionNodeWriter(store, SID).append_many(

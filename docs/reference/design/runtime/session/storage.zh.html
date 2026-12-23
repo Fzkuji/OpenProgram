@@ -13,7 +13,7 @@
 │   │   ├── facts.json              派生：分支大小、最后的文字
 │   │   └── work/                   没有其他工作目录时使用的目录
 │   ├── .deleted/&lt;id&gt;               不能再回来的对话
-│   ├── .converting/                旧版本的对话：等待转换的
+│   ├── .converting/                正在转换的旧版本对话
 │   └── .trash/                     正在清空的目录
 ├── conversations-before/           已转换对话的旧目录，内容不变
 ├── catalog.sqlite                  派生：列表
@@ -84,7 +84,7 @@
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">如何保证</th></tr></thead>
 <tbody>
 <tr><th scope="row">消息和它的运行一起变更</th><td>准入执行的事务同时保存消息，结束执行的提交同时写下回复如何结束。进程在任何时刻被终止，两者要么都在，要么都不在</td></tr>
-<tr><th scope="row">内存中的表</th><td>进程把用到的行保存在普通 Python 表中（<code translate="no">runtime/execution/store/run_tables.py</code>），可按列查找，有唯一性规则，事务失败时一并撤销。使用之前先把 record 的两个文件与上次看到的比较，不同时只读取戳更晚的行</td></tr>
+<tr><th scope="row">内存中的表</th><td>进程把用到的行保存在普通 Python 表中（<code translate="no">runtime/execution/store/run_tables.py</code>），可按列查找，有唯一性规则，事务失败时一并撤销。使用之前先把 record 的两个文件与上次看到的比较，不同时只读取戳更晚的行。Windows 可能给两次写入相同的文件时间，因此在那里每次都查询。从备份放回的 record 会整个重新读取</td></tr>
 <tr><th scope="row">两个进程变更同一次运行</th><td>行在写事务内部更新到最新，而写事务同一时刻只属于一个进程。期望旧状态版本的一方被拒绝</td></tr>
 <tr><th scope="row">锁的顺序</th><td>对话的锁、表的锁、record 的写事务。正在写对话的线程不向表请求任何内容</td></tr>
 <tr><th scope="row">启动时读什么</th><td><a href="conversation-catalog.zh.html">目录</a>中有未完成内容的对话，以及其他进程打开着的对话。目录漏掉的由比较找到。与对话总数无关</td></tr>
@@ -155,7 +155,7 @@
 <tr><th scope="row"><code translate="no">sort_at</code></th><td>float</td><td>是</td><td><a href="operations.zh.html#place-in-project-list">项目列表中的位置</a>；0 表示没有</td></tr>
 <tr><th scope="row"><code translate="no">sort_since</code></th><td>float</td><td>是</td><td>放置时的 <code translate="no">updated_at</code>；之后有活动即失效</td></tr>
 <tr><th scope="row"><code translate="no">_auto_titled</code></th><td>bool</td><td>否</td><td>内部标记，不返回前端</td></tr>
-<tr><th scope="row"><code translate="no">preview</code></th><td>str</td><td>只在列表中</td><td>最后一条用户消息，至多 80 字符</td></tr>
+<tr><th scope="row"><code translate="no">preview</code></th><td>str</td><td>只在列表中</td><td>最后一条用户消息的文字，不含附件，至多 80 字符；没有文字时为文件名</td></tr>
 </tbody>
 </table>
 

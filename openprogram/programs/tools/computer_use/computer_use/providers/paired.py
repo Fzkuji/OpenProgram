@@ -348,7 +348,7 @@ def _ruled_out(call: dict) -> str | None:
     found = tool.facts(call)
     key = tool.rule_key(call)
     target_key = found.provider.target if (found is not None and found.runs) else None
-    match_keys = tuple(dict.fromkeys(k for k in (key, target_key) if k))
+    match_keys = tuple(dict.fromkeys(k for k in (key, target_key, *tool.rule_aliases(call)) if k))
     for behavior in ("deny", "ask"):
         for raw in rules.get(behavior) or []:
             rule = parse_rule(str(raw))

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
+import sys
 import threading
 import time
 import warnings
@@ -34,12 +35,23 @@ class _SocketLikeProvider:
         self.close_s = close_s
         self.reading = threading.Event()
         self.closed: list[float] = []
+        #: When the turn left its event loop to the thread that closes it.
+        self.turn_left: list[float] = []
         self.tasks: list[asyncio.Task] = []
         self.generators: list = []
         #: The loop's cancel event, once a stop is left for the provider to answer.
         self.answers: asyncio.Event | None = None
 
     def install(self, harness, monkeypatch) -> None:
+        import openprogram.runtime.conversation.turn_runtime.loop_runner as loop_runner
+
+        close_turn_loop = loop_runner._close_turn_loop
+
+        def leaving(loop):
+            self.turn_left.append(time.monotonic())
+            close_turn_loop(loop)
+
+        monkeypatch.setattr(loop_runner, "_close_turn_loop", leaving)
         monkeypatch.setattr(harness.provider, "stream_simple", self.stream_simple)
 
     def stream_simple(self, model, context, options=None):
@@ -213,6 +225,20 @@ def _stop_and_collect(h, provider, caplog):
     return took, unfinished, running
 
 
+def _assert_close_not_waited_for(provider, took: float, limit: float) -> None:
+    """The stop ended while the provider's close was still under way.
+
+    Between leaving its loop and its final status a turn writes and flushes
+    its records. Windows takes 0.1 s for that, and more than 1 s while the
+    disk is busy, so there the turn's leaving is compared with the end of the
+    close instead of the whole stop with a limit.
+    """
+    if sys.platform != "win32":
+        assert took < limit, f"the stop took {took:.2f}s"
+    elif provider.close_s and provider.closed:
+        assert provider.turn_left[0] < provider.closed[0], "the turn waited for the provider's close"
+
+
 def _asyncio_errors(caplog) -> list[str]:
     """What asyncio logged for a loop without the recording handler."""
     return [record.getMessage() for record in caplog.records if record.name == "asyncio"]
@@ -251,8 +277,7 @@ def test_a_stop_mid_read_leaves_no_task_or_generator_for_the_closed_loop(
     assert running == []
     assert loop_reports == []
     assert _asyncio_errors(caplog) == []
-    # The stop did not wait for the provider's close.
-    assert took < (min(close_s, 0.5) or 0.5), f"the stop took {took:.2f}s"
+    _assert_close_not_waited_for(provider, took, min(close_s, 0.5) or 0.5)
     if bridge_delay_s:
         # The cancel reached the provider before the stop signal did, so the
         # provider was not already closing: its close ran to its end.
@@ -294,7 +319,7 @@ def test_a_stop_read_as_the_next_event_is_ready_does_not_wait_for_the_close(
     assert running == []
     assert loop_reports == []
     assert _asyncio_errors(caplog) == []
-    assert took < 0.3, f"the stop took {took:.2f}s"
+    _assert_close_not_waited_for(provider, took, 0.3)
 
 
 def test_a_reply_the_provider_aborts_itself_ends_with_typed_text(

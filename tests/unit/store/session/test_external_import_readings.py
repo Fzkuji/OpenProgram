@@ -246,12 +246,17 @@ _OWN_TIMES = {"imported_at", "at", "synced_at"}
 
 def _held(store):
     """Everything the store holds and knows of its sources, without the times and the place of this run."""
+    folder = str(store.root_path)
+
     def plain(value):
         if isinstance(value, dict):
             return {key: plain(item) for key, item in value.items() if key not in _OWN_TIMES}
         if isinstance(value, list):
             return [plain(item) for item in value]
-        return value.replace(str(store.root_path), "<store>") if isinstance(value, str) else value
+        if isinstance(value, str):
+            for place in (folder, json.dumps(folder)[1:-1]):  # As text, and in JSON kept as text.
+                value = value.replace(place, "<store>")
+        return value
 
     sessions = {}
     for row in store.list_sessions(limit=100, include_archived=True):

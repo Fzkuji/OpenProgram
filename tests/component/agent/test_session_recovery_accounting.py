@@ -17,7 +17,7 @@ ERROR = "Error Code None: Internal error during token generation"
 @pytest.fixture(autouse=True)
 def no_backoff(monkeypatch):
     monkeypatch.setattr("openprogram.runtime.agent.loop.session.compute_backoff_ms", lambda *a: 0)
-    monkeypatch.setattr("openprogram.runtime.agent.runtime._retry_sleep_seconds", lambda *a: 0)
+    monkeypatch.setattr("openprogram.runtime.agent.runtime.execution._retry_sleep_seconds", lambda *a: 0)
 
 
 def _response(model, content, n):

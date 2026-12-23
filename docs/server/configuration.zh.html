@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">config.json</code></th><td>端口、上次使用的模型、provider、禁用的工具。<a href="../reference/config.zh.html">配置参考</a></td></tr>
 <tr><th scope="row"><code translate="no">conversations/&lt;id&gt;/</code></th><td>一个对话：记录、文件、被它编辑过的文件的早先版本、工作目录</td></tr>
-<tr><th scope="row"><code translate="no">conversations-before/</code></th><td>从旧版本<a href="../reference/design/runtime/session/conversation-record.zh.html#conversion">转换</a>的对话的旧文件，保持不变</td></tr>
+<tr><th scope="row"><code translate="no">conversations-before/</code></th><td>从旧版本<a href="../reference/design/runtime/session/conversation-conversion.zh.html">转换</a>的对话的旧文件，保持不变</td></tr>
 <tr><th scope="row"><code translate="no">projects/&lt;id&gt;/</code></th><td>一个项目：<code translate="no">project.json</code>、设置、图标、记忆。<code translate="no">projects/default/</code> 是主项目</td></tr>
 <tr><th scope="row"><code translate="no">agents/</code>、<code translate="no">agents.json</code></th><td>Agent 定义（人设、模型、skill）</td></tr>
 <tr><th scope="row"><code translate="no">auth/</code></th><td>Provider 凭据存储</td></tr>
@@ -71,7 +71,9 @@
 </tbody>
 </table>
 <p class="note">后三项防止你访问的网页向 <code translate="no">127.0.0.1</code> 打开 WebSocket 驱动 agent，或把自己的域名重新解析到回环地址。已存储的 API key 无法读回：旧的 reveal 路由返回 410。</p>
-<pre translate="no"><code>openprogram config set web.allowed_origins '["https://agent.example.com"]'   # 你自己的反向代理；下次启动生效</code></pre>
+<pre translate="no"><code># 你自己的反向代理；下次启动生效
+openprogram config set web.allowed_origins '["https://agent.example.com"]'      # macOS、Linux
+openprogram config set web.allowed_origins '[\"https://agent.example.com\"]'    # PowerShell</code></pre>
 
 <h2 id="network-proxy">网络代理</h2>
 <table class="stack">
@@ -118,6 +120,7 @@
 <h2 id="multiple-instances">多实例</h2>
 <p><code translate="no">--profile &lt;name&gt;</code> 或 <code translate="no">OPENPROGRAM_PROFILE</code> 把配置、会话和日志移到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。再配不同的 <code translate="no">OPENPROGRAM_WEB_PORT</code> 可同时运行多个。</p>
 <pre translate="no"><code>openprogram --profile dev
-OPENPROGRAM_PROFILE=dev openprogram status</code></pre>
+OPENPROGRAM_PROFILE=dev openprogram status              # macOS、Linux
+$env:OPENPROGRAM_PROFILE = "dev"; openprogram status    # PowerShell</code></pre>
 <p class="next"><a href="../install/profiles.zh.html">Profile</a></p>
 

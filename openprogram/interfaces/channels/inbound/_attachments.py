@@ -347,6 +347,7 @@ def attachment_notes(saved: list[dict]) -> list[str]:
 def keep_with_conversation(session_key: str, text: str) -> str:
     """The files these markers name move from the account's folder into the conversation, once the message has one:
     the same content is kept once, and goes when its message goes. One that cannot be moved keeps its place."""
+    from openprogram.host._platform.filesystem import remove_file
     from openprogram.runtime.context.session_database import default_db
     from openprogram.state.attachments import _channel_attachment_dirs, resolve_within
     from openprogram.state.messages.attachment_markers import find_markers
@@ -365,5 +366,9 @@ def keep_with_conversation(session_key: str, text: str) -> str:
             _log.warning("an attachment stays in the folder of its account", exc_info=True)
             continue
         text = text.replace(marker, marker.replace(json.dumps(path, ensure_ascii=False), json.dumps(str(kept), ensure_ascii=False)))
-        source.unlink(missing_ok=True)
+        try:
+            remove_file(source, read_only=True)
+        except OSError:
+            # Another program has it open (Windows). The message has its own copy and goes on.
+            _log.warning("the received file of a kept attachment stays", exc_info=True)
     return text

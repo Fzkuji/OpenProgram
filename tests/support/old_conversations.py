@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import quote
 
 from openprogram.state.store.record.packing import dumps
+from openprogram.state.store.record.record import folder_name
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "old_conversations.json"
 #: What the program that wrote them read from them.
@@ -66,3 +67,17 @@ def write_long(state: Path, id: str, turns: int, *, calls: int = 5, characters: 
             body = json.dumps({"ts": at + 1, "type": kind, "data": data}, separators=(",", ":")).encode()[:-1]
             log.write(body + f',"crc":"{zlib.crc32(body):08x}"}}\n'.encode())
     return len(lines) - 1
+
+
+def files(place: Path) -> dict[str, bytes]:
+    """What a folder holds, by relative path."""
+    return {path.relative_to(place).as_posix(): path.read_bytes() for path in sorted(place.rglob("*")) if path.is_file()}
+
+
+def old_files(state: Path, id: str) -> dict[str, bytes]:
+    """The old conversation, with what its turns' files were before, wherever it is now."""
+    before = state / "conversations-before" / folder_name(id)
+    place = folder(state, id)
+    found = files(before if before.exists() else place)
+    beside = place.parent / ".file-recovery" / id
+    return {**{f".file-recovery/{name}": content for name, content in files(beside).items()}, **found}

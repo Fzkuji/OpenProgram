@@ -1,7 +1,7 @@
 """Read Hermes Agent's conversations (Nous Research): its own and its named profiles'.
 
 Hermes keeps every conversation of a profile in one SQLite file,
-``~/.hermes/state.db`` (``$HERMES_HOME`` instead), and a named profile's in
+``state.db`` in its folder (:func:`home`), and a named profile's in
 ``profiles/<name>/state.db`` beside it. ``sessions`` holds a row a
 conversation, ``messages`` its messages in the order they were written, as
 the OpenAI chat format has them:
@@ -46,6 +46,7 @@ import json
 import logging
 import os
 import sqlite3
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -71,9 +72,23 @@ NOTICE_START = "[SYSTEM:"
 _EMPTY = "''"  # SQL's empty text, a missing column's value
 
 
+def default_home() -> Path:
+    """Hermes's default folder, whatever HERMES_HOME says: ``%LOCALAPPDATA%\\hermes``
+    on Windows, ``~/.hermes`` elsewhere."""
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "hermes"
+    return Path.home() / ".hermes"
+
+
+def home() -> Path:
+    """Hermes's folder: ``$HERMES_HOME``, else :func:`default_home`."""
+    named = os.environ.get("HERMES_HOME")
+    return Path(named).expanduser() if named else default_home()
+
+
 def default_homes() -> list[Path]:
     """Hermes's folder and each named profile's under it, those with a ``state.db``."""
-    root = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
+    root = home()
     if root.parent.name == "profiles":
         root = root.parent.parent  # a profile's own home: its root holds them all
     homes = [root]
@@ -82,15 +97,15 @@ def default_homes() -> list[Path]:
     except OSError:
         pass
     found, seen = [], set()
-    for home in homes:
-        db = home / "state.db"
+    for folder in homes:
+        db = folder / "state.db"
         try:
             real = db.resolve()
         except OSError:
             continue
         if db.is_file() and real not in seen:
             seen.add(real)
-            found.append(home)
+            found.append(folder)
     return found
 
 

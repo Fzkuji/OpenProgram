@@ -161,6 +161,11 @@
 </tbody>
 </table>
 <p class="note">On macOS the source browser reads its own key from the keychain for this, and macOS may ask the user to allow it. So Cookies are not ticked there, and the dialog says why; History and Bookmarks need no key (<a href="../../providers/auth/credential-file-hardening.html#macos-keychain">rule</a>). The App itself runs with Chromium's mock keychain.</p>
+<p>Each type is imported on its own: one that fails is named in the result with its reason, and the others are kept. On Windows, cookies have two limits:</p>
+<ul>
+<li>A running browser holds its Cookies file. The import then asks to close the browser completely and to import again.</li>
+<li>Chrome ties its cookie key to its own data folder, so the temporary browser cannot decrypt the copy. When a profile holds lasting cookies and none can be read, the import says that this browser does not let its cookies be read. It does not work around the encryption.</li>
+</ul>
 <p class="note">Cookie import can reduce repeated logins; device binding, expiry, secondary verification or server revocation can still require one.</p>
 
 <h3 id="boundaries">Trust boundaries</h3>

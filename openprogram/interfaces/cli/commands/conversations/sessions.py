@@ -254,7 +254,12 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
 
 def _session_has_active_run(session_id: str) -> bool:
     """Return True if any job/execution on ``session_id`` appears active."""
+    from openprogram.state.store.record import old_form
+    from openprogram.state.store.record.record import conversations_root
+
     try:
+        if old_form.is_old(conversations_root(), session_id):
+            return False        # nothing of this program ran in it, and to look would convert it
         from openprogram.runtime.execution import default_store
 
         return bool(default_store().list_nonterminal(session_id=session_id))
@@ -675,7 +680,9 @@ def _title(session_id: str) -> str:
     """What to call a conversation in a sentence."""
     from openprogram.runtime.context.session_database import default_db
 
-    row = default_db().get_session_meta(session_id.partition(":")[0]) or {}
+    db, id = default_db(), session_id.partition(":")[0]
+    listed = db.listed_session(id) or {}
+    row = listed if listed.get("old_form") else db.get_session_meta(id) or {}
     return targets.title_of(row) if row.get("title") or row.get("preview") else session_id
 
 
@@ -688,7 +695,9 @@ def _confirm_delete(session_id: str) -> int | None:
         return emit_error("Nothing was deleted: deleting is for good, and nobody can be asked here.", code=2,
                           hint=f"openprogram sessions delete {short} --yes")
     pen = terminal.style(sys.stdout)
-    count = sum(1 for _ in default_db().get_branch_ids(session_id))
+    db = default_db()
+    is_old = bool((db.listed_session(session_id) or {}).get("old_form"))        # to count its messages would convert it
+    count = 0 if is_old else sum(1 for _ in db.get_branch_ids(session_id))
     with_them = f" and its {count} message{'s' if count != 1 else ''}" if count else ""
     print(f'Delete "{_title(session_id)}"{with_them} for good?')
     print(f"  {pen.dim('To hide it instead:')} {pen.bold(f'openprogram sessions archive {short}')}\n")
@@ -717,7 +726,7 @@ def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool =
     from openprogram.runtime.context.session_database import default_db
 
     endpoint = _try_worker_endpoint()
-    if endpoint is None and default_db().get_session(session_id) is None:
+    if endpoint is None and not default_db().is_there(session_id):
         return emit_error(f"Session {session_id!r} not found", as_json=as_json)
     if not force and _session_has_active_run(session_id):
         return emit_error(

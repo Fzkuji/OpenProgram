@@ -34,6 +34,21 @@ test("files changed while a command ran open the dialog and say why one cannot b
   assert.match(logic.shellGapLine(["background", "scan_limit"], text), /background/);
 });
 
+test("a row that deletes a file says so, and names the file that comes back with it", () => {
+  const observed = [
+    { path: "/w/src/a.py", action: "restore" }, { path: "/w/lib/a.py", action: "delete", restores: "/w/src/a.py" },
+    { path: "/w/new.py", action: "delete" }, { path: "/w/c.py", action: "skip", reason: "only_copy" },
+  ];
+  assert.deepEqual([...logic.observedLabels(observed, text).values()], [
+    "src/a.py", "lib/a.py: selecting it deletes this file and puts back src/a.py",
+    "new.py: selecting it deletes this file", "c.py: it may be the only copy of a file that can't be put back",
+  ]);
+  const files = [...observed, { path: "/w/copy.py", action: "delete", restores: "/w/b.py" }];
+  assert.deepEqual([...logic.requiredPaths({ observed, files })], ["/w/b.py"]);
+  const chained = [...observed, { path: "/w/b.py", action: "restore", restores: "/w/first.py" }];
+  assert.deepEqual([...logic.requiredPaths({ observed: chained, files })], ["/w/b.py", "/w/first.py"]);
+});
+
 test("a point without saved copies offers the conversation only", () => {
   const outcome = logic.planOutcome({ status: "unavailable", code_unavailable_reason: "evicted" }, 10, text);
   assert.deepEqual(outcome, { kind: "dialog", preview: { kind: "no_code", reason: "evicted" } });

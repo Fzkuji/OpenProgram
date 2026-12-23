@@ -36,7 +36,8 @@ installed here and nowhere else. The host and models layers fill the ports
 of the layers below them here too (``host.lower_layers``,
 ``models.lower_layers``), and memory gives the session store, which it reads
 and which therefore never imports it, its rule for waiting turns
-(``state.facts.memory``).
+(``state.facts.memory``). What converts a conversation of the old form is given
+to the store in the same way (``state.facts.old_conversations``).
 """
 
 __all__ = [
@@ -161,12 +162,26 @@ def _waiting_groups(branches):
     return waiting_groups(branches)
 
 
+def _convert_conversation(root, id):
+    from openprogram.operations.convert_records import convert_here
+
+    return convert_here(root, id)
+
+
+def _remove_old_conversation(root, id):
+    from openprogram.operations.convert_records import remove
+
+    remove(root, id)
+
+
 def _install_layers() -> None:
     from openprogram.host import lower_layers as host_lower_layers
     from openprogram.host import runtime_facts
     from openprogram.models import lower_layers as models_lower_layers
     from openprogram.state.facts import memory as memory_facts
+    from openprogram.state.facts import old_conversations
 
+    old_conversations.register(convert=_convert_conversation, remove=_remove_old_conversation)
     memory_facts.register(waiting_groups=_waiting_groups)
     runtime_facts.register(load_programs=_load_programs)
     # The host and models layers fill the ports of the layers below them

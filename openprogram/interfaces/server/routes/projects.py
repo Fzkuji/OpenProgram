@@ -258,7 +258,7 @@ def register(app) -> None:
         updated = await asyncio.to_thread(project_store.get_project, project_id)
         payload = {**result}
         if updated is not None:
-            payload["project"] = _project_dict(updated)
+            payload["project"] = await asyncio.to_thread(_project_dict, updated)
         return JSONResponse(payload)
 
     @router.delete("/api/projects/{project_id}/logo")
@@ -277,7 +277,7 @@ def register(app) -> None:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
 
         _projects_changed(project_id)
-        return JSONResponse({"ok": True, "project": _project_dict(updated)})
+        return JSONResponse({"ok": True, "project": await asyncio.to_thread(_project_dict, updated)})
 
     def _emit_board(project_id: str, action: str, data: dict[str, Any]) -> None:
         from openprogram.runtime.events import emit_ws_frame

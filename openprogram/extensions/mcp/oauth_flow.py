@@ -163,6 +163,13 @@ def _can_open_browser() -> bool:
     return can_open_browser()
 
 
+class _CallbackServer(HTTPServer):
+    # On Windows the option lets a second listener take a port another sign-in
+    # waits on, and the redirect reaches either of the two. Without it the bind
+    # fails there as on the other systems.
+    allow_reuse_address = sys.platform != "win32"
+
+
 class LocalhostCallback:
     """Ephemeral HTTP server that captures the OAuth redirect.
 
@@ -212,7 +219,7 @@ class LocalhostCallback:
         # runs, then hand the socket to HTTPServer.
         port = self._requested_port or _pick_free_port(self._host)
         handler = self._make_handler()
-        self._server = HTTPServer((self._host, port), handler)
+        self._server = _CallbackServer((self._host, port), handler)
         self._port = self._server.server_address[1]
         self._thread = threading.Thread(
             target=self._server.serve_forever,

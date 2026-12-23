@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
 
@@ -53,15 +54,15 @@ def list_dir(path: str, show_hidden: bool = False) -> str:
         return f"Error: path must be absolute, got {path!r}"
     from openprogram.host.sandbox import validate_read_path
     from ._read_denier import read_denier
-    violation = validate_read_path(path)
+    violation = validate_read_path(past_max_path(path))
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("list", violation)
-    if not os.path.isdir(path):
+    if not os.path.isdir(filesystem_path(path)):
         return f"Error: not a directory: {path}"
 
     try:
-        entries = sorted(os.listdir(path))
+        entries = sorted(os.listdir(filesystem_path(path)))
     except Exception as e:
         return f"Error listing {path}: {type(e).__name__}: {e}"
 
@@ -72,8 +73,9 @@ def list_dir(path: str, show_hidden: bool = False) -> str:
         if not show_hidden and name.startswith("."):
             continue
         full = os.path.join(path, name)
-        if denied is not None and denied(full):
+        if denied is not None and denied(past_max_path(full)):
             continue
+        full = filesystem_path(full)
         try:
             if os.path.isdir(full):
                 rows.append(f"{name}/")

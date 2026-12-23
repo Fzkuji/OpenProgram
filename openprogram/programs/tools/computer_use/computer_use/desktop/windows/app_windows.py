@@ -12,16 +12,18 @@ from . import win32
 class AppWindows:
     """Which window of an application a call means."""
 
-    def _windows(self, pid: int) -> list[Win]:
+    def _windows(self, app: App) -> list[Win]:
         user32 = win32._user32()
         out = []
-        for hwnd in self._apps_by_pid().get(pid, []):
+        for hwnd in self._apps_by_pid().get(app.pid, []):
+            if app.window not in (0, hwnd):
+                continue
             x, y, w, h = _rect(hwnd)
             out.append(Win(hwnd, _text(hwnd), x, y, w, h, bool(user32.IsIconic(hwnd)), _class(hwnd)))
         return out
 
     def _pick(self, app: App, which=None, window_id=None, prefer_id: int = 0) -> Win | None:
-        windows = self._windows(app.pid)
+        windows = self._windows(app)
         if window_id not in (None, "", 0):
             try:
                 wanted = int(window_id)
@@ -55,7 +57,7 @@ class AppWindows:
         app = self.resolve_app(query, launch=False)
         front = int(win32._user32().GetForegroundWindow() or 0)
         lines = [f"Windows of {app.name} (pid {app.pid}):"]
-        windows = self._windows(app.pid)
+        windows = self._windows(app)
         for position, win in enumerate(windows):
             notes = [n for n, on in (("focused", win.hwnd == front), ("minimized", win.minimized)) if on]
             lines.append(f'- {position}: "{win.title}" window_id {win.hwnd}, {win.width}x{win.height} at '

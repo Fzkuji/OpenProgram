@@ -5,6 +5,8 @@ import contextlib
 import mimetypes
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import drive_path
+
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
@@ -41,7 +43,7 @@ def session_working_dir(session: str | None = None) -> Path | None:
 
 
 def resolve_upload_path(path: str, *, session: str | None = None) -> Path:
-    target = Path(path).expanduser()
+    target = Path(drive_path(path)).expanduser()
     if not target.is_absolute():
         base = session_working_dir(session)
         if base is not None:

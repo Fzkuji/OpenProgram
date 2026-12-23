@@ -8,8 +8,10 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from openprogram.host._platform.filesystem import deep_directory, link_directory
 from openprogram.state.store.project import project_store
 from openprogram.state.store.project.identity import capture_directory_identity
+from openprogram.state.store.snapshot.checkpoint import CheckpointStore
 
 
 def digest(raw: bytes) -> str:
@@ -17,7 +19,7 @@ def digest(raw: bytes) -> str:
 
 
 @pytest.fixture
-def documents(tmp_path, monkeypatch):
+def documents(tmp_path, monkeypatch, web_app, as_owner):
     root = tmp_path / "project"
     root.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -28,11 +30,7 @@ def documents(tmp_path, monkeypatch):
                                     location_state="available", is_default=False,
                                     **capture_directory_identity(root))
     monkeypatch.setattr(project_store, "get_project", lambda key: project if key == "p1" else None)
-    from openprogram.interfaces.server.server import create_app
-    app = create_app()
-    client = TestClient(app, base_url="http://127.0.0.1:18100",
-                        headers={"Authorization": f"Bearer {app.state.owner_auth.token}"},
-                        raise_server_exceptions=False)
+    client = TestClient(web_app, raise_server_exceptions=False, **as_owner)
     yield client, root, state, project
     client.close()
 
@@ -246,13 +244,68 @@ def test_restore_uses_relocated_project_and_does_not_touch_old_occupant(document
     assert (root / "a.txt").read_bytes() == b"unrelated"
 
 
+def _version_in_a_deleted_folder(client, root):
+    (root / "notes/deep").mkdir(parents=True)
+    (root / "notes/deep/a.txt").write_bytes(b"one")
+    assert put(client, "notes/deep/a.txt", b"one", b"two", close=True).status_code == 200
+    (root / "notes/deep/a.txt").unlink()
+    (root / "notes/deep").rmdir()
+    (root / "notes").rmdir()
+    (version,) = history(client, "notes/deep/a.txt")
+    return {
+        "project_id": "p1", "path": "notes/deep/a.txt", "version": version["version_id"], "side": "after",
+        "baseline_revision": "absent", "idempotency_key": str(uuid.uuid4()),
+    }
+
+
+def test_restore_makes_the_deleted_folder_of_a_document_again(documents):
+    client, root, _, _ = documents
+    request = _version_in_a_deleted_folder(client, root)
+    response = client.post("/api/documents/history/restore", json=request)
+    assert response.status_code == 200, response.text
+    assert (root / "notes/deep/a.txt").read_bytes() == b"two"
+
+
+def test_a_save_does_not_make_a_deleted_folder_again(documents):
+    client, root, _, _ = documents
+    _version_in_a_deleted_folder(client, root)
+    response = client.put("/api/documents/content", params={"project_id": "p1", "path": "notes/deep/a.txt"},
+                          content=b"three", headers={"X-Baseline-Revision": "absent", "Idempotency-Key": str(uuid.uuid4())})
+    assert response.status_code == 404
+    assert not (root / "notes").exists()
+
+
+def test_a_document_restore_that_fails_takes_its_folders_away(documents, monkeypatch):
+    client, root, _, _ = documents
+    request = _version_in_a_deleted_folder(client, root)
+
+    def fail(*_args, **_kwargs):
+        raise OSError("injected")
+
+    monkeypatch.setattr(CheckpointStore, "_apply_state", fail)
+    assert client.post("/api/documents/history/restore", json=request).status_code != 200
+    assert not (root / "notes").exists()
+
+
+@pytest.mark.parametrize("name", ["notes", "notes/deep"])
+def test_a_document_restore_follows_no_link_out_of_the_project(documents, tmp_path, name):
+    client, root, _, _ = documents
+    request = _version_in_a_deleted_folder(client, root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / name).parent.mkdir(exist_ok=True)
+    link_directory(outside, root / name)
+    assert client.post("/api/documents/history/restore", json=request).status_code == 400
+    assert list(outside.iterdir()) == []
+
+
 def test_corrupt_version_cannot_be_restored(documents):
     client, root, state, _ = documents
     (root / "a.txt").write_bytes(b"old")
     assert put(client, "a.txt", b"old", b"new", close=True).status_code == 200
     version = history(client, "a.txt")[0]["version_id"]
     # Damage the retained before bytes, as a disk corruption would do.
-    blobs = [path for path in (state / "project-file-history").rglob("*")
+    blobs = [path for path in deep_directory(state / "project-file-history").rglob("*")
              if path.is_file() and path.read_bytes() == b"old"]
     assert blobs
     for blob in blobs:
@@ -327,7 +380,7 @@ def test_malformed_receipt_remains_visible_as_unconfirmed_history(documents):
     client, root, state, _ = documents
     (root / "a.txt").write_bytes(b"old")
     assert put(client, "a.txt", b"old", b"new", close=True).status_code == 200
-    intents = list((state / "project-file-history").rglob("intent.json"))
+    intents = list(deep_directory(state / "project-file-history").rglob("intent.json"))
     assert len(intents) == 1
     value = json.loads(intents[0].read_text())
     value["before"] = "corrupt descriptor"
@@ -344,7 +397,7 @@ def test_empty_history_blob_reference_reports_corruption(documents):
     (root / "a.txt").write_bytes(b"old")
     assert put(client, "a.txt", b"old", b"new", close=True).status_code == 200
     version = history(client, "a.txt")[0]["version_id"]
-    intent = next((state / "project-file-history").rglob("intent.json"))
+    intent = next(deep_directory(state / "project-file-history").rglob("intent.json"))
     value = json.loads(intent.read_text())
     for side in ("before", "after"):
         value[side]["blob_ref"] = ""

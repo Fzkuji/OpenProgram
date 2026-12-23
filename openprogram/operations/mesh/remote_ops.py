@@ -10,19 +10,23 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 from typing import Any
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import drive_path, is_directory_link, renamed_by_windows, replace_file, walk
+from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
 from openprogram.operations.mesh.coordinator import _MAX_HOPS, MeshCoordinator, MeshCoordinatorError
 from openprogram.state.mesh_state import MeshStateStore
 
 _log = logging.getLogger(__name__)
 
+_NOT_IN_A_WINDOWS_NAME = re.compile(r'[<>"|?*\x01-\x1f]')
 _MAX_READ_BYTES = 524_288  # 512 KiB
 _MAX_WRITE_BYTES = 524_288  # 512 KiB
 _MAX_LIST_ENTRIES = 500
@@ -46,6 +50,14 @@ _GIT_HARDENING_FLAGS = (
     "diff.external=",
 )
 _SAFE_ENV_KEYS = frozenset({"PATH", "HOME", "LANG", "TERM", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME", "SHELL"})
+#: What Windows programs need to start and to find their own folders: the
+#: system's names, never a secret.
+_WINDOWS_ENV_KEYS = frozenset({
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS", "USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA",
+    "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+})
 
 
 def _audit_event(
@@ -99,9 +111,10 @@ def _scrub_dlp(text: str, *, allow_block: bool = True) -> str:
 
 def _scrubbed_exec_env() -> dict[str, str]:
     clean: dict[str, str] = {}
+    safe = _SAFE_ENV_KEYS | _WINDOWS_ENV_KEYS if sys.platform == "win32" else _SAFE_ENV_KEYS
     for k, v in os.environ.items():
         ku = k.upper()
-        if ku in _SAFE_ENV_KEYS or ku.startswith("LC_"):
+        if ku in safe or ku.startswith("LC_"):
             clean[k] = v
     return clean
 
@@ -119,8 +132,22 @@ def _resolve_local_project_root(store: MeshStateStore, project_id: str) -> tuple
     return proj, root.resolve(strict=True)
 
 
-def _resolve_confined_path(root_real: Path, rel_path: str, *, allow_missing_leaf: bool = False) -> Path:
-    raw = str(rel_path or "").strip()
+def _refused_by_windows(rel_path: str) -> str | None:
+    """Why this computer cannot hold a file under ``rel_path`` as written, or ``None``; always ``None`` on POSIX."""
+    if reason := renamed_by_windows(rel_path):
+        return reason
+    if os.name == "nt" and _NOT_IN_A_WINDOWS_NAME.search(rel_path):
+        return f"Windows does not allow the file name {rel_path!r}"
+    return None
+
+
+def _resolve_confined_path(
+    root_real: Path, rel_path: str, *, allow_missing_leaf: bool = False, exact: bool = False,
+) -> Path:
+    """``rel_path`` below ``root_real``, or ``PermissionError``. ``exact`` keeps spaces around the name."""
+    raw = str(rel_path or "")
+    if not exact:
+        raw = raw.strip()
     if "\x00" in raw:
         raise PermissionError("NUL byte forbidden in mesh file path")
     if not raw or raw == ".":
@@ -128,6 +155,8 @@ def _resolve_confined_path(root_real: Path, rel_path: str, *, allow_missing_leaf
     rel = Path(raw)
     if rel.is_absolute() or ".." in rel.parts:
         raise PermissionError(f"path traversal outside project root is forbidden: {rel_path!r}")
+    if reason := _refused_by_windows(raw):
+        raise PermissionError(reason)
 
     cur = root_real
     parts = rel.parts
@@ -137,7 +166,7 @@ def _resolve_confined_path(root_real: Path, rel_path: str, *, allow_missing_leaf
         if part == ".." or part.lower() == ".git":
             raise PermissionError(f"forbidden path component in mesh file path: {rel_path!r}")
         cur = cur / part
-        if cur.is_symlink():
+        if is_directory_link(cur):
             raise PermissionError(f"symlink escape check blocked symlink component: {rel_path!r}")
         is_last = idx == len(parts) - 1
         try:
@@ -150,6 +179,9 @@ def _resolve_confined_path(root_real: Path, rel_path: str, *, allow_missing_leaf
             resolved = cur.resolve(strict=True)
             if resolved != root_real and root_real not in resolved.parents:
                 raise PermissionError(f"resolved path escapes project root: {rel_path!r}")
+            # Windows opens a folder by its 8.3 name too: GIT~1 is .git.
+            if ".git" in (p.lower() for p in resolved.relative_to(root_real).parts):
+                raise PermissionError(f"forbidden path component in mesh file path: {rel_path!r}")
         elif not (allow_missing_leaf and is_last):
             if not allow_missing_leaf:
                 raise FileNotFoundError(f"path not found: {rel_path!r}")
@@ -226,13 +258,12 @@ def _grep_with_rg(
         cmd.extend(["--type", clean_ft])
     cmd.extend(["--", pattern, str(target)])
     try:
-        proc = subprocess.run(
+        proc = run_with_deadline(
             cmd,
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             env=_scrubbed_exec_env(),
             timeout=15.0,
-            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -608,13 +639,12 @@ def execute_local_file_op(
     actor = origin_node_id or ident.node_id
 
     if act == "diff":
-        proc = subprocess.run(
+        proc = run_with_deadline(
             ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "diff", "--no-ext-diff", "HEAD"],
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             env=_scrubbed_exec_env(),
             timeout=10.0,
-            check=False,
         )
         diff_txt = _scrub_dlp((proc.stdout or "")[:262_144])
         _audit_event(action="mesh.file_diff", actor_principal=f"peer/{actor}", resource=proj["mesh_project_id"])
@@ -668,7 +698,7 @@ def execute_local_file_op(
             raise FileNotFoundError(f"directory not found: {path!r}")
         entries: list[dict[str, Any]] = []
         for child in sorted(target.iterdir(), key=lambda p: p.name):
-            if child.name == ".git" or child.is_symlink():
+            if child.name == ".git" or is_directory_link(child):
                 continue
             try:
                 st = child.stat()
@@ -765,8 +795,8 @@ def execute_local_file_op(
     scanned = 0
     search_files = [target] if target.is_file() else []
     if target.is_dir():
-        for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
-            dirnames[:] = [d for d in sorted(dirnames) if d.lower() != ".git" and not (Path(dirpath) / d).is_symlink()]
+        for dirpath, dirnames, filenames in walk(target):
+            dirnames[:] = [d for d in sorted(dirnames) if d.lower() != ".git"]
             for fn in sorted(filenames):
                 fp = Path(dirpath) / fn
                 if fp.is_symlink():
@@ -822,6 +852,125 @@ async def _read_stream_capped(stream: asyncio.StreamReader | None, cap: int) -> 
     return bytes(buf)
 
 
+#: In every command ``MeshExecutionBackend.run_bytes`` sends.
+_BYTE_TRANSFER_MARKER = "__OP_BYTES_B64__:"
+#: The working folder as ``MeshExecutionBackend.run`` and ``host.backend.workdir`` write it before a command.
+_LEADING_CD = re.compile(r"cd (?:-- )?((?:'[^']*'|\"'\"|[^\s'\"])+)(?: && | \|\| exit\n)")
+_NO_GIT_BASH = ("This Windows computer has no Git Bash. Install Git for Windows on it, or name its bash.exe in the "
+                "setting shell.windows_bash_path.")
+#: PowerShell's error for text it cannot parse, a command it does not have or
+#: a parameter the command does not take, without the blanks it wraps lines at.
+_NOT_POWERSHELL = re.compile(
+    r"ParserError|CommandNotFoundException|isnotrecognizedasa|NamedParameterNotFound|Aparametercannotbefound")
+
+
+def _sent_arguments(text: str) -> list[str] | None:
+    """The argument list ``unified_exec`` wrote as ``exec ARGUMENTS``, or None for other shell text."""
+    if not text.startswith("exec "):
+        return None
+    try:
+        arguments = shlex.split(text[5:])
+    except ValueError:
+        return None
+    return arguments if arguments and shlex.join(arguments) == text[5:] else None
+
+
+#: The interpreter ``ptc.runner`` names for a peer, up to its program, and the one ``execute_code`` names.
+_SENT_PYTHON = (["python3", "-I", "-B", "-X", "utf8", "-c"], ["python3", "-X", "utf8", "-c"])
+
+
+def _sent_python(command: list[str], root: Path) -> tuple[list[str], str, Path] | None:
+    """``(options, source, folder)`` of a program sent as ``python3 ... -c SOURCE``, or None for another command.
+
+    A Windows computer has no ``python3``, only OpenProgram's own interpreter.
+    """
+    if sys.platform != "win32" or len(command) != 3 or command[:2] != ["/bin/sh", "-lc"]:
+        return None
+    text = command[2]
+    if leading := _LEADING_CD.match(text):
+        root = root / drive_path(shlex.split(leading.group(1))[0])
+        text = text[leading.end():]
+    for sent in _SENT_PYTHON:
+        if not text.startswith(shlex.join(sent) + " "):
+            continue
+        try:
+            arguments = shlex.split(text)
+        except ValueError:
+            return None
+        if len(arguments) == len(sent) + 1 and shlex.join(arguments) == text:
+            return sent[1:-1], arguments[-1], root
+    return None
+
+
+def _windows_program(command: list[str], folder: Path) -> list[str]:
+    """The argv that starts a program in ``folder`` without a shell.
+
+    ``CreateProcess`` starts no batch file (npm, for one) by its name and
+    reads a relative program path against this process's own folder.
+    """
+    from openprogram.host._platform.terminal import executable_cmd
+
+    program = os.path.join(folder, command[0]) if os.path.dirname(command[0]) else command[0]
+    try:
+        return executable_cmd([program, *command[1:]])
+    except ValueError as exc:
+        raise OSError(str(exc)) from exc
+
+
+def _local_argv(command: list[str], env: dict[str, str], root: Path) -> tuple[list[str], dict[str, str], Path]:
+    """``(argv, env, folder)`` that run a peer's command in ``root`` on this computer.
+
+    Shell text travels as ``/bin/sh -lc TEXT`` whatever computer it is for.
+    Windows has no such file, so there the text runs in the shell every local
+    command uses (``command_shell.host_shell``): Git Bash, or PowerShell on a
+    computer without it. For PowerShell the leading ``cd`` a sender adds for
+    the working folder is translated, and an argument list sent with one
+    starts without a shell. Other POSIX syntax stays as it is; ``OSError``
+    refuses the byte transfer, which is nothing else.
+    """
+    if sys.platform != "win32":
+        if len(command) == 3 and command[:2] == ["/bin/sh", "-lc"]:
+            from openprogram.host.sandbox.recoverable_delete import SHIMS_ENV
+
+            if not env.get(SHIMS_ENV):
+                return command, env, root
+            # A login shell sets PATH again, with the system's rm in front.
+            command = [*command[:2], f'PATH="${SHIMS_ENV}:$PATH"; export PATH\n{command[2]}']
+        return command, env, root
+    if len(command) != 3 or command[:2] != ["/bin/sh", "-lc"]:
+        return _windows_program(command, root), env, root
+    from openprogram.host._platform import command_shell
+    from openprogram.host.backend.local import host_shell_invocation
+
+    text = command[2]
+    profile = command_shell.host_shell()
+    if profile.is_powershell:
+        if _BYTE_TRANSFER_MARKER in text:
+            raise OSError(f"the file tools and the folder list of a remote machine need a POSIX shell. {_NO_GIT_BASH}")
+        leading = _LEADING_CD.match(text)
+        if leading:
+            folder = drive_path(shlex.split(leading.group(1))[0])
+            text = text[leading.end():]
+            arguments = _sent_arguments(text)
+            if arguments:
+                return _windows_program(arguments, root / folder), env, root / folder
+            text = f"Set-Location -LiteralPath {command_shell.powershell_quoted(folder)} -ErrorAction Stop; {text}"
+    args, _shell, child_env = host_shell_invocation(
+        text, command_shell.environment_without_terminal(env), profile=profile)
+    return list(args), dict(child_env or env), root
+
+
+def _powershell_note(command: list[str], stderr: str) -> str:
+    """What to tell the sender when PowerShell could not read the shell text it sent."""
+    if sys.platform != "win32" or command[:2] != ["/bin/sh", "-lc"]:
+        return ""
+    from openprogram.host._platform import command_shell
+
+    if not command_shell.host_shell().is_powershell or not _NOT_POWERSHELL.search(re.sub(r"\s+", "", stderr)):
+        return ""
+    return f"[Commands on this computer run in PowerShell, not in a POSIX shell. {_NO_GIT_BASH}]\n"
+
+
 def _kill_proc_group(proc: asyncio.subprocess.Process) -> None:
     try:
         if os.name == "posix" and proc.pid:
@@ -835,6 +984,23 @@ def _kill_proc_group(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
+def _env_with_trash(env: dict[str, str], trash: Any, sender: str) -> dict[str, str]:
+    """``env`` for the command of a sender's agent: what it deletes moves into this computer's trash.
+
+    ``trash`` names the run as ``MeshExecutionBackend.run`` sends it; None, for
+    a command no agent gave, leaves ``env`` as it is.
+    """
+    if not isinstance(trash, dict) or not trash.get("owner") or not trash.get("run"):
+        return env
+    sent = trash.get("origin") if isinstance(trash.get("origin"), dict) else {}
+    origin = {key: str(sent[key])[:200] for key in ("kind", "session_id", "run_id", "job_id", "task_id", "title")
+              if sent.get(key)}
+    from openprogram.host.sandbox.recoverable_delete import bind_trash_scope, prepare_child_env
+
+    with bind_trash_scope(f"mesh-{trash['owner']}", str(trash["run"]), **origin, node_id=sender):
+        return prepare_child_env(env) or env
+
+
 async def execute_local_command(
     store: MeshStateStore,
     *,
@@ -846,6 +1012,7 @@ async def execute_local_command(
     capability_lease: dict[str, Any] | None = None,
     coord: MeshCoordinator | None = None,
     extra_env: dict[str, str] | None = None,
+    trash: Any = None,
 ) -> dict[str, Any]:
     """Execute one scrubbed, audited, durable command inside a local registered project."""
     if not isinstance(command, list) or not command or len(command) > 64:
@@ -901,16 +1068,34 @@ async def execute_local_command(
     err_b = b""
     status = "completed"
     exit_code: int | None = None
+    # On Windows a job holds everything the command starts, also what
+    # outlives its parent, as the new session does on POSIX.
+    tree = ProcessTreeOwner() if sys.platform == "win32" else None
     try:
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *clean_cmd,
-                cwd=str(root_real),
-                env=clean_env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=(os.name == "posix"),
-            )
+            clean_env = await asyncio.to_thread(_env_with_trash, clean_env, trash, actor_nid)
+            source = None
+            if sent := _sent_python(clean_cmd, root_real):
+                # Through stdin: a Windows command line holds 32,767 characters.
+                python_options, source, folder = sent
+                argv = [sys.executable, *python_options, "-"]
+            else:
+                argv, clean_env, folder = _local_argv(clean_cmd, clean_env, root_real)
+            options: dict[str, Any] = {
+                "cwd": str(folder),
+                "env": clean_env,
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.PIPE,
+            }
+            if tree is not None:
+                options["stdin"] = asyncio.subprocess.DEVNULL if source is None else asyncio.subprocess.PIPE
+                proc = await tree.create_subprocess_exec(*argv, **options)
+                if source is not None:
+                    proc.stdin.write(source.encode("utf-8"))
+                    proc.stdin.close()
+            else:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv, start_new_session=(os.name == "posix"), **options)
         except OSError as exc:
             err_msg = _scrub_dlp(f"{type(exc).__name__}: {exc}", allow_block=False)
             updated = await asyncio.to_thread(
@@ -929,12 +1114,17 @@ async def execute_local_command(
             await asyncio.wait_for(proc.wait(), timeout=eff_timeout)
             out_b = await out_task
             err_b = await err_task
+            if tree is not None:
+                tree.release()
             exit_code = int(proc.returncode if proc.returncode is not None else 0)
             if exit_code != 0:
                 status = "failed"
         except asyncio.TimeoutError:
             status = "timed_out"
-            _kill_proc_group(proc)
+            if tree is not None:
+                tree.terminate()
+            else:
+                _kill_proc_group(proc)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
             except Exception:
@@ -943,11 +1133,14 @@ async def execute_local_command(
                 t.cancel()
             err_b = b"command timed out"
     finally:
+        if tree is not None:
+            tree.terminate()  # nothing is left to end once it was released
         if cap_proxy is not None:
             await cap_proxy.close()
 
     stdout_txt = _scrub_dlp(out_b[:_MAX_EXEC_OUTPUT_BYTES].decode("utf-8", errors="replace"), allow_block=False)
     stderr_txt = _scrub_dlp(err_b[:_MAX_EXEC_OUTPUT_BYTES].decode("utf-8", errors="replace"), allow_block=False)
+    stderr_txt = _powershell_note(clean_cmd, stderr_txt) + stderr_txt
     updated = await asyncio.to_thread(
         store.update_exec_job,
         job["job_id"],
@@ -1037,6 +1230,7 @@ async def dispatch_node_exec(
     origin_node_id: str | None = None,
     capability_lease: dict[str, Any] | None = None,
     capability_credentials: list[dict[str, Any]] | None = None,
+    trash: Any = None,
 ) -> dict[str, Any]:
     """Run or relay an audited command execution on any connected mesh computer."""
     st = coord.store()
@@ -1054,6 +1248,7 @@ async def dispatch_node_exec(
             origin_node_id=origin_node_id or ident.node_id,
             capability_lease=capability_lease,
             coord=coord,
+            trash=trash,
         )
         return {"job": job}
     peer = await asyncio.to_thread(st.get_peer, target_nid)
@@ -1079,6 +1274,8 @@ async def dispatch_node_exec(
     }
     if issued_lease is not None:
         req_body["capability_lease"] = issued_lease
+    if trash:
+        req_body["trash"] = trash
     try:
         res = await coord._post_to_peer_or_relay(
             peer,
@@ -1095,27 +1292,51 @@ async def dispatch_node_exec(
 
 
 def _extract_git_patch(workdir: str | None) -> str | None:
+    """The uncommitted changes of ``workdir``, or None without any or with more than ``_MAX_PATCH_BYTES``.
+
+    Bytes that are no UTF-8 stand in the patch as ``surrogateescape`` decodes them.
+    """
     if not workdir:
         return None
     root = Path(workdir)
     if not root.is_dir() or not (root / ".git").exists():
         return None
-    proc = subprocess.run(
+    # Bytes: text mode drops the carriage returns of a file with CRLF lines,
+    # and the peer's git then finds no such lines.
+    proc = run_with_deadline(
         ["git", *_GIT_HARDENING_FLAGS, "-C", str(root), "diff", "--no-ext-diff", "HEAD"],
-        capture_output=True,
-        text=True,
         env=_scrubbed_exec_env(),
         timeout=10.0,
-        check=False,
     )
-    if proc.returncode != 0 or not proc.stdout:
+    # git can apply the first files of a patch that is cut off, so a long one is not sent.
+    if proc.returncode != 0 or not 0 < len(proc.stdout) <= _MAX_PATCH_BYTES:
         return None
-    raw = proc.stdout[:_MAX_PATCH_BYTES]
-    return _scrub_dlp(raw)
+    return _scrub_dlp(proc.stdout.decode("utf-8", errors="surrogateescape"))
+
+
+def _patch_fields(patch: str | None) -> dict[str, str | None]:
+    """A patch in a handoff's JSON: as text, or in base64 when a file it changes is no UTF-8."""
+    try:
+        (patch or "").encode("utf-8")
+    except UnicodeEncodeError:
+        return {"patch_base64": base64.b64encode(patch.encode("utf-8", "surrogateescape")).decode("ascii")}
+    return {"patch_text": patch}
+
+
+def _patch_of(payload: dict[str, Any]) -> str | None:
+    """The patch :func:`_patch_fields` put into a handoff."""
+    if encoded := payload.get("patch_base64"):
+        return base64.b64decode(str(encoded), validate=True).decode("utf-8", errors="surrogateescape") or None
+    return str(payload.get("patch_text") or "") or None
+
+
+def _patch_excerpt(patch: str | None) -> str | None:
+    """The start of a patch for the handoff's record, which holds only valid Unicode."""
+    return patch[:4096].encode("utf-8", errors="replace").decode("utf-8") if patch else None
 
 
 def _validate_safe_git_patch(patch_text: str) -> None:
-    encoded = patch_text.encode("utf-8", errors="ignore")
+    encoded = patch_text.encode("utf-8", errors="surrogateescape")
     if len(encoded) > _MAX_PATCH_BYTES:
         raise PermissionError(f"git patch exceeds {_MAX_PATCH_BYTES} byte limit")
     if "GIT binary patch" in patch_text:
@@ -1126,10 +1347,30 @@ def _validate_safe_git_patch(patch_text: str) -> None:
         if line.startswith(("--- ", "+++ ", "diff --git ")):
             tokens = line.split()
             for tok in tokens[1:]:
+                if tok == "/dev/null" and tokens[0] != "diff":
+                    continue  # In place of the name of a file that is added or deleted.
                 cleaned = tok.removeprefix("a/").removeprefix("b/").strip("\"'")
                 parts = [p.lower() for p in Path(cleaned).parts]
                 if ".." in parts or ".git" in parts or cleaned.startswith("/"):
                     raise PermissionError(f"unsafe path in git patch header: {tok!r}")
+
+
+def _patch_leaves_project(root_real: Path, patch_text: str, env: dict[str, str]) -> bool:
+    """Whether a file the patch names lies beyond a link, or has a name Windows does not allow.
+
+    git takes a Windows junction for a plain folder.
+    """
+    for direction in ((), ("-R",)):  # The reversed patch lists the old name of a renamed file.
+        listed = run_with_deadline(
+            ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "apply", "--numstat", "-z", *direction, "-"],
+            input=patch_text.encode("utf-8", errors="surrogateescape"), env=env, timeout=10.0,
+        )
+        for entry in filter(None, listed.stdout.decode("utf-8", errors="surrogateescape").split("\0")):
+            try:
+                _resolve_confined_path(root_real, entry.split("\t", 2)[-1], allow_missing_leaf=True)
+            except OSError:
+                return True
+    return False
 
 
 def _apply_git_patch(workdir: str | None, patch_text: str | None) -> bool:
@@ -1140,27 +1381,24 @@ def _apply_git_patch(workdir: str | None, patch_text: str | None) -> bool:
     if not root.is_dir() or not (root / ".git").exists():
         return False
     safe_env = _scrubbed_exec_env()
-    chk = subprocess.run(
-        ["git", *_GIT_HARDENING_FLAGS, "-C", str(root), "apply", "--check", "-"],
-        input=patch_text,
-        capture_output=True,
-        text=True,
-        env=safe_env,
-        timeout=10.0,
-        check=False,
-    )
-    if chk.returncode != 0:
+
+    def applies(patch: str, *options: str) -> bool:
+        return run_with_deadline(
+            ["git", *_GIT_HARDENING_FLAGS, "-C", str(root), "apply", *options, "-"],
+            input=patch.encode("utf-8", errors="surrogateescape"),
+            env=safe_env,
+            timeout=10.0,
+        ).returncode == 0
+
+    if sys.platform == "win32" and _patch_leaves_project(root.resolve(), patch_text, safe_env):
         return False
-    app = subprocess.run(
-        ["git", *_GIT_HARDENING_FLAGS, "-C", str(root), "apply", "-"],
-        input=patch_text,
-        capture_output=True,
-        text=True,
-        env=safe_env,
-        timeout=10.0,
-        check=False,
-    )
-    return app.returncode == 0
+    if applies(patch_text, "--check"):
+        return applies(patch_text)
+    # The peer's files can have LF lines where this computer's have CRLF.
+    from openprogram.state.files.patch_line_endings import with_crlf_of_files
+
+    adapted = with_crlf_of_files(patch_text, root)
+    return adapted is not None and applies(adapted, "--check") and applies(adapted)
 
 
 async def accept_session_handoff(
@@ -1187,7 +1425,7 @@ async def accept_session_handoff(
     new_mpid = local_proj["mesh_project_id"] if local_proj else None
 
     patch_applied = False
-    patch_text = str(payload.get("patch_text") or "") or None
+    patch_text = _patch_of(payload)
     if bool(payload.get("apply_patch", False)) and patch_text and local_proj is not None:
         patch_applied = await asyncio.to_thread(_apply_git_patch, local_proj.get("workdir"), patch_text)
 
@@ -1233,7 +1471,7 @@ async def accept_session_handoff(
         from_node_id=from_node_id,
         to_node_id=ident.node_id,
         repo_fingerprint=repo_fp,
-        patch_text=patch_text[:4096] if patch_text else None,
+        patch_text=_patch_excerpt(patch_text),
         summary=f"Accepted handoff from {from_node_id} (patch_applied={patch_applied})",
     )
     await coord.broadcast_event_to_peers(
@@ -1303,7 +1541,7 @@ async def handoff_session(
             "session": sess,
             "messages": msgs,
             "repo_fingerprint": repo_fp,
-            "patch_text": patch_text,
+            **_patch_fields(patch_text),
             "apply_patch": bool(apply_patch),
         },
         visited=(),
@@ -1324,7 +1562,7 @@ async def handoff_session(
         from_node_id=ident.node_id,
         to_node_id=target_nid,
         repo_fingerprint=repo_fp,
-        patch_text=patch_text[:4096] if patch_text else None,
+        patch_text=_patch_excerpt(patch_text),
         summary=f"Handed off {sid} to {target_nid}",
     )
     await coord.broadcast_event_to_peers(
@@ -1376,24 +1614,22 @@ def export_local_git_bundle(
     if not (root_real / ".git").exists():
         raise FileNotFoundError(f"project {project_id!r} is not a git repository")
     safe_env = _scrubbed_exec_env()
-    head_p = subprocess.run(
+    head_p = run_with_deadline(
         ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "rev-parse", "HEAD"],
-        capture_output=True,
+        encoding="utf-8", errors="replace",
         text=True,
         env=safe_env,
         timeout=10.0,
-        check=False,
     )
     if head_p.returncode != 0 or not head_p.stdout.strip():
         raise RuntimeError(f"failed to resolve HEAD for project {project_id!r}")
     head_sha = head_p.stdout.strip()
-    br_p = subprocess.run(
+    br_p = run_with_deadline(
         ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "symbolic-ref", "--quiet", "--short", "HEAD"],
-        capture_output=True,
+        encoding="utf-8", errors="replace",
         text=True,
         env=safe_env,
         timeout=10.0,
-        check=False,
     )
     branch_name = br_p.stdout.strip() if br_p.returncode == 0 and br_p.stdout.strip() else "HEAD"
 
@@ -1401,13 +1637,12 @@ def export_local_git_bundle(
     clean_base = str(base_ref or "").strip()
     if clean_base:
         safe_base = _validate_safe_git_ref(clean_base)
-        mb = subprocess.run(
+        mb = run_with_deadline(
             ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "merge-base", safe_base, "HEAD"],
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             env=safe_env,
             timeout=10.0,
-            check=False,
         )
         if mb.returncode == 0 and mb.stdout.strip():
             rev_args = [f"{mb.stdout.strip()}..HEAD", "HEAD"]
@@ -1422,13 +1657,12 @@ def export_local_git_bundle(
     os.close(fd)
     tmp_path = Path(tmp_path_str)
     try:
-        bun_p = subprocess.run(
+        bun_p = run_with_deadline(
             ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "bundle", "create", str(tmp_path), *rev_args],
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             env=safe_env,
             timeout=25.0,
-            check=False,
         )
         if bun_p.returncode != 0 or not tmp_path.is_file():
             err = _scrub_dlp((bun_p.stderr or "").strip()[:240], allow_block=False)
@@ -1498,24 +1732,22 @@ def import_local_git_bundle(
     tmp_path = Path(tmp_path_str)
     try:
         tmp_path.write_bytes(raw_bytes)
-        ver_p = subprocess.run(
+        ver_p = run_with_deadline(
             ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "bundle", "verify", str(tmp_path)],
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             env=safe_env,
             timeout=20.0,
-            check=False,
         )
         if ver_p.returncode != 0:
             err = _scrub_dlp((ver_p.stderr or "").strip()[:240], allow_block=False)
             raise ValueError(f"git bundle verify failed: {err or 'missing prerequisite commits'}")
-        head_lst = subprocess.run(
+        head_lst = run_with_deadline(
             ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "bundle", "list-heads", str(tmp_path)],
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             env=safe_env,
             timeout=10.0,
-            check=False,
         )
         if head_lst.returncode != 0:
             err = _scrub_dlp((head_lst.stderr or "").strip()[:240], allow_block=False)
@@ -1525,7 +1757,7 @@ def import_local_git_bundle(
             raise ValueError("git bundle contains no refs")
         src_ref = _validate_safe_git_ref(head_lines[0][1]) if head_lines[0][1] != "HEAD" else "HEAD"
         imported_sha = head_lines[0][0]
-        fetch_p = subprocess.run(
+        fetch_p = run_with_deadline(
             [
                 "git",
                 *_GIT_HARDENING_FLAGS,
@@ -1537,11 +1769,10 @@ def import_local_git_bundle(
                 str(tmp_path),
                 f"+{src_ref}:{remote_ref}",
             ],
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             env=safe_env,
             timeout=25.0,
-            check=False,
         )
         if fetch_p.returncode != 0:
             err = _scrub_dlp((fetch_p.stderr or "").strip()[:240], allow_block=False)

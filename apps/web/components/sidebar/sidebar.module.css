@@ -461,7 +461,9 @@
 /* The line over the list (sessions/list-toolbar.tsx). It stays in view, under
    the 8px and the line that part the scrolled list from what stands over it
    (sidebar.tsx), with 8px of its own above and below its controls. Held there,
-   it has that line under it instead, and what is scrolled ends at it. */
+   it has that line under it instead, and what is scrolled ends at it. Until
+   then its ground stops short of its lower edge and the line is not there:
+   nothing of it can lie on the top line of the frame that begins at that edge. */
 .toolbar {
   position: sticky;
   top: 8px;
@@ -473,19 +475,18 @@
   height: 40px;
   margin: 4px -8px 0;
   padding: 0 8px;
-  background: var(--color-sidebar);
+  background: linear-gradient(var(--color-sidebar) 0 0) 0 0 / 100% calc(100% - 2px) no-repeat;
 }
-.toolbar::after {
+.view[data-list-held] .toolbar { background: var(--color-sidebar); }
+.view[data-list-held] .toolbar::after {
   content: "";
   position: absolute;
   inset: 100% 0 auto;
   height: 1px;
+  border-bottom: 1px solid var(--border);
   background: var(--color-sidebar);
-  box-shadow: inset 0 -1px 0 0 var(--border);
   pointer-events: none;
-  opacity: 0;
 }
-.view[data-list-held] .toolbar::after { opacity: 1; }
 .topEdge { background: var(--color-sidebar); box-shadow: inset 0 -1px 0 0 var(--border); }
 .view[data-list-held] .topEdge { box-shadow: none; }
 .list[data-wide-list="true"] .toolbar { margin-top: 3px; }
@@ -499,10 +500,11 @@
   padding: 8px calc(8px + var(--ui-list-action-inset)) 1px;
 }
 /* As much room under the row's box as over it. */
-.list:not([data-wide-list="true"]) .toolbar::after { height: 8px; }
+.view[data-list-held] .list:not([data-wide-list="true"]) .toolbar::after { height: 8px; }
 .list:not([data-wide-list="true"]) .toolbar :is(button, .chosen) { border-radius: var(--ui-list-action-radius); }
-/* Out of view as soon as the toolbar is held. */
-.stuckMark { height: 1px; margin-bottom: -1px; pointer-events: none; }
+/* Out of view as soon as the toolbar is held. It has no height: with 1px, the toolbar
+   covered the top line of what follows for 1px of scrolling before its own line came. */
+.stuckMark { height: 0; pointer-events: none; }
 /* Wide, nothing is scrolled before it: at rest it stands where it is held, and
    what follows ends 8px under its controls, not behind it. */
 .list[data-wide-list="true"] .stuckMark { margin-top: 5px; }

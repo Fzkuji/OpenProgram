@@ -26,6 +26,8 @@ app (:func:`runs_script`): it outlives a quit by design.
 Whether a command runs (:func:`any_running`) can't be asked on Windows, so
 there anything may run: every caller is the advice an agent needs after a
 change ("restart Codex"), which a Windows answering no would drop silently.
+A desktop app that writes its settings back while it runs is looked up by
+its executable's name there (:func:`win_pids`), to refuse a change it would undo.
 """
 from __future__ import annotations
 
@@ -170,6 +172,13 @@ def any_running(*patterns: str) -> bool:
     if sys.platform == "win32":
         return len(patterns) > 0
     return any(running(pattern) for pattern in patterns)
+
+
+def win_pids(*exes: str) -> list[int]:
+    """Windows: the ids of the processes whose executable is one of ``exes``,
+    case aside, in order. A process that can't be read is left out, so none
+    found is no proof that nothing runs."""
+    return sorted({proc.pid for exe in exes for proc in win_procs(exe)})
 
 
 # What is the app's own process (magpie runsScript, appProcs)

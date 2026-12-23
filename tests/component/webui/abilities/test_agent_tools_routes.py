@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from openprogram.host._platform import filesystem
 from openprogram.runtime.agent_registry import manager
 from openprogram.interfaces.server.routes.catalog import agents
 
@@ -532,19 +533,25 @@ def test_agent_list_does_not_hide_storage_read_failures(tmp_path, monkeypatch, t
     assert client.get("/api/agents").status_code == 500
 
 
+def _storage_full(*_args, **_kwargs):
+    raise OSError("storage full")
+
+
 @pytest.mark.parametrize("operation", ["patch", "create"])
 def test_agent_serialization_failure_cleans_partial_temp_files(tmp_path, monkeypatch, operation):
     client = _client(tmp_path, monkeypatch, raise_server_exceptions=False)
     original = manager.get("main")
     path = manager._agent_file("main")
     before = path.read_bytes()
-    dump = json.dump
-    def failing_dump(data, stream, *args, **kwargs):
-        if operation == "patch" or Path(stream.name).parent == tmp_path:
-            stream.write('{"partial":')
-            raise OSError("storage full")
-        return dump(data, stream, *args, **kwargs)
-    monkeypatch.setattr(manager.json, "dump", failing_dump)
+    replaced = manager.write_json_atomic
+    def failing_write(target, value, **kwargs):
+        """The real function, with a disk that is full after the temporary file was begun."""
+        if operation == "create" and Path(target).parent != tmp_path:
+            return replaced(target, value, **kwargs)
+        with monkeypatch.context() as full:
+            full.setattr(filesystem, "replace_file", _storage_full)
+            return replaced(target, value, **kwargs)
+    monkeypatch.setattr(manager, "write_json_atomic", failing_write)
     response = (client.patch("/api/agents/main", json={"expected_revision": original.revision, "name": "Changed"})
                 if operation == "patch" else client.post("/api/agents", json={"name": "New agent"}))
     assert response.status_code == 500

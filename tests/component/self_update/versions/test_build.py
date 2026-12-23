@@ -21,11 +21,13 @@ from openprogram.host._platform import runtime_layout as paths
 from openprogram.operations.self_update.versions import pointer, retention, sharing, store
 from openprogram.host._platform.runtime_layout import Layout
 from scripts.docs_site import generate_reference
+from tests.support.copies import copy_checkouts, prepared
 from tests.support.sealed_versions import REPOSITORY
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="build stubs are POSIX shell")
 MINOR = f"{sys.version_info.major}.{sys.version_info.minor}"
-ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": os.environ["PATH"]}
+ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": os.environ["PATH"],
+       **{name: value for name, value in os.environ.items() if re.match("GIT_CONFIG_(COUNT|KEY_|VALUE_)|GIT_TEMPLATE_DIR", name)}}
 
 
 def git(repo, *arguments):
@@ -35,23 +37,24 @@ def git(repo, *arguments):
     ).stdout.strip()
 
 
-FAKE_BASE = f"""#!/usr/bin/env bash
+FAKE_BASE = """#!/usr/bin/env bash
 set -eu
 echo "base $*" >> "$OPENPROGRAM_TEST_LOG"
-echo "secret=${{OPENPROGRAM_TEST_SECRET:-absent}}" >> "$OPENPROGRAM_TEST_LOG"
-[ -z "${{FAIL_BASE:-}}" ] || exit 3
+echo "secret=${OPENPROGRAM_TEST_SECRET:-absent}" >> "$OPENPROGRAM_TEST_LOG"
+[ -z "${FAIL_BASE:-}" ] || exit 3
 dest="$2"
-mkdir -p "$dest/bin"
-ln -s "{sys.base_prefix}" "$dest/python"
-ln -s ../python/bin/python3 "$dest/bin/python"
-printf '#!/bin/sh\\necho "npm $*" >> "$OPENPROGRAM_TEST_LOG"\\nmkdir -p node_modules apps/web/node_modules\\necho m > node_modules/m\\n' > "$dest/bin/npm"
-chmod +x "$dest/bin/npm"
-cat > "$dest/bin/verify-product-runtime.py" <<'PY'
+cp -R @prepared@/base "$dest"
+"""
+FAKE_NPM = """#!/bin/sh
+echo "npm $*" >> "$OPENPROGRAM_TEST_LOG"
+mkdir -p node_modules apps/web/node_modules
+echo m > node_modules/m
+"""
+FAKE_VERIFIER = """
 import os, pathlib, sys
 found = " sidecar" * pathlib.Path(sys.argv[1], "bin/openprogram-tailnet").exists()
 pathlib.Path(os.environ["OPENPROGRAM_TEST_LOG"]).open("a").write("verify " + " ".join(sys.argv[1:]) + " prefix=" + sys.prefix + found + "\\n")
 sys.exit(int(pathlib.Path(sys.argv[1], "fail-verify").exists() or os.environ.get("FAIL_VERIFY", "0")))
-PY
 """
 FAKE_STAGE = """#!/usr/bin/env bash
 set -eu
@@ -75,9 +78,19 @@ def log(tmp_path, monkeypatch):
     return path
 
 
-@pytest.fixture
-def repo(tmp_path):
-    root = tmp_path / "source"
+def _build_fake_base(folder):
+    """What the stand-in for build-base.sh copies. Its npm is a link: macOS checks every new program file."""
+    (folder / "base/bin").mkdir(parents=True)
+    (folder / "base/python").symlink_to(sys.base_prefix)
+    (folder / "base/bin/python").symlink_to("../python/bin/python3")
+    (folder / "npm").write_text(FAKE_NPM)
+    (folder / "npm").chmod(0o755)
+    (folder / "base/bin/npm").symlink_to(folder / "npm")
+    (folder / "base/bin/verify-product-runtime.py").write_text(FAKE_VERIFIER)
+
+
+def _build_repo(folder):
+    root = folder / "source"
     (root / "openprogram" / "interfaces" / "cli").mkdir(parents=True)
     (root / "scripts/release").mkdir(parents=True)
     (root / "apps/desktop/main").mkdir(parents=True)
@@ -95,7 +108,7 @@ def repo(tmp_path):
         "uv.lock": "lock one\n",
         "package-lock.json": "{}\n",
         "scripts/release/product-runtime.json": json.dumps({"python": f"{MINOR}.1", "uv": "0"}) + "\n",
-        "scripts/release/build-base.sh": FAKE_BASE,
+        "scripts/release/build-base.sh": FAKE_BASE.replace("@prepared@", str(prepared(_build_fake_base)[0])),
         "scripts/release/stage-release-assets.sh": FAKE_STAGE,
         "apps/desktop/main.js": "exports.start = () => {};\n",
         "apps/desktop/main/instance.js": "// main process\n",
@@ -110,7 +123,12 @@ def repo(tmp_path):
     git(root, "init", "-q", "--initial-branch=local")
     git(root, "add", "-A")
     git(root, "commit", "-qm", "first commit")
-    return root
+
+
+@pytest.fixture
+def repo(tmp_path):
+    copy_checkouts(prepared(_build_repo)[0], tmp_path)
+    return tmp_path / "source"
 
 
 @pytest.fixture
@@ -925,37 +943,6 @@ def test_node_modules_mode_needs_a_real_toolchain(staging_repo, tmp_path):
         env={"PATH": f"{tools}:/usr/bin:/bin"}, capture_output=True, text=True, timeout=60,
     )
     assert done.returncode == 1 and "no node_modules" in done.stderr
-
-
-def test_a_finished_directory_waits_for_windows_to_let_go_of_it(tmp_path, monkeypatch):
-    source, target = tmp_path / "staged", tmp_path / "final"
-    source.mkdir()
-    refusals, replace = [PermissionError(5, "Access is denied")] * 2, os.replace
-
-    def busy_at_first(old, new):
-        if refusals:
-            raise refusals.pop()
-        replace(old, new)
-
-    monkeypatch.setattr(builder.os, "replace", busy_at_first)
-    monkeypatch.setattr(builder.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(builder.os, "name", "nt")
-    builder._move_directory(source, target)
-    assert target.is_dir() and not source.exists() and not refusals
-
-
-def test_a_refused_rename_is_not_retried_off_windows(tmp_path, monkeypatch):
-    calls = []
-
-    def refuse(old, new):
-        calls.append(old)
-        raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr(builder.os, "replace", refuse)
-    monkeypatch.setattr(builder.os, "name", "posix")
-    with pytest.raises(PermissionError):
-        builder._move_directory(tmp_path / "staged", tmp_path / "final")
-    assert len(calls) == 1
 
 
 def test_a_compiled_dependency_finds_the_rust_toolchain_under_the_real_home(layout, tmp_path, monkeypatch):

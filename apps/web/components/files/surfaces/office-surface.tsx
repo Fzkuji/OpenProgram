@@ -2,6 +2,7 @@
 
 import { FileText } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
+import { fileName } from "@/lib/files/prose-file-paths";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { useEffect, useRef, useState, lazy, Suspense } from "react";
 import type { DocumentController } from "@/lib/files/document/document-controller";
@@ -83,7 +84,7 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
         if (!active || !host.current) return;
         setPhase("document");
         const instance = await createBoundOfficeEditor({ container: host.current, controller, bytes: openingBytes,
-          fileName: path.split("/").pop() ?? "document", hostUrl: available.hostUrl!, readonly: readOnly, initialMode: openingMode, moduleUrl: available.moduleUrl ?? "",
+          fileName: fileName(path), hostUrl: available.hostUrl!, readonly: readOnly, initialMode: openingMode, moduleUrl: available.moduleUrl ?? "",
           packageVersion: available.packageVersion, hostBuildId: available.hostBuildId,
           assetManifestDigest: available.assetManifestDigest, signal: abort.signal,
           onReadonlyChange: (value) => { if (active) setConfirmedReadonly(value); },
@@ -162,7 +163,7 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
       {/* The span turns, not the svg: an SVG element turns on the main thread. */}
       <Spinner className="size-6 [&>svg]:stroke-[1.5]" />
       <span className={officeStyles.officeLoadingTitle}>{text("Downloading and installing Office support…", "正在下载并安装 Office 支持…")}{installProgress == null ? "" : ` ${Math.round(installProgress * 100)}%`}</span>
-      <span className={officeStyles.officeLoadingDetail}>{path.split("/").pop()}</span>
+      <span className={officeStyles.officeLoadingDetail}>{fileName(path)}</span>
     </div>}
   </div>;
 }

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
@@ -32,7 +32,7 @@ HINT = ("the default prefix changed; review the diff, then regenerate with "
 
 WORKDIR = "/workspace/project"
 PROGRAMS = "/home/user/.openprogram/programs"
-DOCS = Path("/opt/openprogram/interfaces/server/_frontend/docs")
+DOCS = PurePosixPath("/opt/openprogram/interfaces/server/_frontend/docs")
 GUIDE = "/opt/openprogram/docs/capabilities/workflows/authoring.html"
 
 

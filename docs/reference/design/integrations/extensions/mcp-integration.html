@@ -39,7 +39,7 @@
 </ul>
 
 <h2 id="configuration">Configuration</h2>
-<p><code translate="no">&lt;state_dir&gt;/mcp_servers.json</code>, following the profile through <code translate="no">paths.get_state_dir</code>. A missing or unparsable file logs one warning; the worker starts with no servers.</p>
+<p><code translate="no">&lt;state_dir&gt;/mcp_servers.json</code>, following the profile through <code translate="no">paths.get_state_dir</code>. Without the file the worker starts with no servers. On Windows the file may also be in the system code page. Contents that are not valid JSON are kept as <code translate="no">mcp_servers.json.bad-&lt;time&gt;</code>, named in the log and answered by the last good copy, <code translate="no">mcp_servers.json.bak</code>, when there is one.</p>
 <pre translate="no" tabindex="0"><code>{
   "servers": {
     "drawio": {

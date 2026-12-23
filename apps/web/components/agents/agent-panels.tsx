@@ -13,6 +13,7 @@ import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui"
 import { AvatarPicker, type AvatarConfig, type AvatarSource } from "@/components/avatar";
 import { AGENT_AVATAR_UPLOAD_MAX_BYTES, agentAvatarConfig } from "@/lib/agents/agent-avatar";
 import { isAbort, lastKept, readUntilAnswered } from "@/lib/abilities/kept-read";
+import { fileName } from "@/lib/files/prose-file-paths";
 import { ModelPicker, type ModelCatalog } from "./model-picker";
 import { delegationOn, type Agent, type MemorySpace, type Text } from "./agent-types";
 import styles from "./agents-page.module.css";
@@ -94,7 +95,7 @@ export function AdvancedPanel({ draft, update, text }: Props) {
   }, []);
   const agentsMdFiles = agentsMd ? [
     { path: agentsMd.global.path, exists: agentsMd.global.exists, scope: text("Every project", "所有项目") },
-    ...agentsMd.loaded.filter((path) => path !== agentsMd.global.path).map((path) => ({ path, exists: true, scope: path.slice(0, path.lastIndexOf("/") + 1) })),
+    ...agentsMd.loaded.filter((path) => path !== agentsMd.global.path).map((path) => ({ path, exists: true, scope: path.slice(0, path.length - fileName(path).length) })),
   ] : [];
   return <><Intro title={text("Advanced", "高级")}>{text("Channel identity, optional instructions and AGENTS.md.", "频道身份、可选指令与 AGENTS.md。")}</Intro>
     <div className={`${styles.formGrid} mb-[15px] grid grid-cols-[repeat(2,minmax(0,1fr))] gap-[15px]`}><label>{text("Channel identity", "频道身份")}<Input value={draft.identity.name} maxLength={80} onChange={(event) => update({ identity: { ...draft.identity, name: event.target.value } })} /></label><label>{text("Mention patterns", "提及规则")}<Input value={draft.identity.mention_patterns.join(", ")} onChange={(event) => update({ identity: { ...draft.identity, mention_patterns: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) } })} /><small>{text("Comma-separated patterns.", "使用逗号分隔。")}</small></label>

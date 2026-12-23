@@ -104,7 +104,7 @@ def _leave_maintenance_unlocked(store: SelfUpdateStore, update_id: str) -> None:
         logging.getLogger(__name__).exception("Post-rollback diagnosis could not be prepared")
     if current is None:
         return
-    _path(store).unlink()
+    filesystem.remove_file(_path(store))
     filesystem.sync_directory(store.root)
 
 

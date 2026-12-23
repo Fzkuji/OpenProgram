@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import getpass
 import json
 import logging
 import sys
 from typing import Optional
 
+from openprogram.interfaces.cli.terminal import is_tty, read_all, read_secret
 from openprogram.models.listing import manage
 from openprogram.models.auth.account.aliases import resolve as _canonical
 from openprogram.models.auth.store import get_store
@@ -123,13 +123,11 @@ def _cmd_list(provider: str, as_json: bool) -> int:
 
 
 def _read_key(api_key: Optional[str], from_stdin: bool, prompt: str) -> Optional[str]:
-    if from_stdin:
-        return sys.stdin.read().strip()
-    if api_key is not None:
+    if api_key is not None and not from_stdin:
         return api_key.strip()
-    if not sys.stdin.isatty():
-        return sys.stdin.read().strip()
-    return getpass.getpass(f"{prompt} (hidden): ").strip()
+    if from_stdin or not is_tty(sys.stdin):
+        return read_all(sys.stdin).strip()
+    return read_secret(f"{prompt} (hidden): ").strip()
 
 
 def _pick_method(provider: str, method: Optional[str], key_given: bool) -> Optional[str]:
@@ -148,7 +146,7 @@ def _pick_method(provider: str, method: Optional[str], key_given: bool) -> Optio
                   file=sys.stderr)
             return None
         return wanted
-    if not sys.stdin.isatty():
+    if not is_tty(sys.stdin):
         if "api_key" in ids:
             return "api_key"
         print(f"{provider}: signing in needs a terminal (ways to connect: {', '.join(ids)}).",
@@ -271,7 +269,7 @@ class _TerminalLoginUi:
 
     async def prompt(self, message: str, *, secret: bool = False) -> str:
         loop = asyncio.get_running_loop()
-        ask = getpass.getpass if secret else input
+        ask = read_secret if secret else input
         return (await loop.run_in_executor(None, ask, f"{message}: ")).strip()
 
     async def show_progress(self, message: str) -> None:
@@ -350,7 +348,7 @@ def _cmd_remove(provider: str, name: str, yes: bool) -> int:
     if cred is None:
         return 1
     if not yes:
-        if not sys.stdin.isatty():
+        if not is_tty(sys.stdin):
             return _err("Pass --yes to remove without a terminal.")
         if input(f"Remove {cred.display_label()} from {provider}? [y/N]: ").strip().lower() not in ("y", "yes"):
             print("Cancelled.")

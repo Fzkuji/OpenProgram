@@ -16,6 +16,7 @@ import subprocess
 import time
 from typing import Mapping
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, link_directory
 from ..verification.system_probe import ProbeTarget
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 from openprogram.host._platform import runtime_layout as paths
@@ -66,12 +67,7 @@ def _remove(path: Path) -> None:
 def _link(target: Path, link: Path) -> None:
     link.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
-        subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-            check=True,
-            capture_output=True,
-            creationflags=no_window_creation_flags(),
-        )
+        link_directory(target, link)
     else:
         link.symlink_to(target, target_is_directory=target.is_dir())
 
@@ -119,7 +115,7 @@ class Workspace:
             self.home / "AppData" / "Roaming",
             self.temporary,
         ):
-            path.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         return self
 
     def finish(self, *, passed: bool) -> None:

@@ -3,7 +3,7 @@
 <h1>编辑器（ACP）</h1>
 <p><code translate="no">openprogram acp</code> 是 <a href="https://agentclientprotocol.com">ACP</a>（Agent Client Protocol）的 Agent 端。Zed 原生支持，无需扩展。由编辑器启动该命令；它在 stdin 和 stdout 上使用 JSON-RPC，编辑器断开时退出。</p>
 <h2 id="configuring-zed">Zed</h2>
-<p>在 <code translate="no">settings.json</code>（<code translate="no">cmd-shift-p</code> → <code translate="no">zed: open settings file</code>）的 <code translate="no">agent_servers</code> 下加入这段，然后在 Agent Panel 的新建线程菜单选 <strong>OpenProgram</strong>。如果 Zed 的 <code translate="no">PATH</code> 里没有 <code translate="no">openprogram</code>，把 <code translate="no">which openprogram</code> 的结果写进 <code translate="no">command</code>。</p>
+<p>在 <code translate="no">settings.json</code>（<code translate="no">cmd-shift-p</code>，Windows 和 Linux 上是 <code translate="no">ctrl-shift-p</code> → <code translate="no">zed: open settings file</code>）的 <code translate="no">agent_servers</code> 下加入这段，然后在 Agent Panel 的新建线程菜单选 <strong>OpenProgram</strong>。如果 Zed 的 <code translate="no">PATH</code> 里没有 <code translate="no">openprogram</code>，把它的完整路径写进 <code translate="no">command</code>：<code translate="no">which openprogram</code> 会打印这个路径，PowerShell 里用 <code translate="no">(Get-Command openprogram).Source</code>。在 JSON 里，Windows 路径的每个 <code translate="no">\</code> 写成 <code translate="no">\\</code>。</p>
 <pre translate="no" tabindex="0"><code>{
   "agent_servers": {
     "OpenProgram": {

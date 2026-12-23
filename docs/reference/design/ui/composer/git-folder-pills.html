@@ -52,6 +52,7 @@
 
 <h3>Moving a slot to a worktree</h3>
 <p>Created at <code translate="no">&lt;repo&gt;-worktrees/&lt;branch&gt;</code>, beside the repository, so the source folder's files stay put. No separate worktree list. A folder inside the repository opens as that same folder of the worktree, whether the worktree is new or was there before; where the branch has no such folder, the worktree's top opens.</p>
+<p>On Windows git runs with <code translate="no">core.longpaths</code>; when a file of the new worktree passes 260 characters and nothing sets that option yet, it is written to the repository's configuration.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Slot</th><th scope="col">Result</th></tr></thead>
 <tbody>

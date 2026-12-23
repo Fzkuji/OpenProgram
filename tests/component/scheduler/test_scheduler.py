@@ -815,3 +815,18 @@ def test_a_scheduled_workflow_stops_at_its_time_limit(workflow_task, monkeypatch
     assert (row["status"], row["text"]) == (task_runs.FAILED, time_limits.SCHEDULED_RUN_STOPPED)
     [run] = workflow_task.engine.list_runs()
     assert run.status == "cancelled"
+
+
+def test_a_run_whose_process_is_killed_is_taken_up_without_waiting_for_a_look() -> None:
+    import multiprocessing
+
+    from openprogram.runtime.scheduler import worker
+
+    context = multiprocessing.get_context("spawn")
+    notices = context.Queue()
+    process = context.Process(target=time.sleep, args=(600,))
+    process.start()
+    relay = worker._relay_delivery_notices(process, notices, poll_s=300)
+    process.kill()
+    relay.join(60)
+    assert not relay.is_alive()

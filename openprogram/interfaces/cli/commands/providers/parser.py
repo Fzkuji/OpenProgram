@@ -137,7 +137,8 @@ def add_key_arguments(p: argparse.ArgumentParser) -> None:
                         "prefer --api-key-stdin")
     p.add_argument("--api-key-stdin", action="store_true", dest="api_key_stdin",
                    help="Read the API key from stdin, e.g. "
-                        "`printf %%s \"$KEY\" | openprogram providers keys deepseek add --api-key-stdin`")
+                        "`printf %%s \"$KEY\" | openprogram providers keys deepseek add --api-key-stdin`; "
+                        "in PowerShell `$env:KEY | openprogram providers keys deepseek add --api-key-stdin`")
     p.add_argument("--no-check", action="store_true", dest="no_check",
                    help="Save the key without checking it with the provider first")
 

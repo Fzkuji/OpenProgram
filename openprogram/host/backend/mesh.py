@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     import httpx
 
 _MAX_MESH_RESPONSE_BYTES = 16 * 1024 * 1024  # 16 MiB response cap
+#: In every command ``run_bytes`` sends; ``operations.mesh.remote_ops`` looks for it too.
+_BYTE_TRANSFER_MARKER = "__OP_BYTES_B64__:"
 _METADATA_NETS = (
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("100.100.100.200/32"),
@@ -240,6 +242,7 @@ class MeshExecutionBackend(Backend):
     """Unified N-computer execution backend speaking mesh HTTP APIs with E2EE relay RPC fallback."""
 
     backend_id = "mesh"
+    max_run_seconds = 120.0  # The peer's own limit for one request.
 
     def __init__(
         self,
@@ -453,13 +456,20 @@ class MeshExecutionBackend(Backend):
             if rel_cwd:
                 eff_cmd = f"cd -- {shlex.quote(rel_cwd)} && {eff_cmd}"
 
-        eff_timeout = min(120.0, max(1.0, float(timeout)))
+        eff_timeout = min(self.max_run_seconds, max(1.0, float(timeout)))
         path = f"/api/mesh/nodes/{quote(self.node_id, safe='')}/exec"
         payload = {
             "project_id": self.project_id,
             "command": ["/bin/sh", "-lc", eff_cmd],
             "timeout_s": eff_timeout,
         }
+        # The peer keeps what an agent's command deletes in its own trash. A
+        # byte transfer is no agent's command and removes its temporary file.
+        if _BYTE_TRANSFER_MARKER not in eff_cmd:
+            from openprogram.host.sandbox.recoverable_delete import current_trash_scope
+
+            if scope := current_trash_scope():
+                payload["trash"] = {"owner": scope.owner, "run": scope.run, "origin": scope.origin}
         with running_on(self.machine_id):
             try:
                 status, data = self._request_json("POST", path, payload, timeout_s=eff_timeout + 5.0)
@@ -486,8 +496,14 @@ class MeshExecutionBackend(Backend):
         data: bytes | None = None,
         timeout: float = 60.0,
     ) -> tuple[int, bytes, bytes]:
-        """Binary-safe command shim enabling ``RemoteFS`` to operate transparently on paired peers."""
-        marker_b64 = "__OP_BYTES_B64__:"
+        """Binary-safe command shim enabling ``RemoteFS`` to operate transparently on paired peers.
+
+        Python encodes the output on the peer. A peer without a POSIX one, as
+        a Windows computer that runs this in Git Bash, uses ``base64``. Both
+        ways read the command from one variable: the whole text is a single
+        argument on the peer, and Linux limits that to 131,072 bytes.
+        """
+        marker_b64 = _BYTE_TRANSFER_MARKER
         inner = str(command or "")
         if data is not None:
             b64_in = base64.b64encode(data).decode("ascii")
@@ -501,8 +517,15 @@ class MeshExecutionBackend(Backend):
             "sys.stderr.buffer.write(p.stderr);"
             "sys.exit(p.returncode)"
         )
-        py_wrapper = f"python3 -c {shlex.quote(py_code)} {shlex.quote(marker_b64)} {shlex.quote(eff_inner)}"
-        res = self.run(py_wrapper, timeout=timeout)
+        py_wrapper = f"python3 -c {shlex.quote(py_code)} {shlex.quote(marker_b64)} \"$_op_in\""
+        sh_wrapper = (
+            '_op_out=$(mktemp) || exit 1; ( eval "$_op_in" ) > "$_op_out"; _op_code=$?; '
+            f"printf '%s' {shlex.quote(marker_b64)}; base64 < \"$_op_out\" | tr -d '\\r\\n'; "
+            'rm -f -- "$_op_out"; exit $_op_code'
+        )
+        has_python = "python3 -c 'import os, sys; sys.exit(os.name != \"posix\")' >/dev/null 2>&1"
+        res = self.run(f"_op_in={shlex.quote(eff_inner)}; if {has_python}; then {py_wrapper}; else {sh_wrapper}; fi",
+                       timeout=timeout)
         out_txt = res.stdout or ""
         idx = out_txt.rfind(marker_b64)
         if idx != -1:

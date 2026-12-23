@@ -8,6 +8,8 @@ import stat
 import subprocess
 from typing import Any, BinaryIO, TextIO
 
+from openprogram.host._platform.filesystem import written_file_uri_path
+from openprogram.host._platform.process_ownership import run_with_deadline
 from .search import SKIP_DIRS, git_env
 from .server import from_bytes, go_quote, to_bytes, utf8_start
 
@@ -78,7 +80,7 @@ def as_dir(v: Any) -> str:
         return ""
     s = v
     if s.startswith("file://"):
-        s = s[len("file://"):]
+        s = written_file_uri_path(s)
     if len(s) > 2 and s[0] == "/" and s[2] == ":":
         s = s[1:]  # file:///C:/…
     if not os.path.isabs(s):
@@ -118,9 +120,9 @@ def snapshot(dir: str) -> str:
 def git_line(dir: str) -> str:
     """dir's branch and what is changed there, briefly."""
     try:
-        r = subprocess.run(
+        r = run_with_deadline(
             ["git", "-C", dir, "status", "--porcelain=v1", "--branch", "--untracked-files=normal"],
-            stdin=subprocess.DEVNULL, capture_output=True, env=git_env(), timeout=2,
+            stdin=subprocess.DEVNULL, env=git_env(), timeout=2,
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""

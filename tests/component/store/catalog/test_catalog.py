@@ -58,6 +58,18 @@ def test_a_row_says_what_a_list_shows(root: Path, catalog: Catalog) -> None:
     assert catalog.source("claude-code:abc") is None and catalog.conversation_of("e1") == "Chat 1"
 
 
+def test_a_conversation_without_a_beginning_is_listed_by_its_first_message(root: Path, catalog: Catalog) -> None:
+    """A schedule and an old command line wrote messages and never a time of their own; the list left them out."""
+    record = conversation(root, "Chat 1", "Fix the build", created=None)
+    reply(record, "a")
+    catalog.update(record)
+    empty = open_record("Chat 2", create=True, root=root)
+    fields(empty, title="Nothing yet")
+    catalog.update(empty)
+    (row,) = catalog.conversations()
+    assert (row.id, row.created) == ("Chat 1", record.node("u1").created)
+
+
 def test_the_preview_is_what_a_person_asked_last_on_the_branch_in_use(root: Path, catalog: Catalog) -> None:
     record = conversation(root, "c", "first")
     with record.write() as w:
@@ -113,7 +125,8 @@ def test_the_list_is_ordered_and_filtered(root: Path, catalog: Catalog) -> None:
     for i in range(6):
         catalog.update(conversation(root, f"c{i}", title=f"t{i}", updated=100 + i, archived=i == 2, project=f"p{i % 2}",
                                     agent_id="a" if i < 3 else "b", source="cron" if i == 5 else None))
-    catalog.update(conversation(root, "draft", title="draft", created=None))
+    fields(open_record("draft", create=True, root=root), title="draft")     # chosen settings, and no message yet
+    catalog.update(open_record("draft", root=root))
     assert _titles(catalog) == ["t5", "t4", "t3", "t1", "t0"]
     assert _titles(catalog, limit=2, offset=1) == ["t4", "t3"]
     assert _titles(catalog, archived=True) == ["t2"] and _titles(catalog, archived=None, limit=None)[3] == "t2"
@@ -364,7 +377,6 @@ def test_the_file_may_be_deleted_while_it_is_open(root: Path, catalog: Catalog, 
     assert _titles(catalog) == ["t"]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows deletes no file that another object has open")
 def test_a_damaged_file_is_made_again_once(root: Path, catalog: Catalog) -> None:
     catalog.update(conversation(root, "c", title="t"))
     catalog.rest()
@@ -373,10 +385,12 @@ def test_a_damaged_file_is_made_again_once(root: Path, catalog: Catalog) -> None
         file.seek(catalog.PAGE)
         file.write(os.urandom(size - catalog.PAGE))
     before = os.stat(catalog.path).st_ino
-    others = [Catalog(root), Catalog(root)]
-    assert [other.conversations() for other in others] == [[], []]
+    with open(catalog.path, "rb"):
+        others = [Catalog(root), Catalog(root)]
+        assert [other.conversations() for other in others] == [[], []]
     inode = os.stat(catalog.path).st_ino
-    assert inode != before
+    # Windows deletes no file that is open: it is emptied where it is.
+    assert (inode == before) == (os.name == "nt")
     catalog.compare()
     assert _titles(others[0]) == _titles(others[1]) == ["t"] and os.stat(catalog.path).st_ino == inode
     for other in others:

@@ -45,7 +45,7 @@
 <thead><tr><th scope="col"><code translate="no">chars</code></th><th scope="col">tty</th><th scope="col">管道</th></tr></thead>
 <tbody>
 <tr><th scope="row">空</th><td>轮询</td><td>轮询</td></tr>
-<tr><th scope="row"><code translate="no">"\x03"</code></th><td>写入终端，由行规程发送 SIGINT</td><td><code translate="no">interrupt</code> 命令：向进程组发 SIGINT</td></tr>
+<tr><th scope="row"><code translate="no">"\x03"</code></th><td>写入终端，由行规程发送 SIGINT（Windows：控制台发送 Ctrl-C）</td><td><code translate="no">interrupt</code> 命令：向进程组发 SIGINT</td></tr>
 <tr><th scope="row">其他</th><td><code translate="no">write</code> 命令，原始字节</td><td>拒绝：stdin 已关闭</td></tr>
 </tbody>
 </table>
@@ -68,7 +68,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">谁在等</th><th scope="col">被什么唤醒</th></tr></thead>
 <tbody>
-<tr><th scope="row">supervisor 的控制循环</th><td>命令结束：一个线程先等 shell、再等进程组最后一个成员（<code translate="no">_ShellGroup</code>，POSIX）；带终端时是 <code translate="no">group_guard</code> 的 <code translate="no">SIGCHLD</code> 经 <code translate="no">signal.set_wakeup_fd</code> 送来；作业对象的 I/O 完成端口，由一个线程跟着（Windows）。停止、中断或 stdin 行：写入方插入后连上门铃。stdin 管道重新有空间（POSIX）。唯一的截止时间：停止后到 SIGKILL 前的 5 秒宽限</td></tr>
+<tr><th scope="row">supervisor 的控制循环</th><td>命令结束：一个线程先等 shell、再等进程组最后一个成员（<code translate="no">_ShellGroup</code>，POSIX）；带终端时是 <code translate="no">group_guard</code> 的 <code translate="no">SIGCHLD</code> 经 <code translate="no">signal.set_wakeup_fd</code> 送来；作业对象的 I/O 完成端口（由一个线程跟着）、shell 的退出和输出的结束（Windows）。停止、中断或 stdin 行：写入方插入后连上门铃。stdin 管道重新有空间（POSIX），或伪控制台已接收输入（Windows）。唯一的截止时间：停止后到 SIGKILL 前的 5 秒宽限</td></tr>
 <tr><th scope="row"><code translate="no">collect</code></th><td>supervisor 每存入一批输出、每改一次状态后的响铃；它的连接关闭（supervisor 已结束：仍为活动状态的记录转为 <code translate="no">unknown</code>，调用返回）；这一轮被停止（<code translate="no">cancellation.on_cancel</code>）；等待时间到；10 秒一次的重新同步</td></tr>
 <tr><th scope="row">等待确认的 <code translate="no">control</code></th><td>supervisor 执行完后的响铃；停止最多 8 秒，其他 3 秒</td></tr>
 <tr><th scope="row"><code translate="no">processes.start</code></th><td>supervisor 在继承来的 stdout 上写的 <code translate="no">ready</code> 行，或这条管道关闭；最多 10 秒</td></tr>
@@ -182,14 +182,19 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">不带终端</th><td>命令的 shell 自己领导进程组，stdin 接 <code translate="no">/dev/null</code>；不再启动第二个解释器。worker 启动时忽略了 SIGINT 和 SIGTERM（脚本里的 <code translate="no">&amp;</code>）时，命令照样收得到</td></tr>
-<tr><th scope="row">supervisor 加载的内容</th><td><a href="#command-host">用自己的解释器启动</a>时，它以 <code translate="no">python -S</code> 在本包所在的文件夹里运行；它和宿主都只加载标准库和 supervisor 用到的模块（用 Postgres 时不加 <code translate="no">-S</code>：驱动是安装的包；设了 <code translate="no">PYTHONSAFEPATH</code> 时也不加，它不让这个文件夹进入搜索路径）</td></tr>
-<tr><th scope="row">Windows</th><td>没有 <code translate="no">group_guard</code>：supervisor 在作业对象里启动命令，stdin 接空设备；supervisor 自己运行在没有窗口的控制台里</td></tr>
+<tr><th scope="row">supervisor 加载的内容</th><td><a href="#command-host">用自己的解释器启动</a>时，它以 <code translate="no">python -S</code> 在本包所在的文件夹里运行；它和宿主都只加载标准库和 supervisor 用到的模块（用 Postgres 时不加 <code translate="no">-S</code>：驱动是安装的包；设了 <code translate="no">PYTHONSAFEPATH</code> 时也不加，它不让这个文件夹进入搜索路径；Windows 上同样不加）</td></tr>
+<tr><th scope="row">Windows</th><td>没有 <code translate="no">group_guard</code>：supervisor 在作业对象里启动命令，stdin 接空设备，带 <code translate="no">tty</code> 时则在伪控制台里启动；supervisor 自己运行在没有窗口的控制台里</td></tr>
+<tr><th scope="row">Windows，命令的结束</th><td>shell 和连接到其控制台的所有进程都退出时结束，与 POSIX 命令随进程组结束一致。已脱离的进程不会让命令继续算作运行：没有控制台的进程（<code translate="no">DETACHED_PROCESS</code>、GUI 程序），以及输出已关闭后拥有自己控制台的进程。回复会写明还有多少个这样的进程在运行（记录里的 <code translate="no">detached</code>）</td></tr>
+<tr><th scope="row">Windows，停止</th><td>命令运行期间，停止、中断或会话数上限会结束它启动的所有进程，包括已脱离的进程。命令结束时仍在运行的进程不受影响</td></tr>
+<tr><th scope="row">Windows，编辑器</th><td>环境里没有 <code translate="no">GIT_EDITOR</code>、<code translate="no">VISUAL</code> 或 <code translate="no">EDITOR</code> 时，<code translate="no">EDITOR</code> 设为一条会失败并说明没有终端的命令：Vim 在输入关闭后不会退出。<code translate="no">core.editor</code> 仍然优先</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>，tty</th><td>打开 pty 作为自身会话的控制终端，把进程组置前台，设 30×120，并泵送 master 与 supervisor 管道。进程组和会话里其他进程组（<code translate="no">set -m</code> 的作业、调用过 setpgid 的子进程）都空了以后停止读取，最晚在进程组结束两秒后：macOS 上 guard 持有终端时不会报告输出结束，而完全关闭的 pty 会丢弃未读输出</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>，信号</th><td>忽略 SIGINT 和 SIGTERM，因此中断到达命令</td></tr>
 <tr><th scope="row">Supervisor</th><td><code translate="no">write</code> 不加换行；<code translate="no">interrupt</code> 向进程组发 SIGINT（Windows：终止进程树）。写入 <code translate="no">running</code> 时一并记下门铃的端口和令牌（从不进 <code translate="no">public_record</code>）</td></tr>
-<tr><th scope="row"><code translate="no">ProcessStore</code></th><td>记录 <code translate="no">tty</code>、<code translate="no">sandboxed</code>、<code translate="no">background</code>、<code translate="no">reported</code>、<code translate="no">last_used</code>。<code translate="no">take()</code> 返回未读输出（省略处已标出）和省略的字节数。</td></tr>
+<tr><th scope="row"><code translate="no">ProcessStore</code></th><td>记录 <code translate="no">tty</code>、<code translate="no">sandboxed</code>、<code translate="no">background</code>、<code translate="no">reported</code>、<code translate="no">last_used</code>。<code translate="no">take()</code> 返回未读输出（省略处已标出）和省略的字节数。命令运行期间，只到达了一部分字节的 UTF-8 字符保持未读，直到其余字节到达。</td></tr>
 <tr><th scope="row">数据库连接</th><td>supervisor 从开始到结束只用一个 <code translate="no">processes.db</code> 连接，一次 <code translate="no">bash</code> 或 <code translate="no">write_stdin</code> 调用期间也只用一个（<code translate="no">ProcessStore.held</code>）；其他调用方每次操作打开一个。数据库的最后一个连接关闭时会把日志写回，否则每次操作都要付这个开销。文件被换掉或某次操作失败后，保持的连接会重新打开</td></tr>
-<tr><th scope="row">tty 支持</th><td>macOS 或 Linux 的本地后端</td></tr>
+<tr><th scope="row">Windows，数据库连接</th><td>supervisor 每次操作打开一个连接：只有在文件的某个句柄关闭后，Worker 的文件监视才收到写入通知，而且打开着的文件不能移动或删除</td></tr>
+<tr><th scope="row">Windows，tty</th><td>supervisor 持有一个 30×120、没有窗口的伪控制台（<code translate="no">InteractivePty</code> 之上的 <code translate="no">TerminalProcess</code>）。输出保留控制台宿主写出的转义序列。输入里的换行符变成回车，即 Enter 键；<code translate="no">\x03</code> 中断连接到该控制台的程序。命令结束并写出最后的输出后，控制台关闭。命令本身在作业对象里，因此停止会结束它的全部进程</td></tr>
+<tr><th scope="row">tty 支持</th><td>本地后端；Windows 需要 10 1809 或更高版本，从该版本起有伪控制台</td></tr>
 </tbody>
 </table>
 </details>

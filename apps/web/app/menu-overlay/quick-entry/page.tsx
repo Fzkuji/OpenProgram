@@ -103,6 +103,9 @@ export default function QuickEntryOverlayPage() {
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Which opening of the box this is. A prompt can wait for the App's page
+  // while the box is opened again and holds the next text.
+  const openingRef = useRef(0);
   const listboxRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const appContextRef = useRef<QuickEntryAppContext | null>(null);
@@ -219,6 +222,7 @@ export default function QuickEntryOverlayPage() {
       void refreshTargets(null, false);
     });
     const off = qe.onShow((ctx) => {
+      openingRef.current += 1;
       setAppContext(ctx);
       setPrompt("");
       setSubmitting(false);
@@ -287,6 +291,7 @@ export default function QuickEntryOverlayPage() {
       projectId: "default",
       projectName: fallbackDefaultName,
     };
+    const opening = openingRef.current;
     setSubmitting(true);
     setExpanded(false);
     try {
@@ -309,11 +314,16 @@ export default function QuickEntryOverlayPage() {
               autoSend: true,
             },
       );
-      if (ok !== false) {
-        setPrompt("");
+      const sameOpening = openingRef.current === opening;
+      if (ok === false) {
+        // Opening the box again emptied it: the text comes back, above what
+        // was typed since.
+        if (!sameOpening) setPrompt((now) => (now.trim() ? `${trimmed}\n\n${now}` : trimmed));
+      } else if (sameOpening) {
+        setPrompt((now) => (now.trim() === trimmed ? "" : now));
       }
     } finally {
-      setSubmitting(false);
+      if (openingRef.current === opening) setSubmitting(false);
     }
   }, [prompt, submitting, destination, fallbackDefaultName, setExpanded]);
 

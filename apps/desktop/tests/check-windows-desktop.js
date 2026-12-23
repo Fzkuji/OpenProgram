@@ -130,6 +130,17 @@ const claude = resolveTerminalCommand("claude", {
   existsSync: (candidate) => candidate === powershell,
 });
 assert.deepEqual(claude.args, ["-NoLogo", "-NoExit", "-Command", "claude"]);
+// PowerShell picks npm's claude.ps1 over claude.cmd, and the default execution policy refuses it.
+for (const [installed, started] of [
+  [["C:\\npm\\claude.ps1", "C:\\npm\\claude.cmd"], "claude.cmd"],
+  [["C:\\npm\\claude.ps1", "C:\\npm\\claude.cmd", "C:\\local bin\\claude.exe"], "claude.exe"],
+]) {
+  assert.equal(resolveTerminalCommand("claude", {
+    platform: "win32",
+    env: { SystemRoot: "C:\\Windows", Path: 'relative;"C:\\local bin";C:\\npm' },
+    existsSync: (candidate) => candidate === powershell || installed.includes(candidate),
+  }).args.at(-1), started);
+}
 
 const cmd = resolveTerminalCommand("claude", {
   platform: "win32",

@@ -80,6 +80,11 @@ if let given = ProcessInfo.processInfo.environment["HEARTBEAT_SECONDS"].flatMap(
     ComputerConnection.heartbeat.limit = given
     ComputerConnection.heartbeat.addressChangeLimit = given
 }
+ComputerConnection.heartbeat.interval /= clockSpeed
+ComputerConnection.heartbeat.limit /= clockSpeed
+ComputerConnection.heartbeat.addressChangeLimit /= clockSpeed
+ComputerConnection.heartbeat.slowestUpload *= clockSpeed
+ComputerConnection.heartbeat.slowestLocalUpload *= clockSpeed
 if let given = ProcessInfo.processInfo.environment["RESTART_HOLD_SECONDS"] {
     let seconds = given.split(separator: ",").map { Double($0)! }
     TelegramWorld.restartHold = (ask: seconds[0], limit: seconds[1])

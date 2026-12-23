@@ -133,7 +133,12 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     resize: (height) => ipcRenderer.send("quick-entry:resize", height),
     close: () => ipcRenderer.send("quick-entry:close"),
     onShow: (cb) => fanOut("quick-entry:show", cb),
-    onDeliver: (cb) => fanOut("quick-entry:deliver", cb),
+    // The main process holds a prompt, or a Live Control message, until the page says it listens.
+    onDeliver: (cb) => {
+      const stop = fanOut("quick-entry:deliver", cb);
+      ipcRenderer.send("quick-entry:listening");
+      return stop;
+    },
   },
   // Floating Live Control / Frameless Floating Composer (main/windows/live-control-bar.js, macOS only).
   liveControl: process.platform === "darwin" ? {

@@ -17,6 +17,8 @@ import os
 import re
 import logging
 
+from openprogram.host._platform.filesystem import drive_path
+
 _log = logging.getLogger(__name__)
 
 # 危险配置文件：改它们能改 shell 行为、git 配置、凭据等。
@@ -124,7 +126,7 @@ def check_in_read_refusal(path: str, request) -> str | None:
     if "\0" in path:
         return "the path contains a null character"
     dirs = turn_dirs(request)
-    return dangerous_path(os.path.join(dirs[0], os.path.expanduser(path)), dirs, unwatched_read=True)
+    return dangerous_path(os.path.join(dirs[0], drive_path(os.path.expanduser(path))), dirs, unwatched_read=True)
 
 
 def turn_dirs(request) -> list[str]:
@@ -165,7 +167,7 @@ def read_only_reference_refusal(tool_name: str, args, request) -> str | None:
     from openprogram.state.directory_references import read_only_refusal
     dirs = turn_dirs(request)
     for raw in targets:
-        target = os.path.expanduser(raw)
+        target = drive_path(os.path.expanduser(raw))
         reason = read_only_refusal(target if os.path.isabs(target) else os.path.join(dirs[0], target), dirs)
         if reason:
             return reason
@@ -185,6 +187,9 @@ def check_path_safety(path: str, working_dirs=None) -> dict:
 
     # 必须落在工作目录集内。
     dirs = _norm_dirs(working_dirs)
+    # The root of a file system or of a Windows drive holds nothing here: it
+    # ends in the separator, so no path begins with it and one more. As a
+    # working directory it would let every write on the disk go unasked.
     if not any(ap == d or ap.startswith(d + os.sep) for d in dirs):
         return {"safe": False, "message": f"path is outside the working directory: {ap}"}
 

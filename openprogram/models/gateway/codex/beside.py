@@ -117,12 +117,12 @@ def signin(home: Optional[Path] = None) -> Optional[SignIn]:
 
 
 def sent_signin(headers: Mapping[str, str]) -> Optional[SignIn]:
-    """The ChatGPT sign-in Codex sent with a request, for a Codex that keeps it in
-    the keychain, where it isn't read: its turns go on as it sent them. ``None``
+    """The ChatGPT sign-in Codex sent with a request, for a Codex that keeps it where
+    it isn't read (``codex_store.kept_elsewhere``): its turns go on as it sent them. ``None``
     where Codex's sign-in is in its file, and for a bearer that isn't a ChatGPT
     access token (the gateway's key, an API key), which never goes to OpenAI."""
     from . import projects, store as codex_store
-    if not codex_store.in_keychain(_codex_home()):
+    if not codex_store.kept_elsewhere(_codex_home()):
         return None
     sent = {k.lower(): v for k, v in headers.items()}
     kind, _, token = sent.get("authorization", "").partition(" ")
@@ -258,7 +258,7 @@ async def relay_turn(method: str, rest: str, query: str, headers: Mapping[str, s
     it, a token the backend calls expired renewed once; one turned away for
     the account is marked out and the next tried, the last refusal handed
     back as it came. What the reply says of the account is kept. One of a
-    Codex that keeps its sign-in in the keychain goes on as it came
+    Codex that keeps its sign-in where it isn't read goes on as it came
     (:func:`sent_signin`). Raises
     :class:`~.conversion.GatewayError` when Codex is on no ChatGPT account."""
     from . import accounts as codex_accounts, logins as codex_logins

@@ -71,6 +71,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from openprogram.state.files.text_encoding import read_text
+
 _log = logging.getLogger(__name__)
 
 CATALOG_NAME = "openprogram-models.json"
@@ -662,19 +664,12 @@ def is_app_own_server(args: str) -> bool:
     return not any(w == "--listen" or w.startswith("--listen=") for w in words)
 
 
-def _powershell(script: str, timeout: float = 30) -> str:
-    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                         capture_output=True, text=True, timeout=timeout)
-    return out.stdout
-
-
 def processes() -> list[tuple[int, str]]:
     """``(pid, command line)`` of each codex process (all processes off Windows)."""
     if sys.platform == "win32":
-        out = _powershell("Get-CimInstance Win32_Process -Filter \"Name='codex.exe'\" | "
-                          "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }")
-    else:
-        out = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=30).stdout
+        from ..agents import winproc
+        return [(p.pid, p.cmd) for p in winproc.listed("codex.exe")]
+    out = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=30).stdout
     found = []
     for line in out.splitlines():
         pid, _, args = line.strip().partition(" ")
@@ -763,12 +758,10 @@ def servers_since(pids: Iterable[int]) -> float:
 
 
 def _windows_children(pid: int) -> list[int]:
-    out = _powershell("Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }")
+    from openprogram.host._platform.processes import windows_processes
     parents: dict[int, list[int]] = {}
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-            parents.setdefault(int(parts[1]), []).append(int(parts[0]))
+    for child, parent, _name in windows_processes():
+        parents.setdefault(parent, []).append(child)
     found, todo = [], list(parents.get(pid, []))
     while todo:
         child = todo.pop(0)
@@ -817,14 +810,9 @@ def _codex_app():
 
 
 def _windows_app_pids() -> list[int]:
-    out = _powershell("Get-CimInstance Win32_Process -Filter \"Name='ChatGPT.exe'\" | "
-                      "ForEach-Object { \"$($_.ProcessId) $($_.ExecutablePath)\" }")
-    pids = []
-    for line in out.splitlines():
-        pid, _, path = line.strip().partition(" ")
-        if pid.isdigit() and f"\\windowsapps\\{WINDOWS_PACKAGE.split('_')[0].lower()}_" in path.lower():
-            pids.append(int(pid))
-    return pids
+    from ..agents import winproc
+    package = f"\\windowsapps\\{WINDOWS_PACKAGE.split('_')[0].lower()}_"
+    return [p.pid for p in winproc.listed("ChatGPT.exe") if package in p.image.lower()]
 
 
 def app_open() -> tuple[bool, bool]:
@@ -855,12 +843,12 @@ def reopen_windows() -> str:
     does: its windows closed, its processes ended when it stays in the tray,
     and started again by its AppUserModelID; ``""`` when it did, else why
     not (magpie ``codexAppReopen``). Its threads are kept by Codex."""
+    from ..agents import winproc
     try:
         pids = _windows_app_pids()
         if not pids:
             return ""  # quit meanwhile: it starts an app-server as it opens
-        ids = ",".join(str(p) for p in pids)
-        _powershell(f"Get-Process -Id {ids} -ErrorAction SilentlyContinue | ForEach-Object {{ $_.CloseMainWindow() | Out-Null }}")
+        winproc.close(pids)
         start = time.monotonic()
         while _windows_app_pids():
             if time.monotonic() - start >= WINDOWS_TRAY_GRACE:
@@ -1542,7 +1530,7 @@ def t3_codex_runs_in(home: Path) -> bool:
     from ..agents import t3code
     path = t3code.config_path()
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_text(path)
     except FileNotFoundError:
         return False
     except OSError:
@@ -1974,8 +1962,8 @@ def keep_up(home: Path) -> None:
 def chatgpt_signed_in(home: Path) -> tuple[bool, bool]:
     """Whether Codex is signed in to ChatGPT, and whether that is known: its
     sign-in in ``auth.json`` (``codex_store``) holds an access token, and its
-    config doesn't force an API key. One Codex keeps in the keychain, which
-    is never looked into, is unknown. Only whether there is one is read here; the token
+    config doesn't force an API key. One Codex keeps in the keychain or its
+    encrypted storage, which are never looked into, is unknown. Only whether there is one is read here; the token
     itself goes to OpenAI alone (``codex_beside.py``)."""
     import tomllib
     from . import store as codex_store

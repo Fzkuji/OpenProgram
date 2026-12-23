@@ -307,12 +307,12 @@ def run(args: list[str]) -> int:
     return run_launch(starting(), args)
 
 
-def env_lines() -> list[str]:
-    """``openprogram agy env``: the variables, each flag's value
+def env_lines(escaped: bool = False) -> list[str]:
+    """``openprogram agy env [--escaped]``: the variables, each flag's value
     (``settings=<file>``) and the model, a ``NAME=value`` a line; nothing
     while agy isn't on OpenProgram's models. For PowerShell's function."""
     from .shellfn import launch_env_lines
-    return launch_env_lines(starting())
+    return launch_env_lines(starting(), escaped)
 
 
 START_USAGE = """openprogram agy run [args…]   start agy, on OpenProgram while its model is one of OpenProgram's
@@ -324,7 +324,8 @@ models, or with remote-control, it starts as it is. The function agy
 OpenProgram puts in your shell's profile runs this.
 
 openprogram agy env           the variables and model it starts agy with, a
-                              NAME=value a line; nothing while it isn't on OpenProgram
+                              NAME=value a line; nothing while it isn't on OpenProgram.
+                              With --escaped, % and what isn't ASCII are written %XX
 """
 
 
@@ -348,6 +349,25 @@ def shell(on: bool) -> list[str]:
         shellfn.drop_shell_function("agy")
         return []
     return shellfn.shell_function("agy", function)
+
+
+def started_by() -> list[str]:
+    """What a command line given to the user runs in place of ``agy`` on
+    Windows while agy is connected: the function ``agy`` is PowerShell's
+    alone, and only where a profile runs. Empty elsewhere."""
+    from . import shellfn
+    if sys.platform != "win32" or not _values().get("model"):
+        return []
+    return [shellfn.console_python(), *shellfn.cli_program()[1:], "agy", "run"]
+
+
+def move_function() -> None:
+    """Put a connected agy's function in the profile PowerShell reads when it
+    is only in one it doesn't read (``shellfn.shell_function_unread``)."""
+    from . import shellfn
+    from .engine import owned
+    if shellfn.shell_function_unread("agy") and owned("agy"):
+        shell(True)
 
 
 def _notice() -> str:

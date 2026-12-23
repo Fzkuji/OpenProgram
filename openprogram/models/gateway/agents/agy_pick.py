@@ -101,18 +101,11 @@ class Unlisted(SwitchRefused):
 
 # Listing the processes (magpie proc.Family, proc.EnvOf)
 
-def _powershell(script: str) -> str:
-    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                          capture_output=True, text=True, timeout=30)
-    return done.stdout
-
-
 def _family() -> list[Proc]:
     if sys.platform == "win32":
-        out = _powershell("Get-CimInstance Win32_Process -Filter \"Name='agy.exe' OR Name='Antigravity.exe'\" | "
-                          "ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }")
-    else:
-        out = subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True, timeout=30).stdout
+        from . import winproc
+        return [Proc(p.pid, p.parent, p.cmd) for p in winproc.listed("agy.exe", "Antigravity.exe")]
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True, timeout=30).stdout
     found = []
     for line in out.splitlines():
         parts = line.strip().split(None, 2)

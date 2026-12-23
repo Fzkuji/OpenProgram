@@ -44,3 +44,18 @@ def test_remove_tree_preserves_other_permission_failures(tmp_path, monkeypatch, 
         filesystem.remove_tree(root)
     filesystem.remove_tree(root, ignore_errors=True)
     assert file.read_bytes() == b'keep'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Windows keeps no such permission on folders')
+@pytest.mark.parametrize('ignore_errors', [False, True])
+def test_remove_tree_takes_folders_nobody_may_write_to_or_list(tmp_path, ignore_errors):
+    root, outside = tmp_path / 'owned', tmp_path / 'outside'
+    (root / 'modules/inner').mkdir(parents=True)
+    outside.mkdir()
+    (root / 'modules/inner/code.py').write_bytes(b'x')
+    (root / 'modules/link').symlink_to(outside)
+    outside.chmod(0o500)
+    (root / 'modules/inner').chmod(0o000)
+    (root / 'modules').chmod(0o500)
+    filesystem.remove_tree(root, ignore_errors=ignore_errors)
+    assert not root.exists() and outside.stat().st_mode & 0o777 == 0o500    # what a link leads to is somebody else's

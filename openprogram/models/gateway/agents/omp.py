@@ -45,7 +45,7 @@ from typing import Any, Callable, Optional
 
 from .. import edit
 from ..edit import get_path
-from .base import Agent, Field, Pick, Wiring, Write, find_tool
+from .base import Agent, Field, Pick, Wiring, Write, find_tool, tool_env
 from .pi_like import (PROTOCOLS, PROVIDER_ID, adaptive_only, max_tokens, native_api, offered_set, protocol_of,
                       read_doc, scope_synced, scope_without, takes)
 
@@ -114,8 +114,10 @@ def installed_version() -> str:
     found = find_tool("omp")
     if not found:
         return ""
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([found, "--version"], capture_output=True, text=True, timeout=5).stdout
+        out = run_with_deadline([found, "--version"], text=True, errors="replace", timeout=5,
+                                env=tool_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     match = _VERSION.search(out or "")

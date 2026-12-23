@@ -12,6 +12,9 @@ import time
 
 import pytest
 
+from tests.support.copies import copy_checkouts, prepared
+from tests.support.waiting import wait_until
+
 ROOT = Path(__file__).resolve().parents[3]
 DEV_APP = "/Applications/OpenProgram Dev.app"
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the deploy scripts are for bash on macOS and Linux")
@@ -31,13 +34,26 @@ class Machine:
         self.home, self.repo, self.bin = root / "home", root / "repo", root / "bin"
         self.state = self.home / ".openprogram-dev"
         self.app = root / "Applications" / "OpenProgram Dev.app"
-        self.log = root / "log"
+        self.log = root / "home/log"
+        self.installer = self.repo / "scripts/local-instances/install-dev-app.sh"
+        self.deploy_script = self.repo / "scripts/local-instances/refresh-dev-instance.sh"
+
+    @classmethod
+    def build(cls, root: Path) -> Machine:
+        self = cls(root)
         for path in (self.home, self.repo, self.app.parent, root / "tmp"):
             path.mkdir()
         self.log.touch()
         self.git("init", "-q", "-b", "dev")
         self.stub("node", "echo v22")
         self.commit("start")
+        return self
+
+    @classmethod
+    def copy(cls, build, root: Path) -> Machine:
+        """A copy of what ``build`` made. Its scripts name no folder but the ones of the machine they run on."""
+        copy_checkouts(prepared(build)[0], root)
+        return cls(root)
 
     def git(self, *arguments: str) -> str:
         return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
@@ -84,15 +100,22 @@ class Machine:
 
 @pytest.fixture
 def machine(tmp_path) -> Machine:
-    return Machine(tmp_path.resolve())
+    return Machine.copy(Machine.build, tmp_path.resolve())
+
+
+def _command(process: subprocess.Popen) -> str:
+    return subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(process.pid)], capture_output=True, text=True).stdout
 
 
 # The App -------------------------------------------------------------------------
 
 
-@pytest.fixture
-def app(machine) -> Machine:
-    machine.installer = machine.take("scripts/local-instances/install-dev-app.sh", (DEV_APP, str(machine.app)))
+APP_OF_THE_MACHINE = "${HOME%/home}/Applications/OpenProgram Dev.app"
+
+
+def _build_app(root: Path) -> None:
+    machine = Machine.build(root)
+    machine.take("scripts/local-instances/install-dev-app.sh", (DEV_APP, APP_OF_THE_MACHINE))
     for name in ("scripts/release/local-macos-signing.py", "openprogram/operations/self_update/delivery/local_signing.py",
                  "openprogram/operations/self_update/delivery/signing_keychain.py", "openprogram/host/_platform/front.py"):
         (machine.repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -106,11 +129,16 @@ def app(machine) -> Machine:
     for name in ("plutil", "codesign", "lsappinfo"):
         machine.stub(name, "exit 0")
     machine.stub("open", 'echo open >> "$LOG"')
-    machine.stub("osascript", f'echo quit >> "$LOG"; pkill -f "^{machine.app}/Contents/MacOS/OpenProgram --window"')
+    machine.stub("osascript", f'echo quit >> "$LOG"; pkill -f "^{APP_OF_THE_MACHINE}/Contents/MacOS/OpenProgram --window"')
     machine.commit("app", **{"apps/desktop/main.js": "one", "apps/desktop/tests/a.js": "test", "package-lock.json": "{}"})
     machine.run(machine.installer)
     assert machine.did() == ["build", "sign"]
-    return machine
+
+
+@pytest.fixture
+def app(tmp_path) -> Machine:
+    """A machine on which the App was installed once."""
+    return Machine.copy(_build_app, tmp_path.resolve())
 
 
 @pytest.fixture
@@ -123,7 +151,7 @@ def processes(app):
                                  f"{app.app}/Contents/MacOS/OpenProgram {argument}", sys.executable, code, argument])
 
     started = [start("--window"), start("-e")]
-    time.sleep(0.5)
+    wait_until(lambda: all(_command(process).startswith(str(app.app)) for process in started), timeout=30)
     yield started
     for process in started:
         if process.poll() is None:
@@ -206,12 +234,12 @@ def test_the_terminal_is_built_from_no_other_web_file_than_its_inputs_name() -> 
 # The deploy -------------------------------------------------------------------------
 
 
-@pytest.fixture
-def deploy(machine) -> Machine:
-    """refresh-dev-instance.sh with stand-ins for the builds, uv and the releases module."""
-    machine.deploy_script = machine.take("scripts/local-instances/refresh-dev-instance.sh")
+def _build_deploy(root: Path) -> None:
+    machine = Machine.build(root)
+    machine.take("scripts/local-instances/refresh-dev-instance.sh")
     machine.take("scripts/release/product-runtime.json")
     # The interpreter of the runtime and of each release: it says what it was asked and answers from files.
+    # One file with several names (ln), because macOS checks every new program file when it first runs.
     interpreter = r'''
         name="$(basename "$(dirname "$(dirname "$0")")")"
         while test "$#" -gt 0; do case "$1" in -I|-B) shift;; *) break;; esac; done
@@ -220,7 +248,7 @@ def deploy(machine) -> Machine:
         runtime="$HOME/.openprogram-dev/runtime"
         case "$1" in
           reuse) case "$*" in *--package*) cat "$HOME/reuse" 2>/dev/null || echo;; *) cat "$HOME/reuse-code" 2>/dev/null || echo;; esac;;
-          stage) mkdir -p "$runtime/releases/new/prefix/bin"; cp "$0" "$runtime/releases/new/prefix/bin/python3.12"
+          stage) mkdir -p "$runtime/releases/new/prefix/bin"; ln -f "$0" "$runtime/releases/new/prefix/bin/python3.12"
                  echo "$runtime/releases/new/prefix/bin/python3.12";;
           apply) if test -e "$HOME/apply-waits"; then
                    echo "$$" > "$runtime/../.refresh.lock/pid"; touch "$HOME/applying"
@@ -231,10 +259,10 @@ def deploy(machine) -> Machine:
         esac
     '''
     _script(machine.bin / "interpreter", interpreter)
-    machine.stub("uv", f'''
+    machine.stub("uv", '''
         case "$1 $2" in
-          "python install") mkdir -p "$5/prefix/bin"; cp "{machine.bin}/interpreter" "$5/prefix/bin/python3.12";;
-          export*) echo "# $@" > "${{@: -1}}"; echo "package==1" >> "${{@: -1}}";;
+          "python install") mkdir -p "$5/prefix/bin"; ln -f "${0%/*}/interpreter" "$5/prefix/bin/python3.12";;
+          export*) echo "# $@" > "${@: -1}"; echo "package==1" >> "${@: -1}";;
           build*) echo wheel >> "$LOG"; touch "$4/openprogram-1-py3-none-any.whl";;
           "pip install") echo "install into $4" >> "$LOG";;
         esac
@@ -253,7 +281,12 @@ def deploy(machine) -> Machine:
     machine.state.mkdir()
     (machine.state / "deploy-checks").write_text("performance=off\n")
     machine.commit("deploy", **{"openprogram/a.py": "1"})
-    return machine
+
+
+@pytest.fixture
+def deploy(tmp_path) -> Machine:
+    """refresh-dev-instance.sh with stand-ins for the builds, uv and the releases module."""
+    return Machine.copy(_build_deploy, tmp_path.resolve())
 
 
 def test_a_deploy_installs_into_a_release_of_its_own_and_switches_last(deploy) -> None:
@@ -276,7 +309,7 @@ def test_the_development_runtime_gets_the_python_of_the_release(deploy, installe
     text = (deploy.bin / "uv").read_text()
     installs = """case "$1 $2 $3" in "python install "*)
         echo "$3" >> "$HOME/asked"; case "$3" in *.*.*) test -e "$HOME/unknown" && exit 2;; esac
-        mkdir -p "$5/cpython-$3-test/bin"; cp "%s" "$5/cpython-$3-test/bin/python3.12"; exit;; --version*) echo "uv 0.1"; exit;; esac
+        mkdir -p "$5/cpython-$3-test/bin"; ln -f "%s" "$5/cpython-$3-test/bin/python3.12"; exit;; --version*) echo "uv 0.1"; exit;; esac
     """ % interpreter
     _script(deploy.bin / "uv", installs + text.split("\n", 1)[1])
     pin = "scripts/release/product-runtime.json"
@@ -424,31 +457,40 @@ def test_only_what_the_wheel_merely_carries_leaves_the_code_the_same(deploy) -> 
     assert code() == "", "what Git does not hold is always installed"
 
 
+def _looks_at_the_lock_quickly(deploy: Machine) -> None:
+    """The script's pause between two looks at the lock is short here, and each one leaves a line."""
+    deploy.stub("sleep", 'echo "$1" >> "$HOME/pauses"; exec /bin/sleep 0.05')
+
+
 def test_a_lock_whose_owner_ended_is_taken_and_one_that_is_handed_over_is_kept(deploy) -> None:
     lock = deploy.state / ".refresh.lock"
     lock.mkdir()
     ended = subprocess.Popen(["true"])
     ended.wait()
     (lock / "pid").write_text(f"{ended.pid}\n")
+    _looks_at_the_lock_quickly(deploy)
     deploy.run(deploy.deploy_script)
+    assert not (deploy.home / "pauses").exists()
     lock.mkdir()
     (lock / "pid").write_text(f"{os.getpid()}\n")
     deploy.run(deploy.deploy_script, OPENPROGRAM_DEPLOY_LOCK_PID=str(os.getpid()))
     assert not lock.exists()
     lock.mkdir()  # Its owner ended before it wrote its PID.
     deploy.run(deploy.deploy_script)
-    assert not lock.exists()
+    assert not lock.exists() and (deploy.home / "pauses").read_text() == "1\n" * 5
 
 
 def test_a_deploy_waits_for_the_one_that_runs(deploy) -> None:
     lock = deploy.state / ".refresh.lock"
     lock.mkdir()
     (lock / "pid").write_text(f"{os.getpid()}\n")
+    _looks_at_the_lock_quickly(deploy)
     waiting = subprocess.Popen(["bash", str(deploy.deploy_script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                start_new_session=True, env={"HOME": str(deploy.home), "TMPDIR": str(deploy.root / "tmp"),
                                                             "LOG": str(deploy.log), "PATH": f"{deploy.bin}{os.pathsep}{os.environ['PATH']}"})
     try:
-        time.sleep(2)
+        pauses = deploy.home / "pauses"
+        assert wait_until(lambda: pauses.exists() and len(pauses.read_text().splitlines()) > 7, timeout=60)
         assert waiting.poll() is None and deploy.did() == []
         shutil.rmtree(lock)
         assert waiting.wait(60) == 0 and "apply by prefix" in deploy.did()
@@ -467,7 +509,7 @@ def test_a_script_that_is_ended_during_the_switch_leaves_the_lock_to_it(deploy) 
     try:
         deadline = time.monotonic() + 60
         while not (deploy.home / "applying").exists() and time.monotonic() < deadline:
-            time.sleep(0.1)
+            time.sleep(0.02)
         script.terminate()
         time.sleep(1)
         assert lock.exists(), "a second deploy would switch at the same time"

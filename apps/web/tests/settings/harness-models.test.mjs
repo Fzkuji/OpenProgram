@@ -187,6 +187,22 @@ test("a follow synchronization failure is visible on the desktop row", async () 
 });
 
 
+test("how to start Codex on its settings stays on the row while it is true", async () => {
+  const cli = { ...base, id: "codex_cli", label: "Codex CLI", harness: false, fields: [], notice: "Restart open sessions.", startNotice: "typing codex uses Codex's own settings" };
+  let row = cli;
+  globalThis.request = async () => ({ harnesses: [row] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const view = await render(h(QueryClientProvider, { client }, h(HarnessModels))); await settle(view);
+  // shown with no change made here; advice for right after a change is not
+  assert.match(view.container.textContent, /typing codex uses Codex's own settings/);
+  assert.doesNotMatch(view.container.textContent, /Restart open sessions/);
+  row = { ...cli, startNotice: "" };
+  await view.act(async () => { await client.invalidateQueries(); await settle(view); });
+  assert.doesNotMatch(view.container.textContent, /typing codex uses/);
+  await view.unmount();
+});
+
+
 test("a permission to use the macOS keychain says what for before it is given", async () => {
   const permission = (key) => ({ key, label: "Permission", quiet: true, kept: true, follows: "", keychain: true, options: [{ value: "on", label: "On" }] });
   const zed = { ...base, id: "zed", label: "Zed", harness: false, model: "", fields: [permission("keychain")] };
@@ -201,5 +217,41 @@ test("a permission to use the macOS keychain says what for before it is given", 
     assert.match(text, said);
     assert.equal(text.match(/macOS keychain/g).length, 1);
   }
+  await view.unmount();
+});
+
+
+test("a row says before the pick that connecting replaces the app's sign-in, and gives it back", async () => {
+  const connected = { path: "", applied: true, drift: [], error: null };
+  let row = { ...base, id: "claude_desktop", label: "Claude Desktop", harness: false, fields: [], model: "", signIn: "Anthropic" };
+  const calls = [];
+  globalThis.request = async (_url, init) => {
+    if (!init) return { harnesses: [row, { ...base, id: "zed", label: "Zed", harness: false, fields: [], model: "", signIn: "" }] };
+    calls.push(JSON.parse(init.body));
+    row = { ...row, model: "", config: { ...connected, applied: false } };
+    return row;
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const view = await render(h(QueryClientProvider, { client }, h(HarnessModels))); await settle(view);
+  const before = /While connected, Claude Desktop runs on OpenProgram instead of your Anthropic sign-in; choose Client Default here/;
+  const restores = () => [...view.container.querySelectorAll('button, [role="menuitem"]')].filter(b => b.textContent.includes("Restore Anthropic Sign-In"));
+  assert.match(view.container.textContent, before);
+  assert.doesNotMatch(view.container.textContent, /While connected, Zed/);
+  assert.equal(restores().length, 0);
+  // connected: the action is in the row's menu
+  row = { ...row, model: "test/model", config: connected };
+  await view.act(async () => { await client.invalidateQueries(); await settle(view); });
+  assert.doesNotMatch(view.container.textContent, before);
+  assert.equal(restores().length, 1);
+  // connected with no record here: the row says so, with the action beside it
+  row = { ...row, model: "" };
+  await view.act(async () => { await client.invalidateQueries(); await settle(view); });
+  assert.match(view.container.textContent, /settings still point to OpenProgram/);
+  assert.match(view.container.querySelector(".modelStatus").textContent, /Through OpenProgram/);
+  const button = restores().find(b => b.closest('[role="menuitem"]') === null);
+  assert.ok(button);
+  await view.act(async () => { button.click(); await settle(view); });
+  assert.deepEqual(calls, [{ harness: "claude_desktop", restore_sign_in: true }]);
+  assert.match(view.container.textContent, before);
   await view.unmount();
 });

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -147,6 +148,7 @@ def test_backend_order(tmp_path, monkeypatch, repos):
     state = tmp_path / "state"
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
     monkeypatch.setattr(backend, "packaged_runtime", lambda: False)
+    monkeypatch.setattr(dev_instance, "can_deploy", lambda: True)
 
     # Only the development instance lands changes on dev.
     monkeypatch.setenv("OPENPROGRAM_PROFILE", dev_instance.DEV_PROFILE)
@@ -173,6 +175,16 @@ def test_backend_order(tmp_path, monkeypatch, repos):
     monkeypatch.setattr(backend.sys, "prefix", str(versions))
     assert backend.select(repo) == backend.VERSIONS
     backend.require_host(backend.VERSIONS)  # Sealed versions run on every platform.
+
+
+def test_nothing_lands_on_dev_where_the_development_instance_cannot_be_deployed(tmp_path, monkeypatch, repos):
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setenv("OPENPROGRAM_PROFILE", dev_instance.DEV_PROFILE)
+    monkeypatch.setattr(dev_instance, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(backend, "packaged_runtime", lambda: False)
+    assert backend.select(repos[0]) == backend.CHECKOUT
+    monkeypatch.setattr(backend, "packaged_runtime", lambda: True)
+    assert backend.select(repos[0]) == backend.LEGACY_APP
 
 
 # The whole flow

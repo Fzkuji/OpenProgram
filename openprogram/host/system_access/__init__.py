@@ -690,7 +690,9 @@ def _native_probe(request_capability: str | None = None, *, timeout: float = _NA
         if request_capability not in _MAC:
             raise ValueError('unsupported native capability request')
         command.extend(['--request', request_capability])
-    run_kwargs: dict[str, object] = {'capture_output': True, 'text': True, 'timeout': timeout}
+    run_kwargs: dict[str, object] = {
+        'capture_output': True, 'text': True, 'encoding': 'utf-8', 'errors': 'replace', 'timeout': timeout,
+    }
     if platform.system() == 'Darwin':
         try:
             from openprogram.host.system_access import macos_identity

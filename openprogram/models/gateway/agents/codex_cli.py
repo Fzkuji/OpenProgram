@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import sys
-import tempfile
 import threading
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, make_staging_directory, remove_tree
 from . import codex, shellfn
 from .base import Agent, Field, Wiring, Write, find_tool
 
@@ -49,10 +49,9 @@ def _seed() -> None:
     if folder.exists():
         edit.write_bytes_atomic(config_path(), content, keep_mode=False)
         return
-    folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".openprogram-cli-", dir=folder.parent) as temp:
-        stage = Path(temp) / "home"
-        stage.mkdir(mode=0o700)
+    folder.parent.mkdir(mode=PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
+    stage = make_staging_directory(folder.parent, ".openprogram-cli-")
+    try:
         edit.write_bytes_atomic(stage / "config.toml", content)
         (stage / ".openprogram-cli").touch(mode=0o600)
         try:
@@ -60,21 +59,40 @@ def _seed() -> None:
         except OSError:
             if not (folder / ".openprogram-cli").is_file():
                 raise
+    finally:
+        remove_tree(stage, ignore_errors=True)
 
 
 def _program() -> list[str]:
     """What starts Codex on the terminal's own settings, before the user's arguments."""
-    return [sys.executable, "-I", str(Path(__file__).with_name("codex_cli_launch.py")), str(codex.home())]
+    return [shellfn.console_python(), "-I", str(Path(__file__).with_name("codex_cli_launch.py")), str(codex.home())]
+
+
+def started_by() -> list[str]:
+    """What a command line given to the user runs in place of ``codex`` on
+    Windows while OpenProgram's settings are active: the function ``codex`` is
+    PowerShell's alone, and only where a profile runs. Empty elsewhere."""
+    if sys.platform != "win32" or not (home() / ".active").is_file():
+        return []
+    return _program()
+
+
+def _missing_from() -> list[str]:
+    """The shells in which typing ``codex`` doesn't run the function."""
+    if sys.platform == "win32":
+        return shellfn.powershells_without("codex")
+    return [] if shellfn.shell_function_in("codex") else ["a terminal"]
 
 
 def without_function() -> str:
-    """How to start Codex on the terminal's own settings while no shell
-    profile holds the function ``codex``; "" while one does.
+    """How to start Codex on the terminal's own settings where the profile of
+    a shell lacks the function ``codex`` (:func:`_missing_from`); "" where none does.
 
     Windows PowerShell runs no profile under its default execution policy
-    (Restricted), so there is none to put the function in.
+    (Restricted), so there is none to put the function in, while PowerShell 7
+    beside it, RemoteSigned by default, may have it.
     """
-    if shellfn.shell_function_in("codex"):
+    if not _missing_from():
         return ""
     if sys.platform == "win32":
         return "& " + " ".join(map(shellfn.ps_quote, _program()))
@@ -89,12 +107,16 @@ def start_notice(settings: str, aim: str) -> str:
     if not command:
         return ""
     windows = sys.platform == "win32"
+    if windows and shellfn.shell_function_in("codex"):
+        there = " and ".join(_missing_from())
+        return (f"OpenProgram's codex function is not in the profile of {there} (the execution policy may forbid "
+                f"running one), so typing codex there uses {settings}. {aim}, in {there} run {command}")
     why = " (PowerShell's execution policy may forbid running one)" if windows else ""
     return (f"OpenProgram's codex function is in no shell profile{why}, so typing codex uses {settings}. "
             f"{aim}, in {'PowerShell' if windows else 'a terminal'} run {command}")
 
 
-def _notice() -> str:
+def _start_notice() -> str:
     from .. import stash
     plain = "the Codex app's settings" if stash.entry("codex") else "Codex's own settings"
     return start_notice(plain, "For the settings chosen here")
@@ -103,10 +125,11 @@ def _notice() -> str:
 def restore_function() -> None:
     """Put the function in a profile that can run by now, where none could
     when this OpenProgram connected Codex (PowerShell's execution policy was
-    changed since). A function the user took out stays out."""
+    changed since), or that PowerShell reads in place of the one it is in
+    (the Documents folder is elsewhere). A function the user took out stays out."""
     from .engine import owned
     with _lock:
-        if not _waiting().is_file() or not shellfn.home_profiles():
+        if not (_waiting().is_file() and shellfn.home_profiles() or shellfn.shell_function_unread("codex")):
             return
         if not (owned("codex") or owned("codex_cli")):
             return
@@ -121,7 +144,7 @@ def _waiting() -> Path:
 
 def _function(kind: str, _cli: list[str]) -> str:
     program = _program()
-    quote = {"fish": shellfn.fish_quote, "powershell": shellfn.ps_quote}.get(kind, shellfn.posix_quote)
+    quote = {"fish": shellfn.fish_quote, "powershell": shellfn.ps_literal}.get(kind, shellfn.posix_quote)
     words = " ".join(map(quote, program))
     launcher = quote(program[2])
     if kind == "fish":
@@ -130,7 +153,7 @@ def _function(kind: str, _cli: list[str]) -> str:
     if kind == "powershell":
         return (f"function codex {{\n    if ((Test-Path -LiteralPath {launcher}) -and "
                 f"(Test-Path -LiteralPath {quote(program[0])})) {{ & {words} @args; return }}\n"
-                "    $real = Get-Command codex -CommandType Application -ErrorAction Stop | Select-Object -First 1\n"
+                "    $real = Get-Command codex -CommandType ExternalScript,Application -ErrorAction Stop | Select-Object -First 1\n"
                 "    & $real @args\n}")
     return ("unalias codex 2>/dev/null || true\ncodex() {\n"
             f'  if [ -f {launcher} ] && [ -x {quote(program[0])} ]; then {words} "$@"; '
@@ -231,5 +254,5 @@ def _on_route(_folder: Path, connected: bool, _record: dict) -> None:
 def agent() -> Agent:
     return Agent(id="codex_cli", name="Codex CLI", icon="openai", aliases=("codex-cli",),
                  kind="cli", protocol="openai-responses", bin="codex", path=config_path,
-                 fields=[Field("model", "Model")], wire=_wire, on_route=_on_route, notice=_notice,
+                 fields=[Field("model", "Model")], wire=_wire, on_route=_on_route, start_notice=_start_notice,
                  detect=installed, detect_only=True)

@@ -12,6 +12,7 @@ import secrets
 import time
 import uuid
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from ..control.rollback_intent import load_rollback_intent
 from ..store import SelfUpdateStore
 from ..types import UpdatePhase
@@ -211,7 +212,7 @@ def observe(entry: str = "", *, check_id: str | None = None) -> dict:
         evidence_dir = directory / "observations"
         if evidence_dir.is_symlink() or (evidence_dir.exists() and not evidence_dir.is_dir()):
             raise ValueError("invalid evidence directory")
-        evidence_dir.mkdir(mode=0o700, exist_ok=True)
+        evidence_dir.mkdir(mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
         if len(list(evidence_dir.iterdir())) >= 32:
             raise ValueError("verifier observation budget exhausted")
         evidence = dict(schema=1, update_id=record.request.update_id, candidate_sha=record.request.candidate_sha,

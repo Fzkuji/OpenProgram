@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const { createWorkerTray, statusLabel, trayMenuTemplate } = require("../../main/worker/worker-tray");
 
@@ -29,6 +30,7 @@ async function stopsAndRefreshes() {
   let stopped = 0;
   let alive = true;
   class Tray {
+    on() {}
     setToolTip() {}
     setContextMenu(menu) { menus.push(menu); }
     destroy() { this.destroyed = true; }
@@ -54,6 +56,59 @@ async function stopsAndRefreshes() {
   tray.destroy();
 }
 
+// Windows: a left click opens the App, and the icon is readable on the taskbar's own mode.
+async function followsTheWindowsTaskbar() {
+  const setUp = (platform, dark) => {
+    const events = new Map();
+    const themeEvents = new Map();
+    const nativeTheme = {
+      shouldUseDarkColorsForSystemIntegratedUI: dark,
+      on(event, fn) { themeEvents.set(event, fn); },
+      removeListener(event) { themeEvents.delete(event); },
+    };
+    const icons = [];
+    let opened = 0;
+    class Tray {
+      constructor(image) { icons.push(image); }
+      on(event, fn) { events.set(event, fn); }
+      setImage(image) { icons.push(image); }
+      setToolTip() {}
+      setContextMenu() {}
+      destroy() {}
+    }
+    const tray = createWorkerTray({
+      Tray, platform, nativeTheme,
+      Menu: { buildFromTemplate: (template) => template },
+      nativeImage: { createFromPath: (file) => path.basename(file) },
+      iconRoot: "/icons", exists: () => true, probe: async () => ({ running: true }),
+      open: () => { opened += 1; }, stop: async () => {},
+      setInterval: () => 1, clearInterval: () => {},
+    });
+    return { tray, events, themeEvents, nativeTheme, icons, opened: () => opened };
+  };
+  const win = setUp("win32", true);
+  assert.deepEqual(win.icons, ["trayLight.png"]);
+  win.events.get("click")();
+  assert.equal(win.opened(), 1);
+  win.nativeTheme.shouldUseDarkColorsForSystemIntegratedUI = false;
+  win.themeEvents.get("updated")();
+  win.themeEvents.get("updated")();
+  assert.deepEqual(win.icons, ["trayLight.png", "trayTemplate.png"]);
+  win.nativeTheme.shouldUseDarkColorsForSystemIntegratedUI = true;
+  await win.tray.refresh();
+  assert.equal(win.icons.at(-1), "trayLight.png", "a change with no event is seen at the next refresh");
+  win.tray.destroy();
+  assert.equal(win.themeEvents.size, 0);
+
+  const mac = setUp("darwin", true);
+  assert.deepEqual(mac.icons, ["trayTemplate.png"], "macOS inverts the template image itself");
+  assert.equal(mac.events.size, 0, "macOS opens the menu on a click");
+}
+for (const suffix of ["", "@2x"]) {
+  const file = path.join(__dirname, "..", "..", "main", "worker", "tray", `trayLight${suffix}.png`);
+  assert.ok(fs.statSync(file).size > 0);
+}
+
 // main.js creates the tray once the App is ready and stops the worker the
 // way switching versions does before quitting.
 const main = fs.readFileSync(path.join(__dirname, "..", "..", "main.js"), "utf8");
@@ -61,4 +116,25 @@ assert.match(main, /buildMenu\(\);\n\s+createBackgroundTray\(\);/);
 assert.match(main, /if \(shellContext\) await shellContext\.stopWorker\(\);\n\s+else spawnWorker\("stop"\);\n\s+app\.quit\(\);/);
 assert.match(main, /iconRoot: path\.join\(__dirname, "main", "worker", "tray"\)/);
 
-stopsAndRefreshes().then(() => console.log("worker tray: ok"));
+// The tray's Live Control reaches the window inside the context the
+// main-window gate returns.
+async function togglesLiveControlInTheMainWindow() {
+  const source = main.match(/function createBackgroundTray\(\) \{[\s\S]*?\n\}\n/)[0];
+  const win = {};
+  const delivered = [];
+  let options;
+  const context = {
+    workerTray: null, Menu: {}, path, __dirname, process: { platform: "darwin" },
+    require: (name) => name === "electron" ? {} : { createWorkerTray: (given) => { options = given; return {}; } },
+    showMainWindow() {}, ensureMainWindow: async () => ({ id: "main", win }),
+    quickEntry: { deliver: async (...message) => { delivered.push(message); return true; } },
+  };
+  vm.runInNewContext(`${source}createBackgroundTray();`, context);
+  options.liveControl();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0][0], win);
+  assert.equal(delivered[0][1], "live-control:toggle-inline");
+}
+
+stopsAndRefreshes().then(togglesLiveControlInTheMainWindow).then(followsTheWindowsTaskbar).then(() => console.log("worker tray: ok"));

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from openprogram.interfaces.server.function_catalog import (
     _discover_package_functions,
     _extract_all_functions,
@@ -30,6 +32,7 @@ def test_workflow_category_has_no_authoring_entries() -> None:
         assert not (workflow_dir / filename).exists()
 
 
+@pytest.mark.usefixtures("one_request")
 def test_programs_lists_tools_and_applications_from_the_source_tree() -> None:
     from openprogram.interfaces.server.routes.catalog.programs import _list_entries, _program_logic
 

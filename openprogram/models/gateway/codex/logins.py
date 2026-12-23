@@ -534,9 +534,10 @@ def sign(key: str, stale: str = "") -> tuple[str, str]:
             return _access_only(target, token, account, stale)
         if (stale and token == stale) or (not stale and _due(target.auth)):
             from . import store as codex_store
-            if codex_store.in_keychain(_main_home()):
+            if codex_store.kept_elsewhere(_main_home()):
                 # it may be the one Codex is on: renewed here, Codex's own would be signed out
-                raise RuntimeError("Codex keeps its sign-in in the keychain, which isn't read, and may be on this account")
+                raise RuntimeError(f"Codex keeps its sign-in in {codex_store.setting(_main_home()).where()}, "
+                                   "which isn't read, and may be on this account")
             try:
                 fresh = refreshed(target.auth, "unauthorized_recovery" if stale else "proactive_expiry")
             except SignedOutError as exc:

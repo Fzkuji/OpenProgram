@@ -202,7 +202,8 @@ def pdftotext_runs(pdf: Path) -> list[dict] | None:
     """Tiny and off-page words from pdftotext's word boxes, or None without pdftotext."""
     if not shutil.which("pdftotext"):
         return None
-    done = subprocess.run(["pdftotext", "-bbox-layout", str(pdf), "-"], capture_output=True, text=True)
+    done = subprocess.run(["pdftotext", "-enc", "UTF-8", "-bbox-layout", str(pdf), "-"],
+                          capture_output=True, encoding="utf-8", errors="replace")
     if done.returncode != 0:
         return None
     import html

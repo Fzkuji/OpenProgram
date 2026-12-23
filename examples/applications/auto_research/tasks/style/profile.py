@@ -101,7 +101,8 @@ def pdf_blocks(path: Path) -> list[str]:
         tool = which("pdftotext")
         if not tool:
             raise ImportError("reading a PDF needs pymupdf or pdftotext, and neither is installed") from None
-        done = subprocess.run([tool, "-enc", "UTF-8", str(path), "-"], capture_output=True, text=True, timeout=120)
+        done = subprocess.run([tool, "-enc", "UTF-8", str(path), "-"],
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=120)
         if done.returncode:
             raise ValueError(f"pdftotext failed: {done.stderr.strip()[:120]}")
         return re.split(r"\n\s*\n|\f", done.stdout)

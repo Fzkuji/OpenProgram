@@ -2,6 +2,25 @@ import Combine
 import Foundation
 import TelegramApi
 
+/// How many seconds pass for the app in one second (CLOCK_SPEED): a test of a wait of
+/// half a minute takes a tenth of it. The app's own files call the two below, which
+/// Swift prefers to those of the system because they take exactly what is given.
+let clockSpeed = ProcessInfo.processInfo.environment["CLOCK_SPEED"].flatMap(Double.init) ?? 1
+
+extension DispatchQueue {
+    func asyncAfter(deadline: DispatchTime, execute work: @escaping () -> Void) {
+        let now = DispatchTime.now()
+        let left = deadline > now ? Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9 : 0
+        self.asyncAfter(deadline: now + left / clockSpeed, qos: .unspecified, flags: [], execute: work)
+    }
+}
+
+extension URLRequest {
+    init(url: URL, timeoutInterval: TimeInterval) {
+        self.init(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: timeoutInterval / clockSpeed)
+    }
+}
+
 // What TelegramWorld and ComputerConnection use of the app's other files, kept
 // to what a send needs. TelegramMarkers is not here: the test takes the app's.
 

@@ -304,11 +304,11 @@ def _providers(db):
 
 
 def _hold(home, thread_id):
-    import fcntl
+    from openprogram.host._platform import locking
     locks = home / "thread-writer-locks"
     locks.mkdir(exist_ok=True)
     fd = os.open(locks / f"{thread_id}.lock", os.O_RDWR | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    locking.whole_file_flock(fd, locking.LOCK_EX)
     return fd
 
 
@@ -385,12 +385,11 @@ def test_chatgpt_sign_in_read_locally(home):
     assert codex_app.chatgpt_signed_in(home) == (True, True)
     (home / "config.toml").write_text('forced_login_method = "api"\n')
     assert codex_app.chatgpt_signed_in(home) == (False, True)
-    # kept in the keychain, which is never looked into: not known
-    (home / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
-    assert codex_app.chatgpt_signed_in(home) == (False, False)
-    # Codex's encrypted storage, which isn't read: not signed in, as magpie has it
-    (home / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n[features]\nsecret_auth_storage = true\n')
-    assert codex_app.chatgpt_signed_in(home) == (False, True)
+    # kept in the keychain or in Codex's encrypted storage, which are never looked into: not known
+    for encrypted in ("false", "true"):
+        (home / "config.toml").write_text(
+            f'cli_auth_credentials_store = "keyring"\n[features]\nsecret_auth_storage = {encrypted}\n')
+        assert codex_app.chatgpt_signed_in(home) == (False, False)
 
 
 @pytest.fixture

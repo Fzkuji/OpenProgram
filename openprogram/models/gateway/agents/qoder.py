@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from openprogram.state.files.text_encoding import read_text
+
 from .base import Agent, Wiring, Write
 
 PROVIDER_ID = "openprogram"
@@ -142,7 +144,7 @@ def plugin_only(path: Path) -> bool:
     """The settings file is the one Qoder's JetBrains plugin writes: an object
     holding ``enabledPlugins`` and nothing else (#1495)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text(path))
     except (OSError, ValueError):
         return False
     return isinstance(data, dict) and bool(data) and set(data) == {"enabledPlugins"}

@@ -9,6 +9,7 @@ from tests.support.waiting import wait_until
 
 def test_open_application_follows_project_moves_and_rejects_replacements(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
     from openprogram.state.store.project import resolve_project, relocate_project
     from openprogram.interfaces.server.routes.catalog import applications
 

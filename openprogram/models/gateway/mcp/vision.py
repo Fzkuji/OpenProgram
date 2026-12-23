@@ -30,6 +30,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.filesystem import file_uri_path, written_file_uri_path
+
 from . import serve as mcp_serve
 from .serve import Call, ToolFailed
 
@@ -96,7 +98,12 @@ def image_source(call: Call, image: str, tool: str) -> str:
         return image
     if low.startswith(("http://", "https://")):
         return image
-    path = image[len("file://"):] if low.startswith("file://") else image
+    path = image
+    if low.startswith("file://"):
+        path = image[len("file://"):]  # file://~/pic.png is taken too
+        if not path.startswith("~/"):
+            # Files here are looked up only for a caller on this computer.
+            path = (written_file_uri_path if call.local else file_uri_path)(image) or path
     if path.startswith("~/"):
         path = str(Path.home() / path[2:])
     if not os.path.isabs(path):

@@ -1,10 +1,11 @@
-"""What the bulk process does for the conversations when nobody asks: convert the old ones, and keep the records in order.
+"""What child processes do for the conversations: convert the old ones, and keep the records in order.
 
 Each function works for about ``seconds`` and answers with ``more`` while something is left. It can be ended at any
 moment: what it has not noted as done, it does again.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -39,11 +40,13 @@ DELETIONS = "deletion:"
 _STATE = ".upkeep.json"
 
 
-def convert(state: str, first: list[str], seconds: float, starting: Callable[[Path | None], bool] | None = None) -> dict[str, Any]:
-    """One step of the conversion; the ids that are records now, and whether more wait."""
+def convert(state: str, first: list[str], seconds: float, rest: float = 0.0,
+            starting: Callable[[Path | None], bool] | None = None) -> dict[str, Any]:
+    """One step of the conversion; the ids that are records now, and whether more wait. ``convert_some`` says what
+    the arguments mean."""
     from openprogram.operations.convert_records import convert_some
 
-    step = convert_some(state, first=first, seconds=seconds, starting=starting)
+    step = convert_some(state, first=first, seconds=seconds, rest=rest, starting=starting)
     return {"converted": [result.id for result in step.results if result.state == "converted"], "more": step.more}
 
 
@@ -75,6 +78,8 @@ class _Upkeep:
         more = False
         if not self.at:
             removal.finish_deletions(self.root)
+            with contextlib.suppress(OSError):
+                catalog.note_old()      # an old folder may have gone, or come back with its drive
             for id in catalog.to_check():
                 if self._check(catalog, folder_name(id)):
                     catalog.checked(id)
@@ -84,7 +89,8 @@ class _Upkeep:
         if self.at or _now() - self.looked >= LOOK_EVERY:
             more = self._look_at_each(catalog)
         if not more:
-            clean_lists(self.root)      # also after what was purged in this round
+            # Also after what was purged in this round. The index of many conversations takes longer than one step.
+            more = clean_lists(self.root, self.end) is None
         return {"repaired": self.repaired, "more": more}
 
     def _look_at_each(self, catalog: Catalog) -> bool:

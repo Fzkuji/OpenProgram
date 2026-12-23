@@ -106,7 +106,8 @@
 </tbody>
 </table>
 <pre translate="no"><code>openprogram mcp token create
-export OPENPROGRAM_MCP_TOKEN="&lt;paste the token printed above&gt;"
+export OPENPROGRAM_MCP_TOKEN="&lt;paste the token printed above&gt;"            # macOS、Linux
+$env:OPENPROGRAM_MCP_TOKEN = "&lt;paste the token printed above&gt;"       # PowerShell
 openprogram mcp serve</code></pre>
 <p class="note"><code translate="no">token create</code> 打印一次原始 token，不会设置变量。已有 token 时复用已保存的。</p>
 <h2 id="content-management">内容管理</h2>
@@ -197,7 +198,7 @@ openprogram mcp serve</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">status</code></th><td>内容、修订、写入器健康度、待处理回合</td></tr>
 <tr><th scope="row"><code translate="no">recall QUERY...</code></th><td>打印匹配段落</td></tr>
-<tr><th scope="row"><code translate="no">show PATH</code>, <code translate="no">edit PATH</code></th><td>单个文件；<code translate="no">edit</code> 用 <code translate="no">$EDITOR</code>，校验通过才生效</td></tr>
+<tr><th scope="row"><code translate="no">show PATH</code>, <code translate="no">edit PATH</code></th><td>单个文件；<code translate="no">edit</code> 用 <code translate="no">$VISUAL</code> 或 <code translate="no">$EDITOR</code>（都没设时，Windows 上用记事本，其他系统用 <code translate="no">vi</code>），校验通过才生效</td></tr>
 <tr><th scope="row"><code translate="no">sleep</code></th><td>立即整理主题文件。<code translate="no">--model MODEL</code>。</td></tr>
 <tr><th scope="row"><code translate="no">export</code></th><td>tar+gzip 打包目录。<code translate="no">--out PATH</code>，默认 <code translate="no">./openprogram-memory-&lt;date&gt;.tar.gz</code>。</td></tr>
 </tbody>

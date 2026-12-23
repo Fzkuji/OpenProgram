@@ -1,6 +1,7 @@
 "use client";
 
 import { PageStepper } from "../toolbar/preview-toolbar";
+import { fileName } from "@/lib/files/prose-file-paths";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 
@@ -178,7 +179,7 @@ export function LayeredImagePreview({ sourceUrl, path, hideDownload = false }: {
               ? text("This image uses unsupported color settings or exceeds 16 million pixels.", "图片颜色设置不受支持，或超过 1600 万像素。")
               : text("The file could not be read or decoded.", "无法读取或解码文件。")}
         </p>
-        <p><a href={sourceUrl} download={path.split("/").pop()}>{text("Download original", "下载原文件")}</a></p>
+        <p><a href={sourceUrl} download={fileName(path)}>{text("Download original", "下载原文件")}</a></p>
       </div>
     );
   }
@@ -198,7 +199,7 @@ export function LayeredImagePreview({ sourceUrl, path, hideDownload = false }: {
     <ImageZoomShell
       meta={`${title} · ${data.width} × ${data.height}`}
       downloadUrl={hideDownload ? undefined : sourceUrl}
-      downloadName={path.split("/").pop()}
+      downloadName={fileName(path)}
       extraToolbar={extraToolbar}
     >
       {({ fit, scale }) => (

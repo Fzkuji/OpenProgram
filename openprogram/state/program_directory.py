@@ -28,6 +28,8 @@ import logging
 import os
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import is_directory_link
+
 logger = logging.getLogger(__name__)
 
 DIRECTORY = "programs"
@@ -76,15 +78,15 @@ def program_dirs(root: Path | None = None) -> dict[str, Path]:
     """Every program source directory directly under ``root``, by name.
 
     A directory is one when it holds ``__init__.py`` or
-    ``application.json``. Hidden and underscored names, symbolic links
-    and files are skipped.
+    ``application.json``. Hidden and underscored names, links to a
+    folder (Windows junctions included) and files are skipped.
     """
     root = root or programs_root()
     found: dict[str, Path] = {}
     if not root.is_dir():
         return found
     for child in sorted(root.iterdir()):
-        if child.name.startswith((".", "_")) or child.is_symlink() or not child.is_dir():
+        if child.name.startswith((".", "_")) or is_directory_link(child) or not child.is_dir():
             continue
         if program_kinds(child):
             found[child.name] = child

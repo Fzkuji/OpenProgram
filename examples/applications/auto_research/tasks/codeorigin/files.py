@@ -192,7 +192,8 @@ def repository(url: str) -> tuple[str, str]:
 
 def own_origin(code: Path) -> str:
     """The code's own public origin: Git's origin remote when it is a forge URL."""
-    done = subprocess.run(["git", "-C", str(code), "remote", "get-url", "origin"], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", str(code), "remote", "get-url", "origin"],
+                          capture_output=True, encoding="utf-8", errors="replace")
     return repository(done.stdout.strip())[0] if done.returncode == 0 else ""
 
 

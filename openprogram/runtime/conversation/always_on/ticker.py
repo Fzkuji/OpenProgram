@@ -87,7 +87,7 @@ def _forget_disabled(spec, outlook: Outlook | None = None) -> None:
 
 def _owner_session_ids(agent_id: str) -> list[str]:
     from openprogram.runtime.conversation.always_on.runtime import _db, owner_conversation
-    return [str(session["id"]) for session in _db().list_sessions(agent_id=agent_id, limit=SESSIONS_PER_AGENT)
+    return [str(session["id"]) for session in _db().list_sessions(agent_id=agent_id, limit=SESSIONS_PER_AGENT, with_record=True)
             if owner_conversation(session)]
 
 
@@ -185,7 +185,7 @@ def _due_for_agent(spec, now: float, outlook: Outlook | None = None) -> list[str
         return []
     enabled_at = _enabled_at(spec, now)
     due = []
-    for session in _db().list_sessions(agent_id=spec.id, limit=SESSIONS_PER_AGENT):
+    for session in _db().list_sessions(agent_id=spec.id, limit=SESSIONS_PER_AGENT, with_record=True):
         try:
             if _session_is_due(session, config, enabled_at, now, outlook):
                 due.append(str(session["id"]))

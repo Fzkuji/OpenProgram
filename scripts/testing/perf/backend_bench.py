@@ -94,6 +94,8 @@ def run_benchmarks(*, scale: str = "small", work_dir: Path | None = None) -> dic
         (mem_dir / "topics" / "corpus.md").write_text("\n".join(chunks), encoding="utf-8")
         bm25 = MemoryBM25Index(mem_dir, recency_half_life_days=30.0)
         results.append(_measure("memory_bm25_search", counts["bm25_q"], lambda i: bm25.search(f"user profile {i % 10}", refresh_index=False)))
+        if bm25.index is not None:
+            bm25.index.close()  # Windows removes no folder that holds an open file.
 
         # 2. FrameReplayBuffer record + slice
         buf = FrameReplayBuffer(max_frames=1024)

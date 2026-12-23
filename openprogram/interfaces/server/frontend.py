@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 from starlette.requests import Request
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from openprogram.host._platform.filesystem import register_web_media_types
 from openprogram.operations.worker.startup_log import worker_print
 
 DEV_LIVE_UPSTREAM_FILE = "web-dev-upstream.json"
@@ -243,14 +244,15 @@ def _follow_export(followed: dict) -> None:
     """Watch what names the served export: its page, its folder, which a build replaces as a
     whole, the version in use and the address of a development server."""
     from openprogram.host._platform import changes, served_version
-    from openprogram.state.paths import get_state_dir
+    from openprogram.state.paths import get_state_dir, in_state_dir
 
     out, runtime = out_dir(), served_version.running()
     wanted = {out / "chat.html", out, get_state_dir() / DEV_LIVE_UPSTREAM_FILE}
     if runtime is not None:
         wanted.add(runtime.layout.pointer)
     for path in wanted - followed.keys():
-        followed[path] = changes.watch(path.parent, _EXPORT_TOPIC, names={path.name})
+        followed[path] = changes.watch(path.parent, _EXPORT_TOPIC, names={path.name},
+                                       movable=not in_state_dir(path.parent))
     for path in followed.keys() - wanted:
         followed.pop(path).close()
 
@@ -413,7 +415,7 @@ def _newest_source_mtime(wd: Path) -> float:
 def _run(cmd: list[str], wd: Path, what: str) -> None:
     from openprogram.host._platform.terminal import node_tool_cmd
     r = subprocess.run(
-        node_tool_cmd(cmd), cwd=str(wd), capture_output=True, text=True,
+        node_tool_cmd(cmd), cwd=str(wd), capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if r.returncode != 0:
         tail = ((r.stderr or "") + "\n" + (r.stdout or "")).strip()[-2000:]
@@ -554,7 +556,7 @@ def mount_frontend(app) -> None:
 
     _root()
 
-    mimetypes.add_type("font/woff2", ".woff2")
+    register_web_media_types()
     _cache_max_file_bytes = 4 * 1024 * 1024
     _cache_max_entries = 384
     _cache_max_total_bytes = 32 * 1024 * 1024

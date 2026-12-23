@@ -10,10 +10,12 @@ the id of the last message that thread saw, in the conversation's
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 #: The handoff transcript's size.
 HANDOFF_BUDGET_CHARS = 24_000
+#: Its size, tried in turn, where the whole message has to fit in one command line.
+_SHORTER_HANDOFF_CHARS = (12_000, 6_000, 3_000)
 #: One tool call's line in the transcript.
 _TOOL_LINE_CHARS = 160
 _SESSION_FIELD = "harness_threads"
@@ -253,14 +255,32 @@ def transcript(messages: list[dict], budget: int = HANDOFF_BUDGET_CHARS) -> str:
     return "\n".join(kept)
 
 
-def handoff_text(messages: list[dict]) -> str:
+def handoff_text(messages: list[dict], budget: int = HANDOFF_BUDGET_CHARS) -> str:
     """The note a thread gets about turns run without it, or ''."""
-    body = transcript(messages)
+    body = transcript(messages, budget)
     if not body:
         return ""
     return ("This conversation continues in OpenProgram. These turns happened without you; "
             "read them as context, then answer the new message.\n\n"
             "<conversation_so_far>\n" + body + "\n</conversation_so_far>")
+
+
+def argument_text(missed: list[dict], text_of: Callable[[Optional[str]], str],
+                  argv_of: Callable[[str], list[str]]) -> str:
+    """The message ``text_of`` makes with the note about ``missed``, for an agent that takes
+    it as an argument (``argv_of``): where Windows' command line cannot hold it, with a
+    shorter note. Raises ``launch.CommandLineError`` when the message itself does not fit."""
+    from openprogram.runtime.harnesses import launch
+    budgets = (HANDOFF_BUDGET_CHARS, *_SHORTER_HANDOFF_CHARS) if missed else (0,)
+    for budget in budgets:
+        text = text_of(handoff_text(missed, budget) if missed else None)
+        try:
+            launch.start_argv(argv_of(text))
+            return text
+        except launch.CommandLineTooLong:
+            if budget == budgets[-1]:
+                raise
+    raise AssertionError("unreachable")
 
 
 def outside_notes(req: Any) -> str:

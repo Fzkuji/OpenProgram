@@ -158,7 +158,8 @@ describe('attaching by paste', () => {
     );
     try {
       await view.type('see ');
-      await view.type(KEYS.paste(image.replace(/ /g, '\\ ')));
+      // How a terminal writes a dropped path with a space: in quotes on Windows, escaped elsewhere.
+      await view.type(KEYS.paste(process.platform === 'win32' ? `"${image}"` : image.replace(/ /g, '\\ ')));
       await view.type(KEYS.enter);
       expect(got[0]!.text).toBe('see [Image #1] ');
       expect(got[0]!.files).toHaveLength(1);

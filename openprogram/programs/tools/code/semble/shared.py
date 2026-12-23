@@ -165,9 +165,10 @@ def download_fraction() -> float | None:
 def remove() -> None:
     """Delete the code model and the on-demand semble; built indexes go with them."""
     with _install_lock:
-        remove_huggingface_model(model_folder())
-        PACKAGES.remove()
         _index_cache.clear()
+        # First: they are refused while a file of theirs is open, and the model then stays too.
+        PACKAGES.remove()
+        remove_huggingface_model(model_folder())
 
 
 # Per-repo SembleIndex cache. Building an index is O(seconds) for a
@@ -181,7 +182,8 @@ _cache_master_lock = threading.Lock()
 
 def _resolve_path(path: Optional[str]) -> str:
     if path:
-        return os.path.abspath(path)
+        from openprogram.host._platform.filesystem import drive_path
+        return os.path.abspath(drive_path(path))
     try:
         from openprogram.state.paths import get_default_workdir
         return get_default_workdir()

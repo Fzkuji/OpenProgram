@@ -15,6 +15,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import wave
 from pathlib import Path
 
@@ -24,8 +25,10 @@ _DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
 #: transcribed: Whisper invents text ("Thank you.") for silent audio.
 SILENCE_PEAK = 300
 
+_INSTALL = ("`winget install Gyan.FFmpeg`" if sys.platform == "win32"
+            else "`brew install ffmpeg` (macOS) or your package manager")
 MISSING = ("ffmpeg is not installed, so recorded audio cannot be converted for transcription. "
-           "Install it with `brew install ffmpeg` (macOS) or your package manager, then restart OpenProgram.")
+           f"Install it with {_INSTALL}, then restart OpenProgram.")
 
 
 class AudioError(RuntimeError):
@@ -37,6 +40,11 @@ def ffmpeg() -> str | None:
     found = shutil.which("ffmpeg")
     if found:
         return found
+    if sys.platform == "win32":
+        # An installer changes the registry's PATH; this process keeps the one it started with.
+        from openprogram.host._platform.tool_folders import registry_path
+        folders = registry_path()
+        return shutil.which("ffmpeg", path=os.pathsep.join(folders)) if folders else None
     for folder in _DIRS:
         candidate = Path(folder) / "ffmpeg"
         if candidate.is_file() and os.access(candidate, os.X_OK):

@@ -9,6 +9,7 @@ Bypass does not widen it.
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
@@ -37,13 +38,17 @@ HANDOFF_TURNS = ("handoff", HANDOFF_MESSAGE)
 FROM_AUTOMATIC_GOAL = "automatic_goal"
 # A guard against mistakes on the command text, not a security boundary.
 _DESTRUCTIVE_COMMAND = re.compile(
-    r"(?:^|[\s;&|(`/\\])(?:rm|rmdir|unlink|shred)(?:\s|$)"
-    r"|\bfind\b[^;|&]*\s-delete\b"
-    r"|\bgit\s+clean\b|\bgit\s+branch\s+(?:-d|--delete)\b"
-    r"|\bkubectl\s+delete\b|\bterraform\s+destroy\b"
+    r"(?:^|[\s;&|(`/\\])(?:rm|rmdir|unlink|shred)(?:\.exe)?(?:\s|$)"
+    r"|\bremove-item\b|\bfind\b[^;|&]*\s-delete\b"
+    r"|\bgit(?:\.exe)?\s+clean\b|\bgit(?:\.exe)?\s+branch\s+(?:-d|--delete)\b"
+    r"|\bkubectl(?:\.exe)?\s+delete\b|\bterraform(?:\.exe)?\s+destroy\b"
     r"|\bdrop\s+(?:database|schema|table)\b|\btruncate\s+table\b",
     re.IGNORECASE,
 )
+# The other delete commands of cmd.exe and PowerShell. They are ordinary words,
+# and names elsewhere (``ri`` reads Ruby's manual), so only a Windows command
+# that starts with one counts.
+_WINDOWS_DELETE_COMMAND = re.compile(r"(?:del|erase|rd|ri)(?=[\s/]|$)", re.IGNORECASE)
 READ_PATH_TOOLS = {"read", "grep", "glob", "list"}
 
 
@@ -143,8 +148,16 @@ def destructive_delete(name: str, args: dict | None) -> bool:
         return True
     if name not in RISKY_TOOLS:
         return False
-    return any(isinstance(args.get(key), str) and _DESTRUCTIVE_COMMAND.search(args[key])
-               for key in ("command", "cmd", "code", "chars"))
+    if any(isinstance(args.get(key), str) and _DESTRUCTIVE_COMMAND.search(args[key])
+           for key in ("command", "cmd", "code", "chars")):
+        return True
+    if os.name != "nt":
+        return False
+    from openprogram.runtime.permissions.rule import nested_commands
+    # ``code`` is Python, where ``del`` unbinds a name.
+    return any(isinstance(args.get(key), str) and any(
+        _WINDOWS_DELETE_COMMAND.match(command) or _DESTRUCTIVE_COMMAND.search(command)
+        for command in nested_commands(args[key])) for key in ("command", "cmd", "chars"))
 
 
 def page_script(name: str, args: dict | None) -> bool:
@@ -162,7 +175,6 @@ def page_script(name: str, args: dict | None) -> bool:
 def path_is_safe(tool_name: str, args: dict, req: Any) -> bool:
     """Whether a write target stays in the working directories and off the
     dangerous files and directories; the full rules are in file_safety."""
-    import os
     from openprogram.runtime.permissions.rule import parse_command
     from openprogram.runtime.permissions.file_safety import check_path_safety
     from openprogram.state.worktree.context import current_worktree_path

@@ -13,7 +13,7 @@ from openprogram.host import runtime_facts
 
 from .. import server as state
 from ..websocket_actions import interface
-from . import first_page
+from . import first_page, old_conversations
 from .slow_replies import note_ws_action
 
 _log = logging.getLogger(__name__)
@@ -136,6 +136,7 @@ async def _send_operation_error(
     retryable: bool = False,
     scope: str | None = None,
     severity: str = "error",
+    message: str | None = None,
     exc=None,
 ) -> None:
     """Persist one safe command failure before enqueueing its wire frame.
@@ -155,6 +156,7 @@ async def _send_operation_error(
         retryable=retryable,
         scope=scope,
         severity=severity,
+        message=message,
     )
     metadata = frame["data"]
     import logging
@@ -216,6 +218,7 @@ async def _run_command(ws, cmd: dict) -> None:
     from openprogram.interfaces.server.rbac import authorize_ws_action
     from openprogram.interfaces.server.remote_machines.forward import refusal
     from openprogram.interfaces.server.ws_errors import OperationError
+    from openprogram.state.store.record.old_form import StillOld
 
     action = str(cmd.get("action") or "")
     allowed, reason = await asyncio.to_thread(
@@ -244,9 +247,12 @@ async def _run_command(ws, cmd: dict) -> None:
         return
 
     try:
+        await old_conversations.before_command(cmd)
         await state._handle_ws_command(ws, cmd)
     except WebSocketDisconnect:
         raise
+    except StillOld as error:
+        await state._send_operation_error(ws, cmd, scope="session", **old_conversations.explanation(error))
     except OperationError as operation_error:
         await state._send_operation_error(
             ws,
@@ -502,7 +508,11 @@ async def _websocket_handler(ws):
         for task in list(side_tasks):
             task.cancel()
         if side_tasks:
-            await state.asyncio.gather(*side_tasks, return_exceptions=True)
+            # Cancelled meanwhile, ``gather`` raises a stopped task's CancelledError in
+            # place of this handler's own, which the server cannot tell from a crash.
+            for task in (await state.asyncio.wait(set(side_tasks)))[0]:
+                if not task.cancelled():
+                    task.exception()  # read, so that asyncio does not report it as lost
         runtime_facts.load_programs()
         from openprogram.programs._host.framework.interface import release
         release(ws)

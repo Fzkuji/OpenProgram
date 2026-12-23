@@ -45,8 +45,9 @@ const handled = new Set([
   ...loopChannels(main),
 ]);
 // `webContents.send("x"`, `sender.send?.("x"`, and the app menu's local
-// `send("x")` helper that forwards to the focused window.
-const sentByMain = new Set(collect(main, new RegExp(`\\bsend(?:\\?\\.)?\\(${QUOTED}`, "g")));
+// `send("x")` helper that forwards to the focused window; and
+// `deliver(window, "x"`, which sends once the page is there (quick-entry.js).
+const sentByMain = new Set(collect(main, new RegExp(`\\b(?:send(?:\\?\\.)?\\(|deliver\\([^,()]+,\\s*)${QUOTED}`, "g")));
 
 /* ---- renderer side --------------------------------------------------- */
 const called = new Map();

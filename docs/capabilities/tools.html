@@ -80,10 +80,11 @@
 <tr><th scope="row"><code translate="no">bash</code></th><td>Run a shell command; returns output and exit code. Still running after its wait: keeps running as a session.</td></tr>
 <tr><th scope="row"><code translate="no">write_stdin</code></th><td>Wait for more output from that session, interrupt it, or type into it</td></tr>
 <tr><th scope="row"><code translate="no">execute_code</code></th><td>Python snippet in a fresh isolated subprocess. Returns stdout, stderr, exit code. Success needs exit 0; nonzero or timeout is an error with partial output kept.</td></tr>
-<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>Python snippet that calls other tools, for many reads or searches in one step; only its output comes back. A call in it that needs your approval is refused, and the Agent has to make that one directly. At most 100 calls and 300 seconds (default 30).</td></tr>
+<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>Python snippet that calls other tools, for many reads or searches in one step; only its output comes back. A call in it that needs your approval is refused, and the Agent has to make that one directly. At most 100 calls and 300 seconds (default 30). On macOS and Linux a sandbox holds the snippet; on Windows it runs with your own permissions, as its approval says, and each of its processes can take 512 MB of memory.</td></tr>
 </tbody></table>
 <h3 id="commands-that-keep-running">Commands that keep running</h3>
 <p><code translate="no">bash</code> waits up to <code translate="no">yield_time_ms</code> (250 minimum, 30000 default and maximum), then returns either <code translate="no">Process exited with code N</code> or <code translate="no">Process running with session ID &lt;id&gt;</code> with the output so far. No separate start step.</p>
+<p>A paired mesh computer and a remote sandbox keep no session: the command runs to its end within the call, for at most 120 seconds on a mesh computer and 10 minutes in a remote sandbox.</p>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">write_stdin</code> <code translate="no">chars</code></th><th scope="col">Effect</th><th scope="col"><code translate="no">yield_time_ms</code></th></tr></thead>
 <tbody>
@@ -94,7 +95,7 @@
 <details>
 <summary>Limits, notices and approval</summary>
 <ul>
-<li>Typing needs <code translate="no">bash(..., tty=true)</code> (pseudo-terminal, local backend on macOS or Linux). Without it stdin is closed, so a command waiting for input ends, and only the interrupt is accepted.</li>
+<li>Typing needs <code translate="no">bash(..., tty=true)</code> (pseudo-terminal, local backend; on Windows a pseudo console without a window, from version 10 1809). Without it stdin is closed, so a command waiting for input ends, and only the interrupt is accepted.</li>
 <li>A call keeps up to 1 MiB of output: first and last halves when longer.</li>
 <li>A background command ending unseen sends the conversation a notice turn with command, exit code and last output, after any running turn. While a Goal runs, the notice goes into the Goal's next turn instead, since its turns follow each other with no gap. A command you stop sends none.</li>
 <li>Listed as <strong>Background terminal</strong> under Terminal in Resources, where you can watch and stop them, and in Activity. Record and output are deleted a day after it ends or its status became unknown.</li>
@@ -110,7 +111,7 @@
 <li>Relative paths resolve from the bound worktree, or the host process directory when none. Absolute paths work. Literal: no <code translate="no">~</code>, variables or expressions. Omit it for the existing default.</li>
 <li>Missing, non-directory or denied directories fail without running; none is created and nothing falls back.</li>
 <li>Selecting a directory grants nothing. Under a local sandbox policy it must satisfy the workspace's policy, including symlinks and extra authorized roots, and execution stays in that boundary. An unavailable configured sandbox is not bypassed.</li>
-<li>SSH and Docker read it as a POSIX path on the backend. Relative remote paths need an absolute POSIX worktree binding. A guarded change prevents the command list from running if the directory is unavailable; Docker does not create it via <code translate="no">-w</code>. With a host sandbox policy, explicit remote workdirs are refused until backend-native authorization exists.</li>
+<li>SSH, Docker and paired mesh computers read it as a POSIX path on the backend. Relative remote paths need an absolute POSIX worktree binding. A guarded change prevents the command list from running if the directory is unavailable; Docker does not create it via <code translate="no">-w</code>. With a host sandbox policy, explicit remote workdirs are refused until backend-native authorization exists.</li>
 <li>Results include the local starting <code translate="no">cwd</code>, or <code translate="no">requested_cwd</code> for remote paths. Not an ending directory or persistent state.</li>
 <li>Tool-call notation; the Python export is an AgentTool, not a shell function.</li>
 </ul>

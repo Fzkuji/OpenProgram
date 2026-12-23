@@ -107,7 +107,7 @@
 <thead><tr><th scope="col"></th><th scope="col">Claude Code</th><th scope="col">OpenCode</th><th scope="col">OpenClaw</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
 <tr><th scope="row">方式</th><td>删除 JSONL 文件</td><td><code translate="no">DELETE FROM sessions WHERE id = ?</code></td><td>从 sessions.json 删 key</td><td><code translate="no">delete_session</code> 在记录中标记已删除，移走目录，移除列表中的行</td></tr>
-<tr><th scope="row">级联清理</th><td>只删一个文件（元数据和消息在同一文件）</td><td><code translate="no">ON DELETE CASCADE</code> 自动清 messages 和 files</td><td>手动归档 transcript 文件（<code translate="no">archiveSessionTranscripts</code>，不直接删）</td><td>session 目录 + <code translate="no">.file-recovery/&lt;id&gt;</code> + 运行表</td></tr>
+<tr><th scope="row">级联清理</th><td>只删一个文件（元数据和消息在同一文件）</td><td><code translate="no">ON DELETE CASCADE</code> 自动清 messages 和 files</td><td>手动归档 transcript 文件（<code translate="no">archiveSessionTranscripts</code>，不直接删）</td><td>session 目录，其中有它的文件、撤销恢复数据和运行状态</td></tr>
 <tr><th scope="row">事件通知</th><td>无</td><td>pubsub <code translate="no">DeletedEvent</code></td><td>无</td><td>WebSocket <code translate="no">session_deleted</code> 广播</td></tr>
 </tbody>
 </table>

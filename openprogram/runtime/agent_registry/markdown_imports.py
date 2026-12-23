@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from openprogram.runtime.agent_registry import manager
+from openprogram.state.files.text_encoding import text_or_none
 
 _log = logging.getLogger(__name__)
 
@@ -105,8 +106,10 @@ def parse(path: Path) -> Optional[manager.AgentSpec]:
     try:
         if path.stat().st_size > MAX_BYTES:
             return None
-        text = path.read_text(encoding="utf-8")
     except OSError:
+        return None
+    text = text_or_none(path)
+    if text is None:
         return None
     match = _FRONTMATTER.match(text)
     if not match:

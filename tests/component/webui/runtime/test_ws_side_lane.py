@@ -9,9 +9,11 @@ in the order sent.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 
+import anyio
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
@@ -424,3 +426,27 @@ def test_a_newer_query_of_one_search_field_replaces_the_one_still_waiting(monkey
     assert searched == ["a", "history", "next page", "abc"]
     assert [(reply["query"], reply.get("superseded", False)) for reply in replies] == [
         ("a", False), ("ab", True), ("history", False), ("next page", False), ("abc", False)]
+
+
+def test_a_connection_cancelled_while_its_reads_end_reports_its_own_cancellation(monkeypatch):
+    """The server cancels a handler and recognises that cancellation by the error
+    that comes back; another task's in its place would be a crash of the handler."""
+    async def exercise():
+        started = asyncio.Event()
+        scope = anyio.CancelScope()
+
+        async def slow_to_end(ws, cmd):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                scope.cancel()
+                with contextlib.suppress(asyncio.CancelledError):  # it has begun to end
+                    await asyncio.Event().wait()
+
+        monkeypatch.setitem(server.WS_ACTIONS, "project_file_search", slow_to_end)
+        with scope:
+            await websocket_dispatch._websocket_handler(_WS([_read("project_file_search")], started))
+        return scope.cancelled_caught
+
+    assert asyncio.run(asyncio.wait_for(exercise(), 10))

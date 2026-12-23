@@ -7,7 +7,8 @@ call runs the provider's start command instead, waits until the server
 answers its model list, and goes on. Off by default for every provider.
 
 The start command is ``providers.<id>.server.command`` (a list of arguments,
-or one string split like a shell would). Without one, Ollama uses
+or one string split like a shell would, on Windows by the rules its programs
+read a command line by). Without one, Ollama uses
 ``ollama serve`` and LM Studio ``lms server start`` when that program is on
 the ``PATH``; vLLM, llama.cpp and custom servers need theirs set, because
 their command names the model to load.
@@ -87,7 +88,9 @@ def default_command(provider_id: str) -> Optional[list[str]]:
 
 def _command_of(value: Any) -> Optional[list[str]]:
     if isinstance(value, str) and value.strip():
-        return shlex.split(value, posix=os.name != "nt")
+        from openprogram.host._platform.terminal import split_command
+
+        return split_command(value)
     if isinstance(value, (list, tuple)) and value and all(isinstance(part, str) and part for part in value):
         return list(value)
     return None
@@ -178,6 +181,9 @@ def _running(provider_id: str, base_url: str, *, max_age: float = 0.0) -> Option
 
 
 def _start(provider_id: str, base_url: str, command: list[str]) -> None:
+    from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+    from openprogram.host._platform.terminal import executable_cmd
+
     label = _label(provider_id)
     log_path = _log_path(provider_id)
     try:
@@ -185,11 +191,12 @@ def _start(provider_id: str, base_url: str, command: list[str]) -> None:
             log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} {shlex.join(command)}\n".encode())
             log.flush()
             process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                # npx, uvx and other launchers are .cmd files on Windows.
+                executable_cmd(command) if os.name == "nt" else command,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 # Its own session: the server outlives this worker, like one
                 # started from a terminal.
-                start_new_session=os.name != "nt",
-                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                **process_tree_popen_kwargs(),
             )
     except OSError as exc:
         raise LocalServerStartError(

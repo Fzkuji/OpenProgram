@@ -4,6 +4,9 @@ The catalog makes each row from the record of its conversation and from nothing
 else. This store brings a row up to date after each of its own writes; another
 process does the same for its writes, so a list is current for all of them.
 
+A conversation that is not converted yet has a row too, with ``old_form`` in it
+(``catalog.OLD_FORM``). Whoever opens it gets its record made first.
+
 docs/reference/design/runtime/session/conversation-catalog.html
 """
 from __future__ import annotations
@@ -111,11 +114,11 @@ class IndexOperations:
 
     def _rows(self, *, agent_id: shared.Optional[str] = None, source: shared.Optional[str] = None,
               archived: shared.Optional[bool] = None, limit: shared.Optional[int] = None,
-              offset: int = 0) -> list[dict[str, shared.Any]]:
+              offset: int = 0, with_record: bool = False) -> list[dict[str, shared.Any]]:
         with self._index_lock:
             running = set(self._running_here)
         return [row_of(found, found.id in running) for found in self.catalog.conversations(
-            agent=agent_id, source=source, archived=archived, limit=limit, offset=offset)]
+            agent=agent_id, source=source, archived=archived, limit=limit, offset=offset, with_record=with_record)]
 
 
     def reconcile_index(self) -> set[str]:
@@ -148,7 +151,7 @@ class IndexOperations:
     def _sweep_leftovers(self) -> None:
         """What conversations that are gone left beside the records, once for each start: the lock
         files of ids this store does not have, and the file history a stopped deletion kept."""
-        shared.sweep_lock_files(shared.stale_lock_files(self.root_path, self.catalog.stamps()))
+        shared.sweep_lock_files(shared.stale_lock_files(self.root_path, self.catalog.owners()))
         if self._explicit_root:
             return      # the shadow repositories lie beside the default store only
         try:

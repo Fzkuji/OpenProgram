@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from typing import Literal
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.host.lsp.client import uri_to_path
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.lsp.shared import MAX_LOCATIONS, position, prepare, truncate
@@ -17,6 +18,7 @@ def _call_hierarchy_impl(
 ) -> str:
     if direction not in ("incoming", "outgoing"):
         return f"Error: direction must be 'incoming' or 'outgoing', got {direction!r}"
+    file = drive_path(file)
     server, uri, error = prepare(file)
     if error:
         return error

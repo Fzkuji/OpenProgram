@@ -133,7 +133,7 @@ def _newest_session_model() -> Optional[tuple[str, str]]:
     from openprogram.state.facts.execution import session_chat_model
 
     # Listing rows are summaries without the model pin; read each pin.
-    for row in current_store().list_sessions(limit=200, include_archived=True):
+    for row in current_store().list_sessions(limit=200, include_archived=True, with_record=True):
         provider, model = session_chat_model(row.get("id"))
         if provider and model:
             return provider, _bare(provider, model)

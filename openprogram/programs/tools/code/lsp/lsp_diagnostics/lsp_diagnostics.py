@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.lsp.shared import (
     MAX_DIAGNOSTICS,
@@ -21,6 +22,7 @@ def _diagnostics_impl(file: str) -> str:
     mesh_res = mesh_lsp_query("diagnostics", file)
     if mesh_res is not None:
         return mesh_res
+    file = drive_path(file)
     server, uri, error = prepare(file)
     if error:
         return error

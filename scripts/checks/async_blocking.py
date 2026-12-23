@@ -239,15 +239,20 @@ def _runs_at_import(body: Iterable[ast.AST]) -> Iterable[ast.Import | ast.Import
             stack.extend(ast.iter_child_nodes(node))
 
 
-def startup_modules(root: Path = ROOT) -> frozenset[str]:
-    """The modules the Worker has loaded when it listens, read from the import statements."""
+def startup_modules(root: Path = ROOT, read: dict[str, list] | None = None) -> frozenset[str]:
+    """The modules the Worker has loaded when it listens, read from the import statements.
+
+    ``read`` is what an earlier call read, ``{file: [time of its change, size, its imports]}``:
+    a file that is still the same is not parsed again, and what this call reads is added."""
+    read = {} if read is None else read
     loaded: set[str] = set()
+    missing: set[str] = set()
     waiting = list(_START)
     while waiting:
         parts = waiting.pop().split(".")
         for end in range(1, len(parts) + 1):
             module = ".".join(parts[:end])
-            if module in loaded:
+            if module in loaded or module in missing:
                 continue
             if parts[0] != PACKAGE:
                 loaded.add(module)
@@ -255,18 +260,25 @@ def startup_modules(root: Path = ROOT) -> frozenset[str]:
             base = root.joinpath(*parts[:end])
             package = (base / "__init__.py").is_file()
             file = base / "__init__.py" if package else base.with_suffix(".py")
-            if not file.is_file():
+            if not package and not file.is_file():
+                missing.add(module)
                 continue
             loaded.add(module)
-            tree = ast.parse(file.read_text(encoding="utf-8"))
-            bodies = [tree.body]
-            if module in _START:
-                bodies += [node.body for node in tree.body
-                           if isinstance(node, ast.FunctionDef) and node.name in _START_FUNCTIONS]
-            for body in bodies:
-                for node in _runs_at_import(body):
-                    waiting.extend(_imported(node, module, package))
+            found, known = file.stat(), read.get(str(file))
+            if known is None or known[:2] != [found.st_mtime_ns, found.st_size]:
+                known = read[str(file)] = [found.st_mtime_ns, found.st_size, _imports_of(file, module, package)]
+            waiting.extend(known[2])
     return frozenset(loaded)
+
+
+def _imports_of(file: Path, module: str, package: bool) -> list[str]:
+    tree = ast.parse(file.read_text(encoding="utf-8"))
+    bodies = [tree.body]
+    if module in _START:
+        bodies += [node.body for node in tree.body
+                   if isinstance(node, ast.FunctionDef) and node.name in _START_FUNCTIONS]
+    return sorted({name for body in bodies for node in _runs_at_import(body)
+                   for name in _imported(node, module, package)})
 
 
 def counts_for(paths: Iterable[str], root: Path = ROOT) -> tuple[Baseline, dict[str, list[tuple[int, str]]]]:
@@ -398,7 +410,7 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"{BASELINE_FROM_ROOT}, with the reason in the commit.", file=sys.stderr)
     if lowered:
         if arguments.lower:
-            BASELINE.write_text(format_baseline(lower(baseline, counts, scope)), encoding="utf-8")
+            BASELINE.write_text(format_baseline(lower(baseline, counts, scope)), encoding="utf-8", newline="\n")
             print(f"lowered {len(lowered)} entries in {BASELINE_FROM_ROOT}")
         else:
             print(f"{len(lowered)} baseline entries fell; lower them so they cannot come back:")

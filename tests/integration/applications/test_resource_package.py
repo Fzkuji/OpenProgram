@@ -6,6 +6,7 @@ from tests.support.waiting import wait_until
 
 def test_scaffold_install_and_resource_operation(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
     from openprogram.interfaces.server.routes.catalog import applications
     from openprogram.interfaces.server.routes.control import resources
     app = FastAPI()

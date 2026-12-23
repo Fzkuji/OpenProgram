@@ -11,6 +11,7 @@ import pytest
 
 from openprogram.operations.self_update.control import undo
 from openprogram.operations.self_update.versions import pointer
+from tests.support.copies import copy_folder, prepared
 from tests.support.sealed_versions import BASE, REPOSITORY, make_layout, make_version, point_at
 
 ENVIRONMENT = {
@@ -32,10 +33,9 @@ def git(cwd, *arguments, check=True):
     return result.stdout.strip()
 
 
-@pytest.fixture
-def line(tmp_path):
-    """A repository whose ``local`` has four commits, the newest last."""
-    build = tmp_path / "build"
+def _build_line(folder):
+    """The ``build`` checkout and the bare ``repo.git`` cloned from it; returns the commits."""
+    build = folder / "build"
     build.mkdir()
     git(build, "init", "-q", "--initial-branch=local")
     commits = []
@@ -45,14 +45,21 @@ def line(tmp_path):
         git(build, "add", ".")
         git(build, "commit", "-qm", f"change {number}")
         commits.append(git(build, "rev-parse", "HEAD"))
-    return build, commits
+    git(folder, "clone", "-q", "--bare", str(build), str(folder / "repo.git"))
+    return commits
+
+
+@pytest.fixture
+def line(tmp_path):
+    """A repository whose ``local`` has four commits, the newest last."""
+    folder, commits = prepared(_build_line)
+    return copy_folder(folder / "build", tmp_path / "build"), list(commits)
 
 
 @pytest.fixture
 def layout(tmp_path, line):
-    build, _ = line
     result = make_layout(tmp_path / "state" / "runtime", tools=True)
-    git(tmp_path, "clone", "-q", "--bare", str(build), str(result.repo))
+    copy_folder(prepared(_build_line)[0] / "repo.git", result.repo)
     return result
 
 

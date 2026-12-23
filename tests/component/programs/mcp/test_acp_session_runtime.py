@@ -289,6 +289,12 @@ def test_cancel_while_a_permission_request_is_open_ends_the_prompt(
     assert result["res"]["stopReason"] == "cancelled"
     assert not (tmp_path / "gated.txt").exists()
     assert fake.calls == 1
+    # No thread ran the turn while it waited: the server applies its end.
+    from openprogram.runtime.execution import default_store
+    [execution] = default_store().list_for_session(sid)
+    assert execution.status.value == "cancelled"
+    assert default_store().ending_owed(execution.execution_id) is None
+    assert tmp_db.get_session(sid)["status"] == "idle"
 
 
 def test_a_client_that_hangs_up_fails_the_requests_it_left_open():

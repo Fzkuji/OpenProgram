@@ -73,4 +73,4 @@ openprogram mcp show drawio</code></pre>
 <pre translate="no" tabindex="0"><code>openprogram mcp token create
 export OPENPROGRAM_MCP_TOKEN="&lt;粘贴上面打印的 token&gt;"
 openprogram mcp serve</code></pre>
-<p class="note"><code translate="no">token create</code> 把 token 打印成一行原文，不设置环境变量。已有 token 时复用。<code translate="no">serve</code> 拒绝缺失或不匹配的 token。</p>
+<p class="note">在 PowerShell 里，第二行写成 <code translate="no">$env:OPENPROGRAM_MCP_TOKEN = "&lt;粘贴上面打印的 token&gt;"</code>。<code translate="no">token create</code> 把 token 打印成一行原文，不设置环境变量。已有 token 时复用。<code translate="no">serve</code> 拒绝缺失或不匹配的 token。</p>

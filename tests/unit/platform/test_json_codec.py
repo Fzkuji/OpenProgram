@@ -7,6 +7,7 @@ import datetime
 import enum
 import json
 import math
+import os
 import re
 import time
 from pathlib import Path
@@ -218,12 +219,14 @@ def test_a_conversation_is_written_without_the_standard_module(monkeypatch) -> N
 def test_writing_a_conversation_takes_half_the_processor_time_of_the_standard_module_or_less() -> None:
     """A fifth where it was measured; the limit leaves room for a loaded computer."""
     value = _conversation(1)
+    rounds = 25 if os.name == "nt" else 1   # Windows counts processor time in steps of 16 ms.
 
     def least(write) -> float:
         times = []
         for _ in range(7):
             began = time.thread_time()
-            write(value)
+            for _ in range(rounds):
+                write(value)
             times.append(time.thread_time() - began)
         return min(times)
 

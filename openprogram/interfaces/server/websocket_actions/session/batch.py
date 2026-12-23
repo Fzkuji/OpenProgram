@@ -472,7 +472,7 @@ async def run_auto_archive_once() -> list[str]:
     db = default_db()
 
     def _pick() -> list[str]:
-        rows = db.list_sessions(limit=100_000, include_archived=False)
+        rows = db.list_sessions(limit=100_000, include_archived=False, with_record=True)
         eligible, _ = select_stale_candidates(
             rows,
             cutoff_ts=cutoff_ts,

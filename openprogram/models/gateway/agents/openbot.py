@@ -63,6 +63,8 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.state.files.text_encoding import read_text
+
 from .base import Agent, App, Members, Wiring, Write
 from .model_rows import listed, listed_field
 from .opencode_format import PROVIDER_ID, config_home, unreadable
@@ -119,7 +121,7 @@ def _current(path: Path) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """The file as it is and OpenProgram's entry in it; one OpenBot wouldn't
     read is left alone."""
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_text(path)
     except FileNotFoundError:
         return {}, None
     except OSError as exc:

@@ -293,7 +293,7 @@ def register(app):
     @app.get("/api/sessions/{session_id}/branches/tokens")
     async def get_branches_tokens(session_id: str, request: Request):
         """Lightweight token summary for every branch tip in this session."""
-        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
         return await _conversation_read(session_id, _branches_tokens, session_id, counting=True)
@@ -338,7 +338,7 @@ def register(app):
                                  head_id: str | None = None,
                                  model: str | None = None,
                                  provider: str | None = None):
-        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
         return await _conversation_read(
@@ -384,7 +384,7 @@ def register(app):
     @app.get("/api/sessions/{session_id}/context-range")
     async def get_context_range(session_id: str, request: Request, head_id: str | None = None):
         """Node ids the next chat message's LLM call will carry as context."""
-        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
         return await _conversation_read(session_id, _context_range, session_id, head_id, counting=True)
@@ -480,7 +480,7 @@ def register(app):
         ``window`` / ``basis`` triple on top of it is the same record the
         composer ring reads, so panel and ring never disagree.
         """
-        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
         read = (lambda: _figures(_session_context(session_id, head_id))) if figures else (lambda: _session_context(session_id, head_id))
@@ -573,7 +573,7 @@ def register(app):
     @app.get("/api/sessions/{session_id}/dag")
     async def get_session_dag(session_id: str, request: Request):
         """Full session session DAG as a TNode tree (step 8)."""
-        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
         from openprogram.runtime.execution.projections.dag import build_session_dag

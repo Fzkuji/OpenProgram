@@ -15,6 +15,7 @@ import pytest
 from openprogram.runtime.conversation.rewinds.revert import reapply_turn, revert_turn
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+from openprogram.state.store.snapshot.checkpoint import store as checkpoint_store
 
 
 @pytest.fixture
@@ -356,7 +357,7 @@ def test_external_open_fd_write_after_guard_validation_is_preserved(
     target = tmp_path / "race-open.py"
     target.write_text("before\n", encoding="utf-8")
     _record_mutation(store_with_session, session_id, turn_id, target, "after\n")
-    original_link = os.link
+    publish = checkpoint_store.publish_new_file
     injected = {"value": False}
 
     def inject_guard_write(source, destination, *args, **kwargs):
@@ -365,9 +366,9 @@ def test_external_open_fd_write_after_guard_validation_is_preserved(
             assert len(guards) == 1
             guards[0].write_text("external-open-fd\n", encoding="utf-8")
             injected["value"] = True
-        return original_link(source, destination, *args, **kwargs)
+        return publish(source, destination, *args, **kwargs)
 
-    monkeypatch.setattr(os, "link", inject_guard_write)
+    monkeypatch.setattr(checkpoint_store, "publish_new_file", inject_guard_write)
 
     result = revert_turn(session_id, turn_id)
 

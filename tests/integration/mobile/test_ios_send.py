@@ -9,6 +9,7 @@ The app itself is not built here.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -44,9 +45,23 @@ BACKEND = ROOT / "apps/mobile/ios/OpenProgram/Backend"
 CLOSE = object()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def client_binary(tmp_path_factory) -> Path:
-    out = tmp_path_factory.mktemp("ios-client")
+    """The client, built once for all processes of a run: the compiler takes ten seconds and every core."""
+    run = tmp_path_factory.getbasetemp()
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        run = run.parent
+    out = run / "ios-client"
+    with open(run / "ios-client.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (out / "client").exists():
+            shutil.rmtree(out, ignore_errors=True)
+            out.mkdir()
+            _build_client(out)
+    return out / "client"
+
+
+def _build_client(out: Path) -> None:
     # The reader of the Worker's attachment markers, without the rest of a
     # file that builds Telegram's media objects.
     media = (BACKEND / "TelegramMedia.swift").read_text(encoding="utf-8")
@@ -75,11 +90,11 @@ extension ComputerConnection {
         [*compiler, "-I", ".", "-L", ".", "-lTelegramApi", str(HERE / "main.swift"), str(HERE / "StandIns.swift"),
          "TelegramMarkers.swift", "TelegramWaitItem.swift", "ComputerConnection.swift",
          *(str(BACKEND / f"{name}.swift") for name in (
-             "TelegramWorld", "TelegramToolResults", "TelegramIdentity", "Wire.generated")), "-o", "client"],
+             "TelegramWorld", "TelegramToolResults", "TelegramIdentity", "Wire.generated")), "-o", "client.new"],
     ):
         built = subprocess.run(command, cwd=out, capture_output=True, text=True, timeout=110)
         assert built.returncode == 0, built.stderr
-    return out / "client"
+    (out / "client.new").rename(out / "client")
 
 
 UNDECIDED = {"run_active": False, "restart_undecided": True}
@@ -211,7 +226,7 @@ class Worker:
 
 class Phone:
     def __init__(self, binary: Path, origin: str | list[str], home: Path, heartbeat: float | None = None,
-                 restart_hold: str | None = None) -> None:
+                 restart_hold: str | None = None, speed: float | None = None) -> None:
         self.events: list[dict] = []
         self._lines: queue.Queue = queue.Queue()
         self._process = subprocess.Popen(
@@ -219,7 +234,8 @@ class Phone:
             text=True, env={
                 **os.environ, "CFFIXED_USER_HOME": str(home), "NO_PROXY": "*",
                 **({"HEARTBEAT_SECONDS": str(heartbeat)} if heartbeat else {}),
-                **({"RESTART_HOLD_SECONDS": restart_hold} if restart_hold else {})})
+                **({"RESTART_HOLD_SECONDS": restart_hold} if restart_hold else {}),
+                **({"CLOCK_SPEED": str(speed)} if speed else {})})
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
@@ -267,10 +283,10 @@ def connect(client_binary, tmp_path):
     open_things: list = []
 
     def start(answer, chat: str = "c", heartbeat: float | None = None,
-              restart_hold: str | None = None, **worker) -> tuple[Phone, Worker]:
+              restart_hold: str | None = None, speed: float | None = None, **worker) -> tuple[Phone, Worker]:
         server = Worker(answer, **worker)
         open_things.append(server)
-        phone = Phone(client_binary, server.origin, tmp_path, heartbeat, restart_hold)
+        phone = Phone(client_binary, server.origin, tmp_path, heartbeat, restart_hold, speed)
         open_things.insert(0, phone)
         phone.until("ready")
         phone.do("read", chat=chat)
@@ -608,13 +624,13 @@ def test_messages_end_when_the_phone_moves_to_another_computer(connect, reached)
     phone.until("alert")
 
 
-@pytest.mark.slow
 def test_an_answer_may_take_longer_than_thirty_seconds(connect):
+    """33 seconds by the clock of the app, whose timers and limits run ten times as fast here."""
     async def late(cmd):
-        await asyncio.sleep(33)
+        await asyncio.sleep(3.3)
         return [ack(cmd)]
 
-    phone, server = connect(lambda cmd, number: late(cmd))
+    phone, server = connect(lambda cmd, number: late(cmd), speed=10)
     phone.do("send", chat="c", text="hello", **{"as": "m"})
     phone.until("sent", timeout=100, taken=True)
     assert len(set(ids(server))) == 1
@@ -674,7 +690,7 @@ def test_an_address_found_while_the_old_socket_is_open_is_used_next(connect, sil
 
 def test_a_file_on_its_way_does_not_hold_the_socket_of_a_network_left_behind(connect):
     """The time a slow upload may take is for a connection that still works."""
-    phone, home = connect(lambda cmd, number: [ack(cmd)])
+    phone, home = connect(lambda cmd, number: [ack(cmd)], speed=5)
     away = Worker(lambda cmd, number: [ack(cmd)])
     try:
         home.reading(False)
@@ -740,13 +756,13 @@ def restarted_with_a_queue(connect, run: dict | None, **options):
 
 
 def test_a_queued_message_does_not_replace_a_turn_the_restart_continues(connect):
-    phone, server = restarted_with_a_queue(connect, UNDECIDED)
-    time.sleep(2.5)
+    phone, server = restarted_with_a_queue(connect, UNDECIDED, speed=5)
+    time.sleep(0.5)  # 2.5 seconds for the app
     assert phone.shown()["waiting"] == 1
 
     server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 1}}
     server.push(server.run_state())
-    time.sleep(2.5)
+    time.sleep(0.5)
     assert phone.shown()["waiting"] == 1 and len(server.chats) == 1
 
     server.run = {"run_active": False}

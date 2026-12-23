@@ -10,6 +10,7 @@ import difflib
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -19,15 +20,21 @@ from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 import uuid
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import is_directory_link, replace_file, walk
 from openprogram.host.security.url_policy import URLPolicyError, resolve_all
-from openprogram.operations.mesh.remote_ops import _resolve_confined_path, _resolve_local_project_root
+from openprogram.operations.mesh.remote_ops import (
+    _refused_by_windows,
+    _resolve_confined_path,
+    _resolve_local_project_root,
+)
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.paths import get_state_dir
 from openprogram.host._platform.lean_imports import on_use
 
 # Imported where first used: binding the Worker's port does not load an HTTP client.
 httpx = on_use("httpx")
+
+_log = logging.getLogger(__name__)
 
 _MAX_RECONCILE_CACHE_BYTES = 128 * 1024 * 1024  # 128 MiB cap per reconcile run
 _PAIR_LOCKS_GUARD = threading.Lock()
@@ -298,6 +305,19 @@ def should_ignore_watch_rel_path(rel_path: str) -> bool:
     return parts[-1].startswith(".sync_")
 
 
+def watched_rel_path(path: str | Path, root: str | Path) -> str:
+    """The part of *path* below the resolved folder *root* with ``/``, as sync paths are written; "" outside it."""
+    try:
+        resolved = Path(path).resolve()
+    except OSError:
+        resolved = Path(path)
+    try:
+        rel = resolved.relative_to(root).as_posix()
+    except ValueError:
+        return ""
+    return "" if rel == "." else rel
+
+
 def invalidate_merkle_stat_cache(path: str | Path | None = None) -> None:
     """Invalidate cached `(mtime_ns, ctime_ns, size, ino)` Merkle digest entries for *path* or all roots."""
     if path is None:
@@ -313,10 +333,7 @@ def invalidate_merkle_stat_cache(path: str | Path | None = None) -> None:
             if resolved_str == root_str:
                 fmap.clear()
                 continue
-            prefix = root_str.rstrip("/") + "/"
-            if resolved_str.startswith(prefix):
-                rel = resolved_str[len(prefix):]
-                fmap.pop(rel, None)
+            fmap.pop(watched_rel_path(resolved_str, root_str), None)
 
 
 def record_suppressed_sync_paths(
@@ -484,14 +501,12 @@ def compute_workspace_merkle(project_root: Path, *, project_id: str = "default")
     from openprogram.state.code_index import load_ignore_matcher
 
     ignore_fn = load_ignore_matcher(root)
-    for cur_dir, dirnames, filenames in os.walk(root, followlinks=False):
+    for cur_dir, dirnames, filenames in walk(root):
         kept_dirs: list[str] = []
         for d in sorted(dirnames):
             if d in _SKIP_DIRS:
                 continue
             dp = Path(cur_dir, d)
-            if dp.is_symlink():
-                continue
             try:
                 d_rel = dp.relative_to(root).as_posix()
                 if ignore_fn(d_rel, True):
@@ -793,7 +808,7 @@ def read_or_materialize_peer_chunk(
                 if ent.byte_size <= _CDC_THRESHOLD_BYTES:
                     continue
                 try:
-                    tpath = _resolve_confined_path(root, rel)
+                    tpath = _sync_path(root, rel)
                     if not tpath.is_file() or tpath.is_symlink():
                         continue
                     store_file_content_cas(tpath.read_bytes(), store=store, state_dir=state_dir, project_id=pid)
@@ -803,7 +818,7 @@ def read_or_materialize_peer_chunk(
                     continue
             continue
         try:
-            target = _resolve_confined_path(root, match_rel)
+            target = _sync_path(root, match_rel)
             if not target.is_file() or target.is_symlink():
                 continue
             raw = target.read_bytes()
@@ -816,8 +831,52 @@ def read_or_materialize_peer_chunk(
     raise FileNotFoundError(f"chunk not found: {ch}")
 
 
+def _sync_path(root: Path, rel_path: str, *, allow_missing_leaf: bool = False) -> Path:
+    """The file a snapshot names ``rel_path``, with every space of that name."""
+    return _resolve_confined_path(root, rel_path, allow_missing_leaf=allow_missing_leaf, exact=True)
+
+
+def _refused_name(rel_path: str) -> str | None:
+    """Why this computer cannot hold the file a peer names ``rel_path``, or ``None``."""
+    if os.name == "nt" and "\\" in rel_path:
+        return f"Windows does not allow the file name {rel_path!r}"
+    return _refused_by_windows(rel_path)
+
+
+def _held_under_another_name(
+    root: Path, rel_path: str, deletes: set[str], synced: Callable[[], set[str]],
+) -> str | None:
+    """Why writing ``rel_path`` would replace a file with a different name, or ``None``.
+
+    Windows opens ``readme.md`` for ``README.md`` and ``Docs`` for ``docs``. A
+    file or folder whose files the same step deletes (``deletes``) is being
+    renamed; a folder gets its new name here, a file gets it from the write.
+    ``synced`` answers the files of the workspace: one that no sync knows, such
+    as an ignored one, goes along with its folder.
+    """
+    _sync_path(root, rel_path, allow_missing_leaf=True)  # Refuses a path that leads out of the folder.
+    if os.name != "nt":
+        return None
+    cur, parts = root, Path(rel_path).parts
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        if not cur.exists() or cur.is_symlink() or is_directory_link(cur):
+            return None
+        on_disk = cur.with_name(Path(os.path.realpath(cur)).name)
+        if on_disk.name == part:
+            continue
+        kept = on_disk.relative_to(root).as_posix()
+        is_folder = idx < len(parts) - 1 and cur.is_dir()
+        files = [name for name in synced() if name.startswith(kept + "/")] if is_folder else [kept]
+        if not deletes.issuperset(files):
+            return f"Windows cannot hold {rel_path!r} beside {kept!r}, which has the same name to it"
+        if is_folder:
+            os.rename(on_disk, cur)
+    return None
+
+
 def _write_confined_bytes(project_root: Path, rel_path: str, data: bytes) -> Path:
-    target = _resolve_confined_path(project_root, rel_path, allow_missing_leaf=True)
+    target = _sync_path(project_root, rel_path, allow_missing_leaf=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".sync_{target.name}_{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_bytes(data)
@@ -834,6 +893,49 @@ def _conflict_copy_rel(rel_path: str, peer_node_id: str, lamport_ts: int) -> str
 
 def _base_manifest_key(pair_id: str) -> str:
     return f"pair_base:{pair_id}"
+
+
+_REFUSED_NAMESPACE = "mesh_sync_refused"
+
+
+def refused_sync_files(store: MeshStateStore) -> dict[str, dict[str, str]]:
+    """By pair id, the files one of the two computers cannot hold: ``{path: reason}``.
+
+    They are on one computer only and belong to no baseline, so their absence
+    on the other one never reads as a deletion.
+    """
+    return {
+        entry.key.removeprefix("pair_refused:"): dict(entry.value)
+        for entry in store.list_crdt(namespace=_REFUSED_NAMESPACE)
+        if isinstance(entry.value, dict)
+    }
+
+
+def _record_refused_files(store: MeshStateStore, pair_id: str, refused: Mapping[str, str]) -> None:
+    if refused_sync_files(store).get(pair_id, {}) == dict(refused):
+        return
+    store.put_crdt(_REFUSED_NAMESPACE, f"pair_refused:{pair_id}", dict(refused))
+    for rel, reason in refused.items():
+        _log.warning("workspace sync %s leaves out %r: %s", pair_id, rel, reason)
+
+
+def _json_answer(resp: Any) -> Any:
+    return resp.json() if resp.content and "json" in (resp.headers.get("content-type") or "") else {}
+
+
+def _refused_by_peer(answer: Any, sent: Sequence[str]) -> dict[str, str]:
+    """The files of ``sent`` that a peer's answer to /sync/apply names as refused."""
+    applied = answer.get("applied") if isinstance(answer, dict) else None
+    refused = applied.get("refused") if isinstance(applied, dict) else None
+    if not isinstance(refused, dict):
+        return {}
+    return {rel: str(refused[rel])[:500] for rel in sent if rel in refused}
+
+
+def _synced_status(conflict_count: int, refused: Mapping[str, str]) -> str:
+    if conflict_count > 0:
+        return "conflict"
+    return "incomplete" if refused else "synced"
 
 
 def _resolve_apply_item_bytes(
@@ -874,12 +976,22 @@ def apply_remote_sync_items(
     project_id: str | None = None,
     enforce_leases: bool = True,
     fencing_tokens: Mapping[str, int] | None = None,
+    reports_refused: bool = False,
 ) -> dict[str, Any]:
-    """Confined atomic apply of pulled files, deletions, and deterministic conflict copies."""
+    """Confined atomic apply of pulled files, deletions, and deterministic conflict copies.
+
+    A file this computer cannot hold is left out and named in ``refused`` with
+    the reason. The computer that sent it must keep it out of its baseline: it
+    would read the missing file as a deletion and delete its own. A sender
+    that does not say it does (``reports_refused``) gets a ``PermissionError``.
+    """
     applied_writes: list[str] = []
     applied_deletes: list[str] = []
     conflict_files: list[str] = []
     lease_deferred: list[str] = []
+    refused: dict[str, str] = {}
+    going = {str(rel) for rel in deletes}
+    at_start: set[str] | None = None
     any_mutated = False
     hub = None
     if project_id and enforce_leases:
@@ -887,11 +999,27 @@ def apply_remote_sync_items(
 
         hub = get_mesh_continuity_hub()
     tok_map = dict(fencing_tokens or {})
+
+    def _synced() -> set[str]:
+        nonlocal at_start
+        if at_start is None:
+            at_start = set(compute_workspace_merkle(project_root, project_id=project_id or "default").files)
+        return at_start.union(applied_writes, conflict_files)
+
+    def _refuse(rel: str) -> bool:
+        reason = _refused_name(rel) or _held_under_another_name(project_root, rel, going, _synced)
+        if reason is None:
+            return False
+        if not reports_refused:
+            raise PermissionError(reason)
+        refused[rel] = reason
+        return True
+
     try:
         for item in writes:
-            rel = str(item.get("rel_path") or "").strip()
+            rel = str(item.get("rel_path") or "")
             ch = str(item.get("sha256") or "").strip().lower()
-            if not rel or not ch:
+            if not rel.strip() or not ch or _refuse(rel):
                 continue
             _, data = _resolve_apply_item_bytes(item, state_dir=state_dir)
             if hub is not None and project_id:
@@ -915,9 +1043,9 @@ def apply_remote_sync_items(
             applied_writes.append(rel)
 
         for item in conflicts:
-            rel = str(item.get("rel_path") or "").strip()
+            rel = str(item.get("rel_path") or "")
             ch = str(item.get("sha256") or "").strip().lower()
-            if not rel or not ch:
+            if not rel.strip() or not ch or _refuse(rel):
                 continue
             _, data = _resolve_apply_item_bytes(item, state_dir=state_dir)
             conflict_rel = _conflict_copy_rel(rel, peer_node_id, lamport_ts)
@@ -926,8 +1054,11 @@ def apply_remote_sync_items(
             _write_confined_bytes(project_root, conflict_rel, data)
             conflict_files.append(conflict_rel)
 
+        written = {rel.casefold(): rel for rel in applied_writes}
         for rel in deletes:
             rel_s = str(rel)
+            if _refused_name(rel_s):
+                continue
             if hub is not None and project_id:
                 allowed, _conflict = hub.check_resource_write_allowed(
                     project_id,
@@ -938,8 +1069,13 @@ def apply_remote_sync_items(
                 if not allowed:
                     lease_deferred.append(rel_s)
                     continue
-            target = _resolve_confined_path(project_root, rel_s, allow_missing_leaf=True)
+            target = _sync_path(project_root, rel_s, allow_missing_leaf=True)
             if target.exists() and target.is_file() and not target.is_symlink():
+                renamed = written.get(rel_s.casefold(), rel_s)
+                if renamed != rel_s and target.samefile(_sync_path(project_root, renamed)):
+                    # A new case of the same name: the write replaced the file.
+                    applied_deletes.append(rel_s)
+                    continue
                 record_suppressed_sync_paths(project_root, [rel_s])
                 any_mutated = True
                 target.unlink()
@@ -953,7 +1089,17 @@ def apply_remote_sync_items(
         "deletes": applied_deletes,
         "conflict_copies": conflict_files,
         "lease_deferred": lease_deferred,
+        "refused": refused,
     }
+
+
+def _leave_out_refused(rem_files: dict[str, str], base_files: dict[str, str], local_files: Mapping[str, Any]) -> dict[str, str]:
+    """Take the files this computer cannot hold out of both mappings, and return them with the reason."""
+    refused = {rel: reason for rel in rem_files if rel not in local_files and (reason := _refused_name(rel))}
+    for rel in refused:
+        rem_files.pop(rel)
+        base_files.pop(rel, None)
+    return refused
 
 
 def reconcile_local_pair(
@@ -994,6 +1140,7 @@ def reconcile_local_pair(
         None,
     )
     base_files: dict[str, str] = dict(base_entry.value) if base_entry and isinstance(base_entry.value, dict) else {}
+    refused = _leave_out_refused(rem_files, base_files, local_snap.files)
     raw_delta = diff_snapshots(
         {k: v.sha256 for k, v in local_snap.files.items()},
         rem_files,
@@ -1077,7 +1224,11 @@ def reconcile_local_pair(
         conflicts=conflict_writes,
         state_dir=state_dir,
         project_id=proj_id,
+        reports_refused=True,
     )
+    if mode == "push_only":
+        refused = {}
+    refused.update(local_res["refused"])
 
     remote_applied: dict[str, Any] = {"writes": [], "deletes": [], "conflict_copies": []}
     if remote_root is not None and mode in {"bidirectional", "push_only"}:
@@ -1111,18 +1262,21 @@ def reconcile_local_pair(
             deletes=list(delta.delete_remote_paths) if mode == "bidirectional" else [],
             conflicts=rem_conflicts,
             state_dir=state_dir,
+            reports_refused=True,
         )
+        refused.update(remote_applied["refused"])
 
     final_local = compute_workspace_merkle(local_root, project_id=proj_id)
     if not defer_base_commit:
-        new_base = {k: v.sha256 for k, v in final_local.files.items()}
+        _record_refused_files(store, pair_id, refused)
+        new_base = {k: v.sha256 for k, v in final_local.files.items() if k not in refused}
         if not delta.conflict_paths:
             store.put_crdt("mesh_sync_base", _base_manifest_key(pair_id), new_base)
         updated = store.update_sync_pair_state(
             pair_id,
             merkle_root_hash=final_local.merkle_root,
             last_synced_lamport=lamport,
-            status="conflict" if delta.conflict_paths else "synced",
+            status=_synced_status(len(delta.conflict_paths), refused),
             conflict_count=len(delta.conflict_paths),
         )
     else:
@@ -1133,16 +1287,20 @@ def reconcile_local_pair(
             status="pending_remote",
             conflict_count=len(delta.conflict_paths),
         )
+    done = delta.to_dict()
+    for paths in ("push_paths", "pull_paths"):
+        done[paths] = [p for p in done[paths] if p not in refused]
     event = {
         "type": "sync.reconciled",
         "pair_id": pair_id,
         "project_id": proj_id,
         "peer_node_id": peer_nid,
         "merkle_root": final_local.merkle_root,
-        "delta": delta.to_dict(),
+        "delta": done,
         "auto_merged_paths": list(auto_merged_paths),
         "local_applied": local_res,
         "remote_applied": remote_applied,
+        "refused_files": refused,
         "lamport_ts": lamport,
         "ts": time.time(),
     }
@@ -1159,17 +1317,23 @@ def commit_sync_pair_base(
     project_id: str,
     lamport: int,
     conflict_count: int = 0,
+    refused: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Persist baseline Merkle manifest only after remote peer /sync/apply succeeds."""
+    """Persist baseline Merkle manifest only after remote peer /sync/apply succeeds.
+
+    ``refused`` names the files one of the two computers cannot hold.
+    """
+    refused = refused or {}
+    _record_refused_files(store, pair_id, refused)
     final_local = compute_workspace_merkle(local_root, project_id=project_id)
     if conflict_count == 0:
-        new_base = {k: v.sha256 for k, v in final_local.files.items()}
+        new_base = {k: v.sha256 for k, v in final_local.files.items() if k not in refused}
         store.put_crdt("mesh_sync_base", _base_manifest_key(pair_id), new_base)
     updated = store.update_sync_pair_state(
         pair_id,
         merkle_root_hash=final_local.merkle_root,
         last_synced_lamport=lamport,
-        status="conflict" if conflict_count > 0 else "synced",
+        status=_synced_status(conflict_count, refused),
         conflict_count=conflict_count,
     )
     _publish_sync_event({
@@ -1178,6 +1342,7 @@ def commit_sync_pair_base(
         "project_id": project_id,
         "merkle_root": final_local.merkle_root,
         "conflict_count": conflict_count,
+        "refused_files": dict(refused),
         "ts": time.time(),
     })
     return updated
@@ -1202,7 +1367,7 @@ def list_sync_conflicts(
     conflicts: list[dict[str, Any]] = []
     if not root_res.is_dir():
         return conflicts
-    for cur, dirs, files in os.walk(root_res):
+    for cur, dirs, files in walk(root_res):
         dirs[:] = sorted(d for d in dirs if d not in {".git", "__pycache__", "node_modules", ".venv"})
         for fname in sorted(files):
             m = _CONFLICT_FILE_RE.match(fname)
@@ -1253,8 +1418,8 @@ def diff_sync_conflict(
     if not all_c:
         raise FileNotFoundError(f"no conflict copy found for {rel_path!r}")
     chosen = sorted(all_c, key=lambda x: int(x["lamport_ts"]), reverse=True)[0]
-    conf_path = _resolve_confined_path(local_root, chosen["conflict_rel"], allow_missing_leaf=False)
-    local_path = _resolve_confined_path(local_root, rel_path, allow_missing_leaf=True)
+    conf_path = _sync_path(local_root, chosen["conflict_rel"], allow_missing_leaf=False)
+    local_path = _sync_path(local_root, rel_path, allow_missing_leaf=True)
     conf_bytes = conf_path.read_bytes()[:2_097_152]
     local_bytes = local_path.read_bytes()[:2_097_152] if local_path.is_file() else b""
     local_txt = local_bytes.decode("utf-8", errors="replace")
@@ -1288,7 +1453,10 @@ def resolve_sync_conflict(
     conflict_rel: str | None = None,
     custom_content: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve a conflicted file (``accept_local``, ``accept_remote``, or ``custom``) and update base."""
+    """Resolve a conflicted file (``accept_local``, ``accept_remote``, or ``custom``).
+
+    The next sync sends the chosen content to the peer.
+    """
     pair = store.get_sync_pair(pair_id)
     if pair is None:
         raise KeyError(f"unknown sync pair: {pair_id}")
@@ -1304,7 +1472,7 @@ def resolve_sync_conflict(
     if not all_c:
         raise FileNotFoundError(f"no conflict copy found for {rel_path!r}")
     target_conf = sorted(all_c, key=lambda x: int(x["lamport_ts"]), reverse=True)[0]
-    conf_path = _resolve_confined_path(local_root, target_conf["conflict_rel"], allow_missing_leaf=False)
+    conf_path = _sync_path(local_root, target_conf["conflict_rel"], allow_missing_leaf=False)
 
     if mode == "accept_remote":
         chosen_bytes = conf_path.read_bytes()
@@ -1317,7 +1485,7 @@ def resolve_sync_conflict(
 
     removed_copies: list[str] = []
     for c_item in all_c:
-        c_p = _resolve_confined_path(local_root, c_item["conflict_rel"], allow_missing_leaf=True)
+        c_p = _sync_path(local_root, c_item["conflict_rel"], allow_missing_leaf=True)
         if c_p.is_file() and not c_p.is_symlink():
             record_suppressed_sync_paths(local_root, [c_item["conflict_rel"]])
             c_p.unlink()
@@ -1325,15 +1493,29 @@ def resolve_sync_conflict(
     invalidate_merkle_stat_cache(local_root)
 
     remaining = list_sync_conflicts(store, pair_id, local_root=local_root)
-    lamport = store.bump_lamport_clock()
-    commit_sync_pair_base(
-        store,
+    # The peer still holds the version of the conflict copy. With that version as
+    # the baseline of this one file, the next sync sends the chosen content; no
+    # other file is taken as synced.
+    key = _base_manifest_key(pair_id)
+    base = next((e.value for e in store.list_crdt(namespace="mesh_sync_base") if e.key == key), None)
+    base = dict(base) if isinstance(base, dict) else {}
+    store.put_crdt("mesh_sync_base", key, {**base, rel_path: target_conf["conflict_sha256"]})
+    project_id = str(pair["local_project_id"])
+    merkle_root = compute_workspace_merkle(local_root, project_id=project_id).merkle_root
+    store.update_sync_pair_state(
         pair_id,
-        local_root=local_root,
-        project_id=str(pair["local_project_id"]),
-        lamport=lamport,
+        merkle_root_hash=merkle_root,
+        status="conflict" if remaining else "pending_remote",
         conflict_count=len(remaining),
     )
+    _publish_sync_event({
+        "type": "sync.reconciled",
+        "pair_id": pair_id,
+        "project_id": project_id,
+        "merkle_root": merkle_root,
+        "conflict_count": len(remaining),
+        "ts": time.time(),
+    })
     return {
         "pair_id": pair_id,
         "rel_path": rel_path,
@@ -1429,7 +1611,7 @@ def build_snapshot_with_cdc(
         if not isinstance(meta, dict):
             continue
         try:
-            tpath = _resolve_confined_path(root, rel)
+            tpath = _sync_path(root, rel)
             if not tpath.is_file() or tpath.is_symlink():
                 continue
             cas_info = store_file_content_cas(
@@ -1699,6 +1881,7 @@ async def _push_apply_via_relay_rpc(
                     for rel, sha, raw in raw_conflicts
                 ],
                 "lamport_ts": lamport_ts,
+                "reports_refused": True,
             },
             timeout_s=timeout_s,
         )
@@ -1796,6 +1979,7 @@ async def _push_apply_via_relay_rpc(
             "deletes": deletes,
             "conflicts": [_to_apply_item(d) for d in conf_desc],
             "lamport_ts": lamport_ts,
+            "reports_refused": True,
         },
         timeout_s=timeout_s,
     )
@@ -1820,7 +2004,7 @@ async def _reconcile_sync_pair_remote_locked(
             try:
                 async with coord._make_client(route, token=peer.outbound_token, timeout_s=timeout_s) as cli:
                     resp = await cli.request(method, path, json=body)
-                data = resp.json() if resp.content and "json" in (resp.headers.get("content-type") or "") else {}
+                data = _json_answer(resp)
                 return int(resp.status_code), (data if isinstance(data, dict) else {})
             except httpx.HTTPError:
                 if relay_rpc is None:
@@ -1867,7 +2051,10 @@ async def _reconcile_sync_pair_remote_locked(
     base_entries = await asyncio.to_thread(st.list_crdt, namespace="mesh_sync_base")
     base_entry = next((e for e in base_entries if e.key == _base_manifest_key(pair_id)), None)
     base_files = dict(base_entry.value) if base_entry and isinstance(base_entry.value, dict) else {}
-    pre_delta = diff_snapshots({k: v.sha256 for k, v in local_snap.files.items()}, rem_hashes, base_files)
+    # reconcile_local_pair below reads the unfiltered list and reports what it leaves out.
+    held_files = dict(rem_hashes)
+    _leave_out_refused(held_files, base_files, local_snap.files)
+    pre_delta = diff_snapshots({k: v.sha256 for k, v in local_snap.files.items()}, held_files, base_files)
 
     raw_cache_hashes: dict[str, str] = {}
     total_cached_bytes = 0
@@ -1938,6 +2125,7 @@ async def _reconcile_sync_pair_remote_locked(
         remote_deletes = list(delta["delete_remote_paths"]) if mode == "bidirectional" else []
 
         apply_code = 0
+        apply_answer: Any = {}
         if route:
             total_push_raw = sum(len(b) for _, _, b in (*raw_writes, *raw_conflicts))
             has_large = any(len(b) > _MAX_SINGLE_CHUNK_BYTES for _, _, b in (*raw_writes, *raw_conflicts))
@@ -1970,9 +2158,11 @@ async def _reconcile_sync_pair_remote_locked(
                                 "deletes": remote_deletes,
                                 "conflicts": push_conflicts,
                                 "lamport_ts": report["lamport_ts"],
+                                "reports_refused": True,
                             },
                         )
                         apply_code = int(resp.status_code)
+                        apply_answer = _json_answer(resp)
                     else:
                         write_desc, write_chunks = _prepare_cdc_push_plan(raw_writes)
                         conf_desc, conf_chunks = _prepare_cdc_push_plan(raw_conflicts)
@@ -2061,9 +2251,11 @@ async def _reconcile_sync_pair_remote_locked(
                                 "deletes": remote_deletes,
                                 "conflicts": [_to_http_item(d) for d in conf_desc],
                                 "lamport_ts": report["lamport_ts"],
+                                "reports_refused": True,
                             },
                         )
                         apply_code = int(resp.status_code)
+                        apply_answer = _json_answer(resp)
             except (httpx.HTTPError, MeshSyncError):
                 if relay_rpc is None:
                     raise MeshSyncError("peer_unreachable", status_code=502)
@@ -2071,7 +2263,7 @@ async def _reconcile_sync_pair_remote_locked(
         if apply_code == 0:
             if relay_rpc is None:
                 raise MeshSyncError("peer_unreachable", status_code=502)
-            apply_code, _ = await _push_apply_via_relay_rpc(
+            apply_code, apply_answer = await _push_apply_via_relay_rpc(
                 relay_rpc,
                 peer_nid,
                 project_id=pid,
@@ -2083,6 +2275,9 @@ async def _reconcile_sync_pair_remote_locked(
             )
         if apply_code != 200:
             raise MeshSyncError(f"remote_sync_apply_failed ({apply_code})", status_code=502)
+        refused = _refused_by_peer(apply_answer, [p for p, _, _ in (*raw_writes, *raw_conflicts)])
+        delta["push_paths"] = [p for p in delta["push_paths"] if p not in refused]
+        refused = report["refused_files"] = {**report["refused_files"], **refused}
         committed_pair = await asyncio.to_thread(
             commit_sync_pair_base,
             st,
@@ -2091,6 +2286,7 @@ async def _reconcile_sync_pair_remote_locked(
             project_id=pid,
             lamport=int(report["lamport_ts"]),
             conflict_count=len(delta["conflict_paths"]),
+            refused=refused,
         )
         if committed_pair is not None:
             report["pair"] = committed_pair
@@ -2151,6 +2347,7 @@ __all__ = [
     "reconcile_local_pair",
     "reconcile_sync_pair_remote",
     "record_suppressed_sync_paths",
+    "refused_sync_files",
     "resolve_sync_conflict",
     "should_ignore_watch_rel_path",
     "store_chunk",
@@ -2158,4 +2355,5 @@ __all__ = [
     "subscribe_sync_events",
     "sync_all_workspace_pairs",
     "unsubscribe_sync_events",
+    "watched_rel_path",
 ]

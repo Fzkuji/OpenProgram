@@ -158,6 +158,7 @@ def hibernate_driver_state(
                     [docker_bin, "checkpoint", "create", "--leave-running=false", container, criu_name],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8", errors="replace",
                     timeout=15.0,
                 )
                 criu_ok = proc.returncode == 0
@@ -222,10 +223,12 @@ def resume_driver_state(
                     [docker_bin, "start", "--checkpoint", str(criu_name), container],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8", errors="replace",
                     timeout=15.0,
                 )
                 if proc.returncode != 0:
-                    subprocess.run([docker_bin, "start", container], capture_output=True, text=True, timeout=10.0)
+                    subprocess.run([docker_bin, "start", container], capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=10.0)
             except (OSError, subprocess.SubprocessError):
                 _log.debug("docker CRIU restore failed for %s", container, exc_info=True)
 

@@ -58,6 +58,8 @@ interface SessionRow {
    *  ad-hoc chats) — drives the sidebar's "group by project" view. */
   project?: string | null;
   machine_id?: string | null;
+  /** Sent only for a conversation that could not be brought into the present form: why. */
+  not_converted?: string | null;
 }
 
 /** A conversation the user is looking at never shows the unread dot: its
@@ -120,6 +122,7 @@ function mergedRow(held: ConvSummary | undefined, c: SessionRow): ConvSummary {
   if (c.unread !== undefined) existing.unread = !!c.unread && !unreadOnScreen(c.id);
   if (c.sort_at !== undefined) existing.sort_at = c.sort_at || 0;
   if (c.sort_since !== undefined) existing.sort_since = c.sort_since || 0;
+  existing.not_converted = c.not_converted || undefined;
   if (c.project !== undefined) existing.project = c.project || "";
   if (c.machine_id !== undefined) existing.machine_id = c.machine_id || null;
   if (c.agent_id) existing.agent_id = c.agent_id;

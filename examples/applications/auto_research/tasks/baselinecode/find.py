@@ -72,7 +72,7 @@ def github(path: str, params: dict | None = None, raw: bool = False):
             cmd += ["-f", f"{k}={v}"]
         for attempt in range(2):
             try:
-                done = subprocess.run(cmd, capture_output=True, text=True, timeout=40)
+                done = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=40)
             except (OSError, subprocess.SubprocessError):
                 done = None
             if done is not None and done.returncode == 0:

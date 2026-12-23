@@ -1,8 +1,8 @@
 """What a Worker does while nobody uses it, in counts.
 
 The whole Worker runs in a process of its own with a new home, started as the
-product starts it. Once it rests, ten seconds are counted: each limit is far
-below what one loop that looks every second would add.
+product starts it. Ten seconds in a row are counted, the first in which it
+rests: each limit is far below what one loop that looks every second would add.
 """
 from __future__ import annotations
 
@@ -110,14 +110,16 @@ def test_a_worker_nobody_uses_rests(tmp_path):
         def wait_for_rest():
             # A page has loaded, so all that waits for one has begun.
             first_page.mark()
-            result = {}
-            for _ in range(7):
-                counts.clear()
-                where.clear()
-                sleep(seconds)
-                result = {"counts": {name: counts[name] for name in limits}, "where": dict(where.most_common(25))}
-                if all(counts[name] <= most for name, most in limits.items()):
-                    break
+            seen = [(counts.copy(), where.copy())]
+            for _ in range(7 * seconds):
+                sleep(1)
+                seen.append((counts.copy(), where.copy()))
+                if len(seen) > seconds:
+                    (then, there), (now, here) = seen[-seconds - 1], seen[-1]
+                    result = {"counts": {name: now[name] - then[name] for name in limits},
+                              "where": dict((here - there).most_common(25))}
+                    if all(result["counts"][name] <= most for name, most in limits.items()):
+                        break
             result["bound"] = bound
             result["mesh"] = [str(path) for path in Path.home().rglob("mesh_federation.db*")]
             print("IDLE " + json.dumps(result), flush=True)

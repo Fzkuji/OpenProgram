@@ -39,8 +39,21 @@ def _rows(auth: Path, provider: str) -> list[dict]:
     return json.loads((auth / provider / "credentials.json").read_text())["credentials"]
 
 
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
+def _owner_only(path: Path, mode: int) -> bool:
+    """POSIX mode bits; on Windows the ACL the parent folder hands down."""
+    if os.name != "nt":
+        return stat.S_IMODE(path.stat().st_mode) == mode
+    import ctypes
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    descriptor, needed = ctypes.create_string_buffer(4096), wintypes.DWORD()
+    dacl, dacl_protected = 4, 0x1000
+    if not security.GetFileSecurityW(str(path), dacl, descriptor, len(descriptor), ctypes.byref(needed)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    control, revision = wintypes.WORD(), wintypes.DWORD()
+    assert security.GetSecurityDescriptorControl(descriptor, ctypes.byref(control), ctypes.byref(revision))
+    return not control.value & dacl_protected
 
 
 @pytest.mark.parametrize("variable", [None, ENV_VALUE, "sk-openai-other-0009"])
@@ -256,24 +269,23 @@ def test_repair_marks_itself_done_when_folders_cannot_be_tightened(tmp_path, mon
 
 
 def test_a_lock_another_process_holds_is_not_removed(tmp_path):
-    import fcntl
-
+    from openprogram.host._platform import locking
     from openprogram.state.files.private import _private_file_lock, drop_unused_lock
 
     lock = tmp_path / "p" / "credentials.json.lock"
     lock.parent.mkdir()
     lock.write_text("")
     fd = os.open(lock, os.O_RDWR)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    locking.flock(fd, locking.LOCK_EX)
     try:
         assert not drop_unused_lock(lock, tmp_path / "p" / "credentials.json")
         assert lock.exists()
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        locking.flock(fd, locking.LOCK_UN)
         os.close(fd)
     assert drop_unused_lock(lock, tmp_path / "p" / "credentials.json")
     with _private_file_lock(tmp_path / "p" / "credentials.json", root=tmp_path):
-        assert _mode(lock) == 0o600, "a lock file is owner-only"
+        assert _owner_only(lock, 0o600), "a lock file is owner-only"
 
 
 def test_repair_frees_a_balance_carried_as_a_refused_key(tmp_path):
@@ -300,7 +312,7 @@ def test_repair_makes_folders_private_and_drops_lock_only_ones(tmp_path):
     os.chmod(auth / "openai", 0o755)
     co.repair(auth, state_root=tmp_path)
     assert not (auth / "stale-provider").exists()
-    assert _mode(auth) == 0o700 and _mode(auth / "openai") == 0o700
+    assert _owner_only(auth, 0o700) and _owner_only(auth / "openai", 0o700)
 
 
 def test_reading_a_provider_with_no_list_creates_nothing(tmp_path):
@@ -315,8 +327,8 @@ def test_a_new_list_lives_in_private_folders(tmp_path):
     store = AuthStore(root=tmp_path)
     store.add_credential(Credential(provider_id="openai", kind="api_key", source="cli",
                                     payload=CredentialData(kind="api_key", auth_value="sk-new-0001")))
-    assert _mode(store.base_dir()) == 0o700
-    assert _mode(store.base_dir() / "openai") == 0o700
+    assert _owner_only(store.base_dir(), 0o700)
+    assert _owner_only(store.base_dir() / "openai", 0o700)
 
 
 def test_a_row_is_named_by_its_label_email_variable_tail_or_sign_in():

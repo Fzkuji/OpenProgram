@@ -177,8 +177,8 @@ def _rebuild(layout: Layout) -> None:
         raise PointerError("the pointer is damaged and this installation has no tool to rebuild it")
     try:
         done = subprocess.run(
-            [sys.executable, "-I", "-B", str(tool), "--root", str(layout.root), "rebuild-pointer"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+            [sys.executable, "-I", "-B", "-X", "utf8", str(tool), "--root", str(layout.root), "rebuild-pointer"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=REBUILD_SECONDS, creationflags=no_window_creation_flags(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:

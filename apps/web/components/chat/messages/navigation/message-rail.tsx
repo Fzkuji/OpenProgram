@@ -36,6 +36,7 @@ import {
 } from "./message-rail-row";
 import { useTaskStore, type TaskSegment } from "@/lib/chat/transcript/task-blocks";
 import { revealTask } from "@/lib/chat/transcript/use-row-tasks";
+import { fileName } from "@/lib/files/prose-file-paths";
 import { useTranslation } from "@/lib/i18n";
 
 const BASE_W = 9; // 静息宽度 px
@@ -273,7 +274,7 @@ function PreviewCard({
           </div>
           {files.slice(0, 3).map((file) => (
             <span key={file.path} className="msg-rail-card-files-name">
-              {file.path.split("/").pop() || file.path}
+              {fileName(file.path)}
             </span>
           ))}
           {files.length > 3 ? (

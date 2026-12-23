@@ -28,6 +28,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response
 
+from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state import attachments as _attach
 
 #: Entries returned by one listing; a larger archive says it was cut.
@@ -57,7 +58,7 @@ def _target(path: str, session_id: str, project_id: str) -> Path:
         if resolved is None:
             raise HTTPException(status_code=403 if error == "path escapes project root" else 404,
                                 detail=error or "not found")
-        target = Path(resolved)
+        target = Path(filesystem_path(resolved))
     else:
         found = _attach.resolve_session_attachment(
             path, session_id or None, _attach.readable_roots(session_id or None),

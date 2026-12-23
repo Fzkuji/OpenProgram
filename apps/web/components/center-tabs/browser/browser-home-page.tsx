@@ -109,6 +109,25 @@ function ShortcutTile({ shortcut, onOpen }: { shortcut: Shortcut; onOpen(): void
   );
 }
 
+type ImportItem = "history" | "bookmarks" | "cookies";
+
+/** What to do about an import error, or its code when only the code is known. */
+function importErrorText(text: (en: string, zh: string) => string, code: string, browserName: string): string {
+  if (code === "source_browser_running") {
+    return text(
+      `close ${browserName} completely, then import again.`,
+      `请完全退出 ${browserName}，然后重新导入。`,
+    );
+  }
+  if (code === "cookies_protected") {
+    return text(
+      `${browserName} does not let other programs read its cookies. Sign in to your sites again here.`,
+      `${browserName} 不允许其他程序读取它的 Cookie。请在这里重新登录网站。`,
+    );
+  }
+  return code;
+}
+
 export function BrowserImportDialog({
   onDismiss,
   onImported,
@@ -160,7 +179,8 @@ export function BrowserImportDialog({
       if (!response.ok) {
         setResult(response.error === "import_cancelled"
           ? text("Import cancelled", "已取消导入")
-          : text(`Import failed: ${response.error ?? "unknown error"}`, `导入失败：${response.error ?? "未知错误"}`));
+          : text("Import failed: ", "导入失败：")
+            + importErrorText(text, response.error ?? text("unknown error", "未知错误"), browser.name));
         return;
       }
       const bookmarks = response.bookmarks ?? [];
@@ -168,10 +188,23 @@ export function BrowserImportDialog({
         bookmarks,
         response.source ? text(`Imported from ${response.source.label}`, `导入自 ${response.source.label}`) : undefined,
       );
-      setResult(text(
+      const failed = response.failed ?? {};
+      const failures = (Object.keys(failed) as ImportItem[]).map((item) => {
+        const label = item === "history"
+          ? text("History was not imported: ", "未导入历史：")
+          : item === "bookmarks"
+            ? text("Bookmarks were not imported: ", "未导入书签：")
+            : text("Cookies were not imported: ", "未导入 Cookie：");
+        return label + importErrorText(text, failed[item]!, browser.name);
+      });
+      // Importing again then takes only what is still missing.
+      if (failures.length > 0) {
+        setSelected({ history: "history" in failed, bookmarks: "bookmarks" in failed, cookies: "cookies" in failed });
+      }
+      setResult([text(
         `Imported ${response.history?.imported ?? 0} history entries, ${bookmarkCount} bookmarks, and ${response.cookies?.imported ?? 0} cookies.`,
         `已导入 ${response.history?.imported ?? 0} 条历史、${bookmarkCount} 个书签和 ${response.cookies?.imported ?? 0} 个 Cookie。`,
-      ));
+      ), ...failures].join(" "));
       markBrowserImportPromptFinished();
       onImported?.();
     } catch {

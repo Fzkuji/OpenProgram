@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import quote
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.state.files.text_encoding import read_text
 
 from ..workspace_layout import FLAT_RUN_LIMIT, TEMPORARY_PREFIX
 
@@ -415,7 +416,7 @@ def _compose(first: dict[str, str], then: dict[str, str]) -> dict[str, str]:
 def load_plan(path: str | Path) -> Any:
     """A plan file: JSON, either ``{from: to}`` or ``[{"from", "to"}]``,
     or ``{"moves": …}`` around one of those."""
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    payload = json.loads(read_text(path))
     if isinstance(payload, dict) and "moves" in payload:
         payload = payload["moves"]
     return payload

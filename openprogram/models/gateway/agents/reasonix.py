@@ -55,6 +55,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.state.files.text_encoding import read_text
+
 from .base import Agent, Field, Members, Pick, Wiring, Write, find_tool
 from .model_rows import PROVIDER_ID, efforts, images, max_tokens, name, prefixed, window
 
@@ -233,7 +235,7 @@ def own_models(doc: dict[str, Any]) -> list[str]:
 
 def env_text(env: Path) -> str:
     try:
-        return env.read_text(encoding="utf-8")
+        return read_text(env)
     except OSError:
         return ""
 
@@ -649,7 +651,8 @@ def native_cli(path: str) -> bool:
         detected = False
         if main == "reasonix/cmd/reasonix":
             try:
-                done = subprocess.run([resolved, "--version"], capture_output=True, text=True, timeout=2)
+                done = subprocess.run([resolved, "--version"], capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=2)
             except (OSError, subprocess.SubprocessError):
                 return False  # retry a failed probe; only a confirmed version is kept
             if done.returncode != 0:

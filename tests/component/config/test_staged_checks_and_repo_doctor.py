@@ -180,13 +180,12 @@ def test_pre_commit_hook_enforces_staged_checks_end_to_end(synthetic_repo: Path)
 @pytest.mark.timeout(900)
 def test_repo_doctor_publish_gate_and_json_report() -> None:
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
-    gate = subprocess.run(
-        [sys.executable, "-B", "-m", "scripts.checks.repo_doctor", "--publish-gate", "--json"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    gate_run, full_run = (subprocess.Popen(
+        [sys.executable, "-B", "-m", "scripts.checks.repo_doctor", *options, "--json"],
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) for options in (["--publish-gate"], []))
+    gate, full = (subprocess.CompletedProcess(run.args, 0, *run.communicate()) for run in (gate_run, full_run))
+    gate.returncode, full.returncode = gate_run.returncode, full_run.returncode
     assert gate.returncode == 0, gate.stdout + gate.stderr
     gate_data = json.loads(gate.stdout)
     assert gate_data["ok"] is True
@@ -199,13 +198,6 @@ def test_repo_doctor_publish_gate_and_json_report() -> None:
         "unit_test_layout",
     }
 
-    full = subprocess.run(
-        [sys.executable, "-B", "-m", "scripts.checks.repo_doctor", "--json"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
     assert full.returncode == 0, full.stdout + full.stderr
     report = json.loads(full.stdout)
     assert report["ok"] is True

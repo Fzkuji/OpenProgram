@@ -14,7 +14,9 @@ from pathlib import Path
 import shutil
 import stat
 
-from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, is_link_metadata, plain_path,
+)
 
 
 def _make_writable(path: str) -> None:
@@ -37,7 +39,7 @@ def remove_tree(path: Path | str) -> list[str]:
 
     An empty list means it is gone. A missing ``path`` is gone too.
     """
-    root = filesystem_path(path)
+    root = str(deep_directory(path))  # Files below it can lie past MAX_PATH where it does not.
     refused: list[str] = []
     retried: set[str] = set()
 
@@ -70,7 +72,7 @@ def remove_tree(path: Path | str) -> list[str]:
     except FileNotFoundError:
         return []
     except OSError:
-        return [root]
+        return [plain_path(root)]
     if is_link_metadata(info) or not stat.S_ISDIR(info.st_mode):
         try:
             os.unlink(root)
@@ -84,7 +86,7 @@ def remove_tree(path: Path | str) -> list[str]:
                  if not any(other.startswith(name + os.sep) for other in standing)]
     if not remaining and os.path.lexists(root):
         remaining.append(root)
-    return remaining
+    return [plain_path(name) for name in remaining]
 
 
 __all__ = ["remove_tree"]

@@ -54,12 +54,14 @@ openprogram programs install file:///path/to/Program-Name</code></pre>
 <p>The command clones into the Programs directory and records it; only recorded directories meeting the contract load.</p>
 <p>Your own checkout: install it, add it as a remote, then <code translate="no">git pull work main</code>. Pulled commits take effect on the next restart.</p>
 <pre translate="no" tabindex="0"><code>openprogram programs install file:///path/to/your/Program-Checkout
-cd ~/.openprogram/programs/Program-Checkout &amp;&amp; git remote add work /path/to/your/Program-Checkout</code></pre>
+cd ~/.openprogram/programs/Program-Checkout
+git remote add work /path/to/your/Program-Checkout</code></pre>
 </details>
 <details>
 <summary>Platform notes</summary>
 <ul>
 <li>CLI and server releases run on macOS and Linux, and on Windows x64 from v1.2.0, as does the Windows App. Sandboxed commands on Windows use optional WSL2 plus bubblewrap.</li>
+<li>On Windows a <code translate="no">file://</code> source names the drive with forward slashes: <code translate="no">file:///C:/path/to/Program-Name</code>.</li>
 <li>No symlinks are needed: the installer records a real checkout.</li>
 <li>A program can be platform-specific in its own code; check its README and dependencies.</li>
 <li>OpenProgram's tooling is UTF-8 and <code translate="no">os.path</code>-based; a program should be too.</li>
@@ -123,10 +125,12 @@ except ImportError:
     PROGRAM_ENTRIES = []</code></pre>
 <h3 id="test-locally-before-publishing">Test and publish</h3>
 <span id="publish"></span>
-<pre translate="no" tabindex="0"><code>cd /path/to/My-Harness &amp;&amp; git add -A &amp;&amp; git commit -m wip
+<pre translate="no" tabindex="0"><code>cd /path/to/My-Harness
+git add -A
+git commit -m wip
 openprogram programs install file:///path/to/My-Harness
 openprogram programs list             # lists My-Harness under Harnesses
-OPENPROGRAM_DEBUG_REGISTRY=1 openprogram programs list   # functions present?
+OPENPROGRAM_DEBUG_REGISTRY=1 openprogram programs list   # functions present? PowerShell: see above
 openprogram programs run my_tool -a text=hello           # smoke test
 openprogram programs uninstall My-Harness                # set it aside</code></pre>
 <ul>

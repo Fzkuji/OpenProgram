@@ -31,7 +31,8 @@ from tests.support.working_time import WorkingTime, clock
 TESTS = Path(__file__).resolve().parents[1]
 #: These stand between the tests and the originals and must reach the originals.
 _LEFT_OUT = {TESTS / "support" / name for name in (
-    "working_time.py", "patient_calls.py", "patient_tests.py", "host_guard.py", "loop_guard.py", "patched_imports.py")}
+    "working_time.py", "patient_calls.py", "patient_tests.py", "host_guard.py", "loop_guard.py", "patched_imports.py",
+    "around_tests.py", "files_on_demand.py")}
 
 # Calls ---------------------------------------------------------------------
 
@@ -281,13 +282,17 @@ def _end(item, settings, reason: str) -> None:
         return
     terminal = item.config.get_terminal_writer()
     try:
-        if hasattr(item.config, "workerinput"):  # the output of a worker of pytest-xdist goes nowhere, its errors to the run's
-            terminal = create_terminal_writer(item.config, sys.__stderr__)
         capture = item.config.pluginmanager.getplugin("capturemanager")
         texts = ("", "")
         if capture:
-            capture.suspend_global_capture(item)
+            capture.suspend(in_=True)
             texts = capture.read_global_capture()
+        if hasattr(item.config, "workerinput"):  # the output of a worker of pytest-xdist goes nowhere, its errors to the run's
+            errors = sys.__stderr__
+            if os.name == "nt":  # there execnet leads descriptor 2 of a worker nowhere and keeps a copy of it in sys.stderr
+                errors = sys.stderr
+                errors.reconfigure(errors="backslashreplace")
+            terminal = create_terminal_writer(item.config, errors)
         terminal.sep("+", title="Timeout")
         terminal.line(f"{item.nodeid}: {reason}")
         for title, text in zip(("Captured stdout", "Captured stderr"), texts):

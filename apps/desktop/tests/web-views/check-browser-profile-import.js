@@ -13,6 +13,8 @@ const {
   readBookmarks,
   electronCookie,
   importCookies,
+  readableCookies,
+  storedCookieCount,
   runBrowserImport,
   terminateChild,
 } = require("../../main/web-views/browser-profile-import");
@@ -178,6 +180,54 @@ historyDb.close();
       (error) => error.code === "import_cancelled",
     );
     assert.strictEqual(cookieWrites, 1, "cancellation stops later cookie writes");
+
+    // One item's failure keeps the others.
+    const readFailure = async () => { throw Object.assign(new Error("held"), { code: "source_browser_running" }); };
+    const target = { cookies: { set: async () => {} } };
+    const all = { browserId: "chrome", profileId: "Default", items: ["cookies", "history", "bookmarks"] };
+    const partial = await runBrowserImport(all, { options, targetSession: target, read: readFailure });
+    assert.strictEqual(partial.history.length, 1);
+    assert.strictEqual(partial.bookmarks.length, 2);
+    assert.deepStrictEqual(partial.failed, { cookies: "source_browser_running" });
+    await assert.rejects(
+      runBrowserImport({ ...all, items: ["cookies"] }, { options, targetSession: target, read: readFailure }),
+      (error) => error.code === "source_browser_running",
+    );
+    const complete = await runBrowserImport(all, {
+      options, targetSession: target, read: async () => [{ domain: "example.com", name: "a", value: "b", path: "/" }],
+    });
+    assert.deepStrictEqual([complete.cookies, complete.failed], [{ imported: 1, failed: 0 }, {}]);
+
+    // Windows reports a file its owner does not share as EBUSY.
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const copyFile = fs.promises.copyFile;
+    try {
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      fs.promises.copyFile = async (from, ...rest) => {
+        if (/Cookies$/.test(String(from))) throw Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
+        return copyFile(from, ...rest);
+      };
+      const held = await runBrowserImport(all, { options, targetSession: target });
+      assert.deepStrictEqual(held.failed, { cookies: "source_browser_running" });
+      assert.strictEqual(held.history.length, 1);
+    } finally {
+      fs.promises.copyFile = copyFile;
+      Object.defineProperty(process, "platform", platform);
+    }
+
+    // An empty answer for a database with lasting cookies is a refusal, not "0 cookies".
+    const cookieFile = path.join(dir, "stored-cookies");
+    const cookieDb = new DatabaseSync(cookieFile);
+    cookieDb.exec("CREATE TABLE cookies (name TEXT, is_persistent INTEGER, expires_utc INTEGER)");
+    const addCookie = cookieDb.prepare("INSERT INTO cookies VALUES (?, ?, ?)");
+    addCookie.run("lasting", 1, 20000000000000000n);
+    addCookie.run("expired", 1, 13300000000000000n);
+    addCookie.run("session", 0, 0);
+    cookieDb.close();
+    assert.strictEqual(storedCookieCount(cookieFile), 1);
+    assert.strictEqual(storedCookieCount(path.join(dir, "no-such-file")), 0);
+    assert.throws(() => readableCookies([], 1), (error) => error.code === "cookies_protected");
+    assert.deepStrictEqual(readableCookies([], 0), []);
 
     const historyCancel = new AbortController();
     setImmediate(() => historyCancel.abort());

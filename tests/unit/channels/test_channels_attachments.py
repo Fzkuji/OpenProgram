@@ -671,3 +671,26 @@ def test_inbound_voice_passes_language_auto_over_dictation_setting(
     text = _dispatched(monkeypatch, _voice_message(""))["user_text"]
     assert calls == [{"language": "auto"}]
     assert "[voice message transcript]\nhello" in text
+
+
+def test_a_received_file_that_another_program_has_open_does_not_stop_the_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from openprogram.runtime.context import session_database
+    from openprogram.state.messages.attachment_markers import find_markers
+    from openprogram.state.store.session.session_store.service import SessionStore
+
+    store = SessionStore(tmp_path / "state" / "projects")
+    store.create_session("s1", "main")
+    monkeypatch.setattr(session_database, "default_db", lambda: store)
+    folder = tmp_path / "state" / "channels" / "telegram" / "accounts" / "a" / "attachments"
+    folder.mkdir(parents=True)
+    received = folder / "report.txt"
+    received.write_bytes(b"figures")
+    note = format_marker("report.txt", received, 7, mime="text/plain")
+    with received.open("rb"):  # Windows removes no file that is open
+        text = _attachments.keep_with_conversation("s1", f"see {note}")
+    ((_marker, name, path),) = find_markers(text)
+    assert (name, Path(path).read_bytes()) == ("report.txt", b"figures")
+    assert Path(path) != received and text.startswith("see ")
+    store.close()

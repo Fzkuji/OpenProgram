@@ -65,7 +65,8 @@ def missing_writes(folder: Path, said: list[str]) -> list[str]:
     return missing
 
 
-def kill_for(home: Path, seconds: float) -> None:
+def kill_writers(home: Path, kills: int) -> None:
+    """Two processes write; ``kills`` times one of them is killed somewhere in its writing and another begins."""
     folder = home / "record"
     new_record(folder).rest()
     chance = random.Random()
@@ -78,13 +79,12 @@ def kill_for(home: Path, seconds: float) -> None:
         running[name] = Process(home, "write", folder, name, start[name])
     begin("A")
     begin("B")
-    kills = 0
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        time.sleep(chance.uniform(.5, 1.3))
+    for _ in range(kills):
         name = chance.choice("AB")
+        began, lines = time.monotonic(), chance.randint(30, 90)
+        running[name].wait_for(lines)
+        time.sleep(chance.uniform(0, min(.05, 2 * (time.monotonic() - began) / lines)))     # between two of its lines
         said += running[name].kill()
-        kills += 1
         begin(name)
     for name in "AB":
         running[name].wait_for(1)

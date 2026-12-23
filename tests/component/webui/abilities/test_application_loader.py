@@ -28,6 +28,7 @@ def _package(root, **extra):
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from openprogram.programs._host.ui import catalog
     # The backend's environment and import probe are covered by the
     # integration tests; here only the loader is under test.
@@ -259,6 +260,7 @@ def test_the_programs_watcher_sees_no_change_when_the_worker_loads_its_applicati
     """The watcher takes its first stamp before the server has loaded the
     applications; loading them changes no file, so it is not a change."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from openprogram.programs._host import watcher
     from openprogram.programs._host.ui import catalog, loader
     monkeypatch.setattr(catalog, "check_backend", lambda root, definition: None)

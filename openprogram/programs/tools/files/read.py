@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import codecs
+import itertools
 import logging
 import mimetypes
 import os
@@ -11,8 +13,10 @@ import stat
 import time
 from typing import Any, Callable
 
+from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
+from openprogram.state.files.text_encoding import wide_encoding
 from openprogram.state.worktree.path_resolve import resolve_path
 
 _log = logging.getLogger(__name__)
@@ -54,10 +58,10 @@ def _detect_image_mime(file_path: str) -> str | None:
     """The media type of an image as its first bytes say, for a regular file, or None."""
     from openprogram.models.providers.shared.image_scaling import mime_of
     try:
-        st = os.stat(file_path)
+        st = os.stat(filesystem_path(file_path))
         if not stat.S_ISREG(st.st_mode):
             return None
-        with open(file_path, "rb") as stream:
+        with open(filesystem_path(file_path), "rb") as stream:
             return mime_of(stream.read(32))
     except OSError:
         return None
@@ -102,10 +106,10 @@ def _is_pdf(file_path: str) -> bool:
     if file_path.lower().endswith(".pdf"):
         return True
     try:
-        st = os.stat(file_path)
+        st = os.stat(filesystem_path(file_path))
         if not stat.S_ISREG(st.st_mode):
             return False
-        with open(file_path, "rb") as f:
+        with open(filesystem_path(file_path), "rb") as f:
             return f.read(5) == b"%PDF-"
     except OSError:
         return False
@@ -117,12 +121,12 @@ def _is_binary(file_path: str) -> bool:
     if _detect_image_mime(file_path) is not None:
         return True
     try:
-        st = os.stat(file_path)
+        st = os.stat(filesystem_path(file_path))
         if not stat.S_ISREG(st.st_mode):
             return True
-        with open(file_path, "rb") as stream:
+        with open(filesystem_path(file_path), "rb") as stream:
             sample = stream.read(8192)
-        return b"\0" in sample
+        return b"\0" in sample and wide_encoding(sample) is None
     except OSError:
         return False
 
@@ -140,7 +144,7 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
         )
 
     try:
-        reader = PdfReader(file_path)
+        reader = PdfReader(filesystem_path(file_path))
         total = len(reader.pages)
     except Exception as e:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
@@ -332,7 +336,7 @@ def execute(file_path: str,
     file_path = resolved_path
     if not os.path.isabs(file_path):
         return f"Error: file_path must be absolute, got {file_path!r}"
-    if not os.path.exists(file_path):
+    if not os.path.exists(filesystem_path(file_path)):
         try:
             from openprogram.state import attachments as _attachments
             from openprogram.runtime.execution.run_control import get_current_session_id
@@ -349,20 +353,21 @@ def execute(file_path: str,
             # Attachment aliasing is optional; the path is read as given.
             _log.debug("attachment alias unresolved for %s", file_path, exc_info=True)
     from openprogram.host.sandbox import validate_read_path
-    violation = validate_read_path(file_path)
+    violation = validate_read_path(past_max_path(file_path))
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("read", violation)
-    if not os.path.exists(file_path):
+    native = filesystem_path(file_path)
+    if not os.path.exists(native):
         return f"Error: file not found: {file_path}"
-    if os.path.isdir(file_path):
+    if os.path.isdir(native):
         return f"Error: {file_path} is a directory, not a file"
 
     if region is not None and _detect_image_mime(file_path) is None:
         return _NO_REGION.format(file_path)
 
     try:
-        st = os.stat(file_path)
+        st = os.stat(native)
     except OSError as exc:
         return f"Error reading {file_path}: {type(exc).__name__}: {exc}"
 
@@ -387,7 +392,7 @@ def execute(file_path: str,
     if _is_binary(file_path):
         _mark_read_baseline(file_path)
         try:
-            info = os.stat(file_path)
+            info = os.stat(native)
             if not stat.S_ISREG(info.st_mode):
                 return f"Error reading {file_path}: not a regular file"
             media_type = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
@@ -395,8 +400,9 @@ def execute(file_path: str,
             return f"Error reading {file_path}: {type(exc).__name__}: {exc}"
         if _detect_image_mime(file_path) is not None:
             def data() -> bytes:
-                with open(file_path, "rb") as stream:
+                with open(native, "rb") as stream:
                     return stream.read()
+
             try:
                 return _read_image(file_path, info.st_size, data, region, warning=outside_warning)
             except OSError as exc:
@@ -465,6 +471,22 @@ def _iter_bounded_lines(stream: Any, keep_chars: int = MAX_LINE_LENGTH + 1):
             line_chars = 0
 
 
+_NOT_UTF8 = "[this file is not valid UTF-8 and states no encoding; \ufffd marks what could not be decoded]"
+
+
+def _is_not_utf8(file_path: str, lines: int) -> bool:
+    """Whether decoding the first ``lines`` lines as UTF-8 fails: U+FFFD can also be the file's own text."""
+    try:
+        with open(filesystem_path(file_path), "r", encoding="utf-8") as f:
+            for _ in itertools.islice(_iter_bounded_lines(f), lines):
+                pass
+    except UnicodeDecodeError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _read_text_streamed(
     file_path: str,
     offset: int,
@@ -489,7 +511,12 @@ def _read_text_streamed(
     total_exact = True
 
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(filesystem_path(file_path), "rb") as head:
+            first = head.read(8192)
+        wide = wide_encoding(first)
+        # Each of these reads the byte order mark and leaves it out, as edit does.
+        encoding = wide[0][:6] if wide else "utf-8-sig" if first.startswith(codecs.BOM_UTF8) else "utf-8"
+        with open(filesystem_path(file_path), "r", encoding=encoding, errors="replace") as f:
             for line_idx, (line_text, raw_chars) in enumerate(_iter_bounded_lines(f, MAX_LINE_LENGTH + 1)):
                 total = line_idx + 1
                 if line_idx < start:
@@ -507,6 +534,9 @@ def _read_text_streamed(
                     break
     except Exception as e:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
+
+    if not wide and any("\ufffd" in text for text in window) and _is_not_utf8(file_path, start + len(window)):
+        warning = f"{warning}\n{_NOT_UTF8}" if warning else _NOT_UTF8
 
     # Record the full-file baseline whenever the file is within the bounded fingerprint size
     # (or was read in full without hitting the multi-GB tail cap).

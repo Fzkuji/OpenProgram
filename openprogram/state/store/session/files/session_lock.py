@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from openprogram.host._platform import locking
+from openprogram.host._platform.filesystem import retry_sharing_violation
 
 
 # How long a writer waits for a conversation before giving up. A holder
@@ -141,7 +142,12 @@ class SessionLockTimeout(TimeoutError):
 
 
 def _safe(session_id: str) -> str:
-    return session_id.replace("/", "_").replace("\\", "_").replace("..", "_")
+    """The id as part of a file name. Windows refuses some characters there, and reads a colon as a stream of another file."""
+    name = session_id.replace("/", "_").replace("\\", "_").replace("..", "_")
+    if os.name != "nt" or not any(mark in '<>:"|?*' or mark < " " for mark in name):
+        return name
+    from openprogram.state.store.record.record import folder_name
+    return folder_name(name)
 
 
 def _lock_dir(root: str | Path | None = None) -> Path:
@@ -244,11 +250,12 @@ class ConversationLock:
             return
         asked = time.monotonic()
         while True:
+            # Windows refuses the open while a removal of the file is under way.
             try:
-                handle = open(self.path, "a+", encoding="utf-8")
+                handle = retry_sharing_violation(lambda: open(self.path, "a+", encoding="utf-8"))
             except FileNotFoundError:
                 Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-                handle = open(self.path, "a+", encoding="utf-8")
+                handle = retry_sharing_violation(lambda: open(self.path, "a+", encoding="utf-8"))
             try:
                 while True:
                     try:
@@ -476,6 +483,8 @@ def session_interprocess_lock(
     if not session_id or session_id in {".", ".."}:
         raise ValueError("session_id is required")
     lock = conversation_lock(session_id, root)
+    if blocking and lock._owner != threading.get_ident():
+        _make_record(session_id, lock.path)
     wait = DEFAULT_WAIT if timeout is None else max(0.0, timeout)
     start = time.monotonic()
     deadline = start + wait
@@ -488,6 +497,17 @@ def session_interprocess_lock(
             lock._unflock()
     finally:
         lock.release()
+
+
+def _make_record(session_id: str, lock_path: str) -> None:
+    """Have a conversation of the old form converted before its lock is taken: the conversion takes the same one."""
+    from openprogram.state.store.record.old_form import bring
+    from openprogram.state.store.record.record import folder_name
+    from openprogram.state.store.session.files.placement import conversations_of, session_looks_present
+
+    root = conversations_of(os.path.dirname(os.path.dirname(lock_path)))
+    if not session_looks_present(os.path.join(root, folder_name(session_id))):
+        bring(root, session_id)
 
 
 def session_lock_available(
@@ -511,7 +531,7 @@ def registry_file_lock(root: str | Path, name: str, *, timeout: float = 15.0) ->
     path = directory / f".{name}.lock"
     deadline = time.monotonic() + timeout
     while True:
-        handle = path.open("a+", encoding="utf-8")
+        handle = retry_sharing_violation(lambda: path.open("a+", encoding="utf-8"))
         try:
             while True:
                 try:

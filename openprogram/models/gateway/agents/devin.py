@@ -258,9 +258,11 @@ def _ask() -> list[Family]:
     path = _executable()
     if not path:
         return []
+    from openprogram.host._platform.process_ownership import run_with_deadline
+    from .base import tool_env
     try:
-        out = subprocess.run([path, "models", "list", "--format", "json"], capture_output=True,
-                             timeout=30, stdin=subprocess.DEVNULL, check=True).stdout
+        out = run_with_deadline([path, "models", "list", "--format", "json"],
+                                timeout=30, stdin=subprocess.DEVNULL, check=True, env=tool_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     return parse_models(out)

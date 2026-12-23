@@ -138,7 +138,7 @@ author: ...
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills</code></td><td>合并列表，含来源、启用、分类、optional、<code translate="no">trusted</code>。<code translate="no">project_id</code> 或 <code translate="no">session_id</code> 加上那个项目的技能，单个技能的路由也一样</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/_search</code></td><td>给技能页的搜索</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}</code></td><td>全文、frontmatter、资源树、<code translate="no">sha256</code>；未信任的还带原文</td></tr>
-<tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}/file</code></td><td>单个资源文件</td></tr>
+<tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}/file?path=</code></td><td>单个资源文件</td></tr>
 <tr><th scope="row">POST、PUT</th><td><code translate="no">/api/skills</code>、<code translate="no">/api/skills/{name}</code></td><td>在用户自己的技能里创建；编辑</td></tr>
 <tr><th scope="row">DELETE</th><td><code translate="no">/api/skills/{name}</code></td><td>只限项目、用户或远程缓存</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/toggle</code></td><td>启用或禁用</td></tr>

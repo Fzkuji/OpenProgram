@@ -174,6 +174,8 @@ export interface ConvSummary {
   status?: "needs_input" | "done" | "failed" | "running" | "idle" | (string & {});
   unread?: boolean;
   project?: string;
+  /** A conversation of an earlier version that could not be brought into the present form: why. */
+  not_converted?: string;
   workspace_alignment?: {
     status?: "aligned" | "mismatch";
     reason?: string;

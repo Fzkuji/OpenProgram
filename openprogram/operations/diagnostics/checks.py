@@ -56,14 +56,52 @@ def _check_skills_loader() -> tuple[bool, str, str]:
         return False, "skills load", f"{type(e).__name__}: {e}"
 
 
+def _worker_plugins() -> list[dict]:
+    """The plugins as the running worker holds them; none when no worker runs or this process is it."""
+    from openprogram.host.worker.process import current_worker_pid
+
+    if current_worker_pid() in (None, os.getpid()):
+        return []
+    from openprogram.host.security.backend_endpoint import resolve_backend_endpoint
+    from openprogram.host.security.safe_http import configured_safe_client
+    from openprogram.host.security.url_policy import OwnerURLException
+
+    try:
+        endpoint = resolve_backend_endpoint()
+        with configured_safe_client(
+            "runtime.local_probe", endpoint.origin,
+            owner_exception=OwnerURLException(consumer="runtime.local_probe", origin=endpoint.origin),
+        ) as client:
+            response = client.get(
+                f"{endpoint.origin}/api/plugins", timeout=10.0,
+                headers={"Authorization": endpoint.authorization_header, "Origin": endpoint.origin})
+        response.raise_for_status()
+        return [row for row in response.json()["plugins"] if isinstance(row, dict)]
+    except Exception:  # noqa: BLE001 - the worker's own row reports a worker that does not answer
+        return []
+
+
 def _check_plugin_loader() -> tuple[bool, str, str]:
+    """A plugin that does not load fails the check. One that runs with a
+    notice, such as a hook this computer cannot run, is a warning only."""
+    def told(found: list[tuple[str, bool, str]]) -> str:
+        return "; ".join(f"{name}: {error.splitlines()[0]}" for name, _loaded, error in found)
+
     try:
         from openprogram.extensions.plugins.loader import list_plugins
         plugins = list_plugins()
-        errs = [p for p in plugins if p.error]
-        if errs:
-            return False, "plugins load", f"{len(errs)} error(s)"
-        return True, "plugins load", f"{len(plugins)} plugin(s)"
+        # This process only reads the files; the worker is what runs the plugins.
+        running = {(row.get("name"), row.get("root")): row for row in _worker_plugins()}
+        states = []
+        for p in plugins:
+            row = running.get((p.name, p.manifest.root), {})
+            states.append((p.name, bool(row.get("loaded", p.loaded)), str(row.get("error") or p.error or "").strip()))
+        failed = [state for state in states if state[2] and not state[1]]
+        if failed:
+            return False, "plugins load", f"{len(failed)} error(s): {told(failed)}"
+        warned = [state for state in states if state[2]]
+        return True, "plugins load", f"{len(plugins)} plugin(s)" + (
+            f"; {len(warned)} warning(s): {told(warned)}" if warned else "")
     except Exception as e:
         return False, "plugins load", f"{type(e).__name__}: {e}"
 
@@ -206,7 +244,8 @@ def _check_background_commands() -> tuple[bool, str, str]:
     left = unlisted_commands(ProcessStore())
     if not left:
         return True, "background commands", "every running one is listed"
-    stop = (lambda item: f"taskkill /F /T /PID {item.supervisor_pid}") if os.name == "nt" else (
+    # With dashes, because Git Bash rewrites "/F" to a path; cmd and PowerShell take both.
+    stop = (lambda item: f"taskkill -F -T -PID {item.supervisor_pid}") if os.name == "nt" else (
         lambda item: f"kill -TERM -- -{item.leader_pid}")
     # ``bash -c`` in front of it is how it was started, not what runs.
     name = (lambda item: command_display(re.sub(r"^\S*sh -l?c ", "", item.command))["name"] or "unknown command")

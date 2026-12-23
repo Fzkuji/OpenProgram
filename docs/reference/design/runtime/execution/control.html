@@ -451,7 +451,7 @@
 <thead><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Who settles</th><td>The thread that finishes the attempt, before it returns; the event thread for every other ending; startup for what a previous process left; the Worker, when another process exits, for what that one left. One thread at a time per execution: the event thread postpones that execution's last event, then sends <code translate="no">execution.updated</code>.</td></tr>
-<tr><th scope="row">Reading the conversation after an execution</th><td>Code that sees a terminal execution and then reads the conversation calls <code translate="no">wait_until_settled</code> first, for up to 5 seconds: steering, a watch on another conversation, ACP.</td></tr>
+<tr><th scope="row">Reading the conversation after an execution</th><td>Code that sees a terminal execution and then reads the conversation calls <code translate="no">wait_until_settled</code> first, for up to 5 seconds: steering, a watch on another conversation, ACP. The ACP process has no event thread, so the prompt first settles the ending itself: a turn stopped while it waits for an answer has no thread that would.</td></tr>
 <tr><th scope="row">A part fails</th><td>The other parts still run and the ending stays owed. The event thread tries again after 1 second, then twice as long each time, up to 5 minutes, and never gives up.</td></tr>
 <tr><th scope="row">Repeated</th><td>Each part checks what is already there, so applying an ending again changes nothing</td></tr>
 <tr><th scope="row">Older than 7 days at startup</th><td>Logged and cleared without being applied</td></tr>
@@ -618,7 +618,7 @@
 <tr><th scope="row">The Job runner's own stop</th><td>The Job runner's own stop (Activity's Job cancel, a Job's budget) still finds descendant Jobs by walking <code translate="no">parent_job_id</code> itself, because it keeps each Job's queue, inbox and resource bookkeeping; it does not yet take the shared finder. A function run with only a session-graph record stops the graph nodes it called through the graph's own caller links.</td></tr>
 <tr><th scope="row">Signal latency</th><td>With the two polls a stop reached cancelled in a median of about 160 ms on the dev Worker. The direct wakeup is not yet measured there.</td></tr>
 <tr><th scope="row">Effect of the stop note</th><td>Whether the model continues from the cut after "continue" is not yet measured on real requests; the wording follows the peers.</td></tr>
-<tr><th scope="row"><code translate="no">--print</code> on Windows</th><td>The Ctrl-Break test is written for Windows CI and has not run there yet.</td></tr>
+<tr><th scope="row"><code translate="no">--print</code> on Windows</th><td>The Ctrl-Break test sends the event to a real child process on Windows and is part of the Windows contracts of a release.</td></tr>
 </tbody>
 </table>
 

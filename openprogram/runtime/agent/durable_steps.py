@@ -29,6 +29,7 @@ import textwrap
 import threading
 import types
 
+from openprogram.host._platform.processes import parent_ended
 from openprogram.host.errors import OpenProgramError
 from openprogram.runtime.execution import AttemptStore, RuntimeControlService
 from openprogram.runtime.execution.recovery.checkpoints import CheckpointFragment
@@ -166,19 +167,27 @@ def _check_call_inputs(kind, name, fn, args, kwargs):
     _check_inputs(kind, name, args, kwargs)
 
 
+def _in_standard_library(filename):
+    import sysconfig
+
+    path = Path(filename)
+    if "site-packages" in path.parts:
+        return False
+    if sys.platform != "win32":
+        return path.resolve().is_relative_to(Path(sysconfig.get_path("stdlib")).resolve())
+    # Windows keeps the extension modules beside Lib. The two sides are compared
+    # as the interpreter names them: in a process of a packaged app a file under
+    # AppData can resolve to another place than the folder it was found in.
+    roots = (Path(sysconfig.get_path("stdlib")), Path(sys.base_exec_prefix, "DLLs"))
+    return any(path.is_relative_to(root) or path.resolve().is_relative_to(root.resolve()) for root in roots)
+
+
 def _module_identity(module):
     # A package initializer does not identify its transitive implementation.
     # User helpers are retained as source; opaque modules need a pinned runtime.
-    import sysconfig
-
     filename = getattr(module, "__file__", None)
-    standard_library = Path(sysconfig.get_path("stdlib")).resolve()
     if module.__name__.split(".")[0] not in sys.stdlib_module_names or (
-        filename
-        and (
-            not Path(filename).resolve().is_relative_to(standard_library)
-            or "site-packages" in Path(filename).parts
-        )
+        filename and not _in_standard_library(filename)
     ):
         raise FunctionCompatibilityError(
             "Opaque non-standard-library dependencies cannot be retained; use source-defined Python helpers"
@@ -658,7 +667,7 @@ class _ParentOwner:
         self.on_admitted = on_admitted
 
     def validate(self):
-        if os.getppid() != self.parent_pid:
+        if parent_ended(self.parent_pid):
             raise FunctionSuspended("the process that owned this function has exited")
 
     def stop_requested(self):

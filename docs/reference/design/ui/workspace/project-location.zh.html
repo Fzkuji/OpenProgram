@@ -17,7 +17,7 @@
 <li><strong>所有项目共用一把锁。</strong>一个文件夹、一个身份 token 只属于一个项目，所以每次修改的读取、判断和写入都在 <code translate="no">projects/.locks/.projects-registry.lock</code> 内完成。两个进程同时修改两个项目，都不会丢失。读取不加锁：文件整份替换。</li>
 <li><strong>内容不是项目的文件</strong>保留为 <code translate="no">project.json.unreadable-&lt;time&gt;-&lt;id&gt;</code>，只缺这一个项目。读不了的文件报错，不当作空项目。</li>
 <li><strong>移除项目</strong>只删除它的 <code translate="no">project.json</code>。设置和记忆保留，它的会话归主项目。</li>
-<li><strong>转换：</strong>转换程序把旧的 <code translate="no">projects.json</code> 拆成各项目的文件，再把它移到 <code translate="no">conversations-before/</code>。</li>
+<li><strong>转换：</strong>转换程序把旧的 <code translate="no">projects.json</code> 拆成各项目的文件，再把它移到 <code translate="no">conversations-before/</code>。完成之前，项目从旧文件读取；修改项目时先完成拆分。</li>
 </ul>
 
 <h2 id="case-1">文件夹发生变化时</h2>
@@ -77,7 +77,7 @@
 <details>
 <summary>执行与引用</summary>
 <ul>
-<li>对话存放在 profile 里，从不放在项目文件夹里。旧版本放在那里的对话从原处<a href="../../runtime/session/conversation-record.zh.html#conversion">转换</a>，旧文件夹保持不变。</li>
+<li>对话存放在 profile 里，从不放在项目文件夹里。旧版本放在那里的对话从原处<a href="../../runtime/session/conversation-conversion.zh.html">转换</a>，旧文件夹保持不变。</li>
 <li>读历史不需要工作文件夹。新任务被阻止，不回退到 HOME、服务端 cwd 或会话工作目录。运行中的子进程不改目标，后续文件操作重校验。worktree 单独检查。</li>
 <li>历史消息、授权快照和回退清单不改写。新文件引用用项目 ID 加相对路径；不可用的旧路径保持不可用。回退目标在旧位置已缺失时报告，不创建文件。</li>
 <li>项目位置优先于过期的 <code translate="no">work_dir</code>。旧根内的附加目录和 <code translate="no">source_folders</code> 按相对后缀重定基并校验；外部目录保持绝对路径，单独检查。缺失的必需目录阻止相关操作并提供修复。</li>

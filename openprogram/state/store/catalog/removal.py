@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from openprogram.host._platform.filesystem import read_json_or_none
@@ -19,6 +19,14 @@ from .search import Search
 _log = logging.getLogger(__name__)
 #: The conversation is removed by then; whoever deletes it does not wait for its lines in the index.
 _PATIENCE = 1.0
+#: Hears of each deletion of this process, to have the rest done soon.
+_listener: Callable[[], None] | None = None
+
+
+def after_deletions(listener: Callable[[], None] | None) -> None:
+    """Have ``listener`` called after each :func:`delete` of this process, from whatever thread deleted."""
+    global _listener
+    _listener = listener
 
 
 def purge(record: Record, ids: Iterable[str]) -> bool:
@@ -36,28 +44,41 @@ def follow(record: Record) -> bool:
     root = os.path.dirname(record.folder)
     Catalog.at(root).update(record)
     Search.at(root).update(record)
-    return clean(root)
+    return clean(root) is True
 
 
 def delete(record: Record) -> bool:
-    """:func:`record.delete`, and nothing of the conversation in the catalog and the search index."""
+    """:func:`record.delete`, and no list and no search knows the conversation any more.
+
+    Its words can still stand in unused parts of the two files. Bringing them
+    out reads and writes the whole index, so whoever deletes does not wait for
+    it: the bulk process does it with :func:`clean`, once for all that was
+    deleted meanwhile. ``False`` when something else is left to do as well.
+    """
     folder = Path(record.folder)
     done = removal.delete(record)
     mark = read_json_or_none(folder.parent / ".deleted" / folder.name) or {}
     id = id_in_mark(folder)
-    Catalog.at(folder.parent).forget(id, mark.get("sources") or ())
     try:
-        Search.at(folder.parent).forget(id, wait=_PATIENCE)
-    except (StoreError, sqlite3.Error):     # its lines go with the next update of the index, `Search.due` names it
-        _log.warning("%s is still in the search index", id, exc_info=True)
-        return False
-    return clean(folder.parent) and done
+        Catalog.at(folder.parent).forget(id, mark.get("sources") or ())
+        try:
+            Search.at(folder.parent).forget(id, wait=_PATIENCE)
+        except (StoreError, sqlite3.Error):     # its lines go with the next update of the index, `Search.due` names it
+            _log.warning("%s is still in the search index", id, exc_info=True)
+            return False
+    finally:
+        if _listener is not None:
+            _listener()
+    return done
 
 
-def clean(root: str | os.PathLike[str]) -> bool:
-    """``True`` when neither file holds anything that was removed. For the bulk process: repeat it until then."""
-    cleaned = [store.clean() for store in (Catalog.at(root), Search.at(root))]
-    return all(cleaned)
+def clean(root: str | os.PathLike[str], end: float | None = None) -> bool | None:
+    """``True`` when neither file holds anything that was removed. For the bulk process: repeat it until then.
+
+    ``None`` when it stopped at ``end`` and goes on at once when asked again.
+    """
+    cleaned = [store.clean(end) for store in (Catalog.at(root), Search.at(root))]
+    return None if None in cleaned else all(cleaned)
 
 
-__all__ = ["clean", "delete", "follow", "purge"]
+__all__ = ["after_deletions", "clean", "delete", "follow", "purge"]

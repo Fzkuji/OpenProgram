@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openprogram"
-version = "1.15.15"
+version = "1.16.0"
 description = "OpenProgram: Self-Programming AI Agent Framework"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -121,11 +121,9 @@ dependencies = [
     # computer_use on Windows reads windows through UI Automation and records an
     # app's own sound through WASAPI process loopback, both COM interfaces.
     "comtypes>=1.4; sys_platform == 'win32'",
-    # Windows ConPTY binding (import name ``winpty``). Drives the interactive
-    # Claude-account browser login through a pseudo-terminal on Windows, where
-    # stdlib ``pty`` doesn't exist (POSIX reuses ``pty``). Windows-only marker;
-    # a no-op install on macOS/Linux. Optional in practice — the claude-code
-    # account flow falls back to the token-paste method when it's unavailable
+    # Ships a current Windows console host (``conpty.dll``, ``OpenConsole.exe``),
+    # in which Claude Code's interactive mode runs for a Claude plan. Without it
+    # the host that is part of Windows is used
     # (see openprogram/host/_platform/terminal.py::InteractivePty).
     "pywinpty>=2.0; sys_platform == 'win32'",
     # Memory counts tokens to decide when a batch is worth writing and to
@@ -351,6 +349,7 @@ markers = [
     "sandbox: tests that require the host sandbox implementation",
     "live: tests that require external services, network access, or credentials",
     "macos: tests that require macOS system tools",
+    "much_disk: tests that write more than about 300 MB, which a disk in memory has no room for",
 ]
 addopts = "-m 'not live and not browser' --strict-markers --strict-config"
 xfail_strict = true

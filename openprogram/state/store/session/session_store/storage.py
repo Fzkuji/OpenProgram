@@ -1,7 +1,6 @@
 """SessionStore: where a conversation is, and opening it to read or to write."""
 from __future__ import annotations
 
-from openprogram.state.store.record import old_form
 from openprogram.state.store.record.database import Deleted, StoreError
 from openprogram.state.store.record.record import folder_name, id_of, open_record, record_at
 from openprogram.state.store.snapshot.checkpoint.operations import FileOperations
@@ -87,8 +86,6 @@ class StorageOperations:
         try:
             if create_if_missing:
                 check_may_write(session_id)     # before there is a file
-                if not (folder / "record.sqlite").exists() and old_form.is_old(self.conversations_path, session_id):
-                    raise old_form.StillOld(f"conversation {session_id} is not converted yet")
                 self._attach()
             record = open_record(session_id, create=create_if_missing, root=self.conversations_path)
         except (FileNotFoundError, Deleted):

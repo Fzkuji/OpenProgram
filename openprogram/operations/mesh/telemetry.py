@@ -209,6 +209,7 @@ def _probe_gpus(sys_name: str, arch_name: str, ram_total_mb: int, ram_free_mb: i
                     "--format=csv,noheader,nounits",
                 ],
                 text=True,
+                encoding="utf-8", errors="replace",
                 timeout=1.5,
             )
             devs: list[GpuDevice] = []

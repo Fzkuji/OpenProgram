@@ -1,0 +1,51 @@
+<title>Conversion of old conversations</title>
+<meta name="covers" content="openprogram/operations/convert_records/ openprogram/operations/utility_host/conversations.py openprogram/state/store/record/old_form.py openprogram/state/store/project/former_list.py">
+<meta name="description" content="How conversations of older versions are listed, opened and brought into the form of a record.">
+<h1 id="conversation-conversion">Conversion of old conversations</h1>
+<p>Older versions kept a conversation as append-only logs in <code translate="no">projects/&lt;project&gt;/chats/&lt;id&gt;/</code>. The present one keeps a <a href="conversation-record.html">record</a>. Only <code translate="no">openprogram/operations/convert_records/</code> reads the logs.</p>
+
+<h2 id="waiting">Until it is converted</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Subject</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Lists</th><td>A waiting conversation is in every list like any other. Its <a href="conversation-catalog.html#old">row in the catalog</a> comes from the index of the older version, with title, project, times, pinned, archived and unread. One that index does not have is a draft and is listed once it is converted; without an index, or when it is refused, its row shows its id and the time of its logs</td></tr>
+<tr><th scope="row">Background</th><td>The <a href="../operations/worker-processes.html#conversations">utility host</a> converts from the start of the Worker, newest first, until none waits. The start waits for none of it. Until then nothing is imported from other apps. A refused or failed one holds back only the sources it follows, which <code translate="no">list.json</code> names; one that could not be read holds back all of them until its third failure</td></tr>
+<tr><th scope="row">Opening</th><td>Renaming, moving, exporting, deleting and answering open it too. <code translate="no">open_record()</code> converts it first, and only this one. In the Worker a process that does nothing else does it (<code translate="no">convert_now()</code>), and up to three are opened at once; without a Worker or without that process, the program does it itself</td></tr>
+<tr><th scope="row">Refused</th><td>It stays in the lists. Opening it gives the reason (<code translate="no">conversation_not_converted</code>), and it can be deleted: on the page, over HTTP and with <code translate="no">openprogram sessions delete</code>. A deletion converts nothing</td></tr>
+<tr><th scope="row">Out of sight</th><td>What cannot be looked at does not count as gone. When the folder of its project is missing, the conversation stays in the lists with that reason and can be deleted. While a folder of the old form cannot be listed, conversations in it can neither be opened nor created anew, nothing is imported, and nothing counts as deleted that only the import list calls so</td></tr>
+</tbody>
+</table>
+
+<h2 id="steps">Steps</h2>
+<ol>
+<li>The record is made in <code translate="no">conversations/.converting/&lt;name&gt;/</code>, under the lock <code translate="no">.converting/&lt;name&gt;.lock</code>. Nothing of it has to survive a power failure yet, so no write waits for the disk. A turn that was running or waited for a person becomes <code translate="no">interrupted</code> (<code translate="no">settle.py</code>).</li>
+<li>It is compared with the logs, twice. <strong>Fields:</strong> nodes, branches, what was withdrawn, the range of each summary, run rows, documents, turn journals, files. <strong>Views:</strong> for each branch the messages, the last screen and the next request, rendered from both sides by the product's own code.</li>
+<li>It gets a note of the logs it was made from, is closed, brought to the disk with one flush and renamed to <code translate="no">conversations/&lt;name&gt;/</code>.</li>
+<li>Forks and the catalog are brought up to date. The old folder moves to <code translate="no">conversations-before/&lt;name&gt;/</code> last, unchanged. A folder inside the owner's project stays where it is.</li>
+</ol>
+
+<h2 id="processes">Several processes</h2>
+<ul>
+<li>Each conversation is converted in the process that holds its lock. The background passes over one that another process has; an opening waits for it.</li>
+<li>What is not about one conversation (deletions, projects, removing abandoned work) is done once at the beginning of a step, under <code translate="no">.converting/lock</code>.</li>
+<li>Forks are noted under <code translate="no">.forks.lock</code>. In the background only one log over 100 MB is converted at a time (<code translate="no">.large.lock</code>); a process that finds this lock held goes on with the next conversation, and the one that holds it comes to the other large ones.</li>
+</ul>
+
+<h2 id="cases">Special cases</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Differences</th><td>The record is thrown away and the old folder stays. <code translate="no">.converting/list.json</code> says how often each kind of difference occurs, never a text. It is tried again when its logs or the rules of the conversion changed</td></tr>
+<tr><th scope="row">Passing errors</th><td>A file another program holds, too little memory or a database error say nothing of the conversation. It keeps waiting, for 5 minutes the first time, then twice as long each time, at most a day, and the background goes on at that time. <code translate="no">list.json</code> names the error and the file. A full disk ends the step</td></tr>
+<tr><th scope="row">Unreadable logs or lists</th><td>A log, a folder of the conversation or a list that is there and cannot be read is an error, never empty: the conversation, or for <code translate="no">projects.json</code> the step, is tried again</td></tr>
+<tr><th scope="row">Damaged lines</th><td>A message whose predecessor was lost follows the nearest earlier one of the main line, and the chat says so there (<code translate="no">unreadable_before</code>)</td></tr>
+<tr><th scope="row">Killed</th><td>Work without a name is begun anew. With both folders present, the note says that the comparison passed and only the end is missing</td></tr>
+<tr><th scope="row">Projects</th><td>The old <code translate="no">projects.json</code> becomes one <code translate="no">project.json</code> for each project in the first step. Until then projects are read from the old list, and a change to one finishes this first. The project that listed a conversation is written into its record; the list counts more than what the conversation said itself</td></tr>
+<tr><th scope="row">Files beside the logs</th><td><code translate="no">file-undo/</code> and what is not in the record, such as the working folder, <code translate="no">events.jsonl</code>, <code translate="no">always_on_reports.jsonl</code> and <code translate="no">topics.json</code>, go into the new folder. Checkpoints and lock files do not. A socket, a pipe, a device, or a file or folder without permission to read it is left out and named in the note (<code translate="no">left_out</code>); the old folder keeps it</td></tr>
+<tr><th scope="row">An empty record in its place</th><td>A record under the same id without messages, runs or files gives way. One that was used stays, and the conversation is refused</td></tr>
+<tr><th scope="row">Deleted</th><td>An id in <code translate="no">.deleted/</code> is not converted, and its old folder is removed. The first purge in a conversation, or its deletion, removes its folder in <code translate="no">conversations-before/</code>. What a killed process or another program kept from going is removed by the hourly upkeep. A mark made from the import list alone is <code translate="no">presumed</code>: it removes nothing, and goes when the conversation is found</td></tr>
+</tbody>
+</table>
+
+<h2 id="cost">Cost</h2>
+<p>499 conversations with 176,500 nodes took 111 s CPU in one process and at most 1.2 GB of memory, for a log of 2.3 GB. With two processes and their pauses, 500 conversations took 143 s on a Mac at load 20, and opening a waiting one 0.1 to 0.6 s.</p>

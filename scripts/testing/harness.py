@@ -318,7 +318,7 @@ def _client_suite(
     home = directory / name
     home.mkdir()
     report = directory / f"{name}.xml"
-    keep = ("PATH", "SystemRoot", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR", "LANG", "LC_ALL", "SHELL")
+    keep = ("PATH", "SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR", "LANG", "LC_ALL", "SHELL")
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), CI="1", OPENPROGRAM_STATE_DIR=str(home / "state"))
     if name == "web":
